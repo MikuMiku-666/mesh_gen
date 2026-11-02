@@ -4,3 +4,10 @@ __pycache__/
 data_cache/
 runs/
 generated/
+/dataset*/
+.venv/
+*.npz
+*.npy
+*.pt
+*.pth
+*.ckpt

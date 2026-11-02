@@ -20,4 +20,26 @@ python tools/audit_diffusion_data.py --root Z:/workspace/mesh_gen/dataset_compac
 
 可重复传入 `--sample`。本次已保存的报告使用六段序列，重新使用上面命令会覆盖报告，仅保留该命令所选的 CSV 抽查结果。报告中的四通道统计以等长通道块解释；物理单位、同步和几何对齐仍需核验。Linux 使用时替换数据根路径即可。
 
-所有代码和文档优先在本地修改，再手动同步至 Z 盘；不自动启动训练或同步。
+所有代码和文档优先在本地修改，通过 Git 推送至 GitHub，再在服务器拉取；不自动启动训练。
+
+## 快速上传
+
+双击 `push.bat`，自动暂存未忽略的全部改动（含新增、修改和删除），有变化时以 `Update mesh_gen` 为提交说明创建提交，再把当前分支推送到已配置的 `origin`。当前仓库为 `git@github.com:MikuMiku-666/mesh_gen.git`。
+
+遵循 `.gitignore`，排除数据集、缓存、模型权重和生成结果。不直接复制至 Z 盘，不强制推送。即使没有新改动，也会推送已有的本地提交。推送失败时保留本地提交，修复 Git 身份、SSH 认证或分支冲突后可重新运行。
+
+```bat
+push.bat /dry-run /no-pause
+push.bat /no-pause
+```
+
+第一条只预览本地状态，不暂存、不提交、不联网推送；第二条执行提交与推送，结束后直接退出。需要本机 Git 已配置提交身份和 GitHub SSH 认证。
+
+推送完成后，在服务器执行：
+
+```bash
+cd /mnt/data/lzy/workspace/mesh_gen
+git pull --ff-only
+```
+
+如果服务器有本地代码修改或分支分叉，先处理对应 Git 提示，再拉取。未跟踪且被忽略的数据集目录不参与 Git 同步。
