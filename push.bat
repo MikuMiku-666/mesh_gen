@@ -5,7 +5,7 @@ rem Commit local changes and push the current branch to the configured origin.
 set "GIT_SYNC_SOURCE=%~dp0"
 set "GIT_SYNC_RESULT=0"
 set "GIT_SYNC_DRY_RUN="
-set "GIT_SYNC_NO_PAUSE="
+set "GIT_SYNC_NO_PAUSE=1"
 set "GIT_SYNC_PUSHED_DIR="
 set "GIT_SYNC_BRANCH="
 
