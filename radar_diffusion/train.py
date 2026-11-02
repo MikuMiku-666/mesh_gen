@@ -5,6 +5,7 @@ Training is never started on import. Run with ``python -m radar_diffusion.train`
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import math
@@ -87,10 +88,21 @@ def load_checkpoint_file(path: str | Path) -> dict[str, Any]:
 
 
 def create_model(config_values: dict[str, Any]):
+    if config_values.get('architecture') == 'radar_geometry_v2':
+        from radar_diffusion.model_v2 import ModelConfigV2, SingleFrameGeneratorV2
+        return SingleFrameGeneratorV2(ModelConfigV2(**config_values))
     from radar_diffusion.model import ModelConfig, SingleFrameGenerator
 
     config = ModelConfig(**config_values)
     return SingleFrameGenerator(config)
+
+
+def model_geometry_kwargs(batch: dict[str, Any]) -> dict[str, Any]:
+    return {key: batch[key] for key in ('joint_features', 'surface_features') if key in batch}
+
+
+def subset_geometry_kwargs(batch, indices):
+    return {key: value.index_select(0, indices) for key,value in model_geometry_kwargs(batch).items()}
 
 
 def load_model_checkpoint(path: str | Path, device: torch.device):
@@ -99,7 +111,9 @@ def load_model_checkpoint(path: str | Path, device: torch.device):
     if not isinstance(config, dict):
         raise ValueError("Checkpoint is missing its model config")
     model = create_model(config)
-    weights = checkpoint.get("model_state_dict", checkpoint.get("model_state"))
+    weights = checkpoint.get('ema_state_dict')
+    if weights is None:
+        weights = checkpoint.get("model_state_dict", checkpoint.get("model_state"))
     if weights is None:
         raise ValueError("Checkpoint is missing model weights")
     model.load_state_dict(weights)
@@ -154,6 +168,10 @@ def cache_manifest(root: str | Path, index: dict[str, Any]) -> dict[str, Any]:
         except OSError as exc:
             raise ValueError(f"Cache sequence file is missing: {path}") from exc
         files.append({"sequence": name, "file": rel, "size": int(size)})
+        geometry_rel = index['sequences'][name].get('geometry_file')
+        if geometry_rel:
+            files.append({'sequence': name, 'geometry_file': geometry_rel,
+                          'size': (root/geometry_rel).stat().st_size})
     content = {
         "index_sha256": hashlib.sha256(index_bytes).hexdigest(),
         "files": files,
@@ -287,7 +305,7 @@ def validation_metrics(model, loader: DataLoader, max_points: int,
             for raw in progress:
                 batch = _to_device(raw, device)
                 counts = batch["counts"]
-                logits = model.count_logits(batch["features"])
+                logits = model.count_logits(batch["features"], **model_geometry_kwargs(batch))
                 bsz_all = int(len(counts))
                 capped_count_loss = torch.nn.functional.cross_entropy(
                     logits, counts.clamp_max(max_points)
@@ -302,7 +320,8 @@ def validation_metrics(model, loader: DataLoader, max_points: int,
                 points = batch["points"].index_select(0, idx)[:, :max_points]
                 mask = batch["mask"].index_select(0, idx)[:, :max_points]
                 result = model.loss(batch["features"].index_select(0, idx), points, mask,
-                                    counts.index_select(0, idx), generator=diffusion_generator)
+                                    counts.index_select(0, idx), generator=diffusion_generator,
+                                    **subset_geometry_kwargs(batch, idx))
                 bsz = int(len(idx))
                 nonempty = int((counts.index_select(0, idx) > 0).sum().item())
                 for key in ("count_loss", "diffusion_loss"):
@@ -311,6 +330,9 @@ def validation_metrics(model, loader: DataLoader, max_points: int,
                     value = float(result[key].detach().float().item())
                     weight = bsz if key == 'count_loss' else nonempty
                     totals[key] = totals.get(key, 0.0) + value * weight
+                for key in ('epsilon_mse','centroid_loss'):
+                    if key in result:
+                        totals[key] = totals.get(key,0.) + float(result[key].detach())*nonempty
                 examples += bsz
                 nonempty_examples += nonempty
                 batches += 1
@@ -327,10 +349,16 @@ def validation_metrics(model, loader: DataLoader, max_points: int,
         'diffusion_loss': totals['diffusion_loss']/nonempty_examples if nonempty_examples else 0.,
     }
     answer['loss'] = answer['count_loss'] + answer['diffusion_loss']
+    if 'centroid_loss' in totals:
+        answer['centroid_loss'] = totals['centroid_loss']/nonempty_examples if nonempty_examples else 0.
+        answer['loss'] += getattr(model.config,'centroid_weight',0.)*answer['centroid_loss']
+    if 'epsilon_mse' in totals:
+        answer['epsilon_mse'] = totals['epsilon_mse']/nonempty_examples if nonempty_examples else 0.
+    answer['diffusion_loss_target'] = getattr(getattr(model,'config',None),'prediction_type','epsilon')
     answer.update(examples=examples, examples_seen=seen, nonempty_examples=nonempty_examples,
                   overflow_examples=overflow, overflow_rate=overflow/seen, batches=batches)
-    answer["selection_score"] = answer["count_loss_capped"] + answer["diffusion_loss"]
-    answer["selection_scope"] = "capped count NLL on all frames; diffusion loss on in-support frames"
+    answer["selection_score"] = answer['loss']-answer['count_loss']+answer['count_loss_capped']
+    answer["selection_scope"] = "loss proxy: capped count NLL on all frames; denoising/centroid loss on in-support frames"
     return answer
 
 
@@ -356,6 +384,14 @@ def _parse_args(argv=None):
     parser.add_argument("--lr", type=float, default=2e-4)
     parser.add_argument("--seed", type=int, default=1234)
     parser.add_argument("--width", type=int)
+    parser.add_argument('--architecture', choices=('auto','legacy','v2'), default='auto',
+                        help='auto selects geometry-v2 for a geometry cache, otherwise legacy')
+    parser.add_argument('--ema-decay', type=float,
+                        help='v2 default .999, legacy default off; 0 disables EMA')
+    parser.add_argument('--generation-eval-every', type=int,
+                        help='v2 default follows eval-every; legacy default off; 0 disables')
+    parser.add_argument('--generation-eval-samples', type=int, default=32)
+    parser.add_argument('--generation-eval-steps', type=int, default=50)
     parser.add_argument("--blocks", type=int)
     parser.add_argument("--heads", type=int)
     parser.add_argument("--inducing", "--inducing-points", dest="inducing", type=int)
@@ -431,6 +467,11 @@ def main(argv=None) -> int:
         config_values = checkpoint.get("model_config", checkpoint.get("config"))
         if not isinstance(config_values, dict):
             raise ValueError("Resume checkpoint is missing model config")
+        saved_v2 = config_values.get('architecture') == 'radar_geometry_v2'
+        if saved_v2 != bool(index.get('geometry')):
+            raise ValueError('Resume architecture and cache geometry disagree; v1/v2 cannot be mixed')
+        if args.architecture != 'auto' and (args.architecture == 'v2') != saved_v2:
+            raise ValueError('Requested architecture conflicts with resume checkpoint')
         for key in ("width", "blocks", "heads", "inducing", "diffusion_steps"):
             requested = getattr(args, key)
             if requested is not None and int(config_values[key]) != requested:
@@ -451,8 +492,11 @@ def main(argv=None) -> int:
         start_step = int(checkpoint.get("step", 0))
         _restore_rng(checkpoint.get("rng_state", {}))
     else:
-        defaults = {"width": 128, "blocks": 4, "heads": 4,
-                    "inducing": 16, "diffusion_steps": 1000}
+        use_v2 = bool(index.get('geometry')) if args.architecture == 'auto' else args.architecture == 'v2'
+        if use_v2 != bool(index.get('geometry')):
+            raise ValueError('v2 requires a geometry-v2 cache; legacy requires a v1 cache')
+        defaults = ({'width':192, 'blocks':6, 'heads':6, 'inducing':32, 'diffusion_steps':1000}
+                    if use_v2 else {'width':128, 'blocks':4, 'heads':4, 'inducing':16, 'diffusion_steps':1000})
         config_values = {
             "feature_dim": feature_dim,
             "window": int(index["window"]),
@@ -462,17 +506,43 @@ def main(argv=None) -> int:
         }
         if any(int(config_values[k]) < 1 for k in config_values):
             raise ValueError("All model dimensions and diffusion steps must be positive")
+        if use_v2:
+            geo = index['geometry']
+            config_values.update(architecture='radar_geometry_v2', prediction_type='v',
+                joint_dim=geo['joint_dim'], surface_dim=geo['surface_dim'],
+                surface_points=geo['surface_points'])
         model = create_model(config_values).to(device)
         optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
         start_step = 0
+
+    is_v2 = getattr(model.config,'architecture',None) == 'radar_geometry_v2'
+    ema_decay = (float(checkpoint.get('ema_decay',0.)) if args.resume and args.ema_decay is None
+                 else args.ema_decay if args.ema_decay is not None else .999 if is_v2 else 0.)
+    if not 0 <= ema_decay < 1:
+        raise ValueError('ema-decay must be in [0,1)')
+    ema_model = copy.deepcopy(model).eval() if ema_decay else None
+    if ema_model is not None:
+        ema_model.requires_grad_(False)
+        if args.resume and checkpoint.get('ema_state_dict') is not None:
+            ema_model.load_state_dict(checkpoint['ema_state_dict'])
+        for module in ema_model.modules():
+            if isinstance(module,torch.nn.GRU):
+                module.flatten_parameters()
+    validation_model = ema_model if ema_model is not None else model
+    generation_every = (args.generation_eval_every if args.generation_eval_every is not None
+                         else args.eval_every if is_v2 else 0)
+    if generation_every < 0 or args.generation_eval_samples < 1 or args.generation_eval_steps < 1:
+        raise ValueError('Invalid generation validation settings')
+    if generation_every and args.generation_eval_steps > model.config.diffusion_steps:
+        raise ValueError('Generation sampling steps exceed diffusion schedule')
 
     train_data = RadarFrameDataset(root, split="train")
     if len(train_data) == 0:
         raise ValueError("Training split contains no usable frames")
     train_loader = _loader(train_data, args.batch_size, args.num_workers, device,
                            balanced=True, seed=args.seed)
-    val_loader = None
-    if args.eval_every and index.get("splits", {}).get("val"):
+    val_loader, val_data = None, None
+    if (args.eval_every or generation_every) and index.get("splits", {}).get("val"):
         val_data = RadarFrameDataset(root, split="val")
         if len(val_data):
             val_loader = _loader(val_data, args.batch_size, args.num_workers, device)
@@ -485,6 +555,9 @@ def main(argv=None) -> int:
         "normalization_source": normalization_source,
         "feature_version": index.get("feature_version"),
         "radar_position_m": index.get("radar_position_m"),
+        'geometry': index.get('geometry'),
+        'ema_decay': ema_decay,
+        'inference_weight_source': 'ema' if ema_model is not None else 'online',
         "training_point_stats": stats,
         "cache_manifest": manifest,
         "partial": partial,
@@ -501,6 +574,9 @@ def main(argv=None) -> int:
         # A resumed run may target a new artifact directory with no saved best
         # model; let its next validation establish a best checkpoint there.
         best_score = math.inf
+    best_generation_score = float(checkpoint.get('best_generation_score',-math.inf)) if args.resume else -math.inf
+    if not (output/'best_generated.pt').exists():
+        best_generation_score = -math.inf
     sampler_generator = train_loader._radar_sampler_generator
     diffusion_generator = make_generator(device, args.seed + 9001)
     if args.resume and checkpoint.get("sampler_rng_state") is not None:
@@ -516,11 +592,15 @@ def main(argv=None) -> int:
         return {
             "format_version": 2,
             "model_state_dict": model.state_dict(),
+            'ema_state_dict': ema_model.state_dict() if ema_model is not None else None,
+            'ema_decay': ema_decay,
+            'inference_weight_source': config_record['inference_weight_source'],
             "model_config": model_config,
             "normalization": normalization,
             "optimizer_state_dict": optimizer.state_dict(),
             "step": step,
             "best_score": best_score,
+            'best_generation_score': best_generation_score,
             "arguments": vars(args),
             "cache_manifest": manifest,
             "training_point_stats": stats,
@@ -529,6 +609,7 @@ def main(argv=None) -> int:
             "normalization_source": config_record["normalization_source"],
             "feature_version": config_record["feature_version"],
             "radar_position_m": config_record["radar_position_m"],
+            'geometry': config_record['geometry'],
             "resume_reproducibility": (
                 "model, optimizer, global RNG, and explicit diffusion generator states are restored; "
                 "weighted sampler position is not cursor-exact, so the post-resume sample sequence can differ"
@@ -540,6 +621,7 @@ def main(argv=None) -> int:
 
     step = start_step
     last_eval_step = start_step
+    last_generation_step = start_step
     stream_mode = "a" if args.resume and metrics_path.exists() else "w"
     with metrics_path.open(stream_mode, encoding="utf-8") as stream, tqdm(
             total=max(start_step, args.steps), initial=start_step,
@@ -557,7 +639,7 @@ def main(argv=None) -> int:
             optimizer.zero_grad(set_to_none=True)
             losses = model.loss(batch["features"], batch["points"][:, :max_points],
                                 batch["mask"][:, :max_points], batch["counts"],
-                                generator=diffusion_generator)
+                                generator=diffusion_generator, **model_geometry_kwargs(batch))
             loss = losses["loss"]
             if loss.ndim != 0 or not bool(torch.isfinite(loss).item()):
                 raise FloatingPointError(f"Nonfinite or nonscalar training loss at step {step}")
@@ -566,6 +648,12 @@ def main(argv=None) -> int:
             if not bool(torch.isfinite(torch.as_tensor(grad_norm)).item()):
                 raise FloatingPointError(f"Nonfinite gradient norm at step {step}")
             optimizer.step()
+            if ema_model is not None:
+                with torch.no_grad():
+                    for target,source in zip(ema_model.parameters(),model.parameters()):
+                        target.mul_(ema_decay).add_(source,alpha=1-ema_decay)
+                    for target,source in zip(ema_model.buffers(),model.buffers()):
+                        target.copy_(source)
             train_event = {"step": step, "split": "train"}
             for key, value in losses.items():
                 if isinstance(value, torch.Tensor) and value.numel() == 1:
@@ -575,11 +663,11 @@ def main(argv=None) -> int:
             progress.set_postfix(
                 loss=f"{train_event['loss']:.4f}",
                 count=f"{train_event['count_loss']:.4f}",
-                noise=f"{train_event['diffusion_loss']:.4f}", refresh=False)
+                denoise=f"{train_event['diffusion_loss']:.4f}", refresh=False)
             progress.update(1)
 
-            if val_loader is not None and step % args.eval_every == 0:
-                measured = validation_metrics(model, val_loader, max_points, device,
+            if val_loader is not None and args.eval_every and step % args.eval_every == 0:
+                measured = validation_metrics(validation_model, val_loader, max_points, device,
                                               args.seed + 7001, show_progress=not args.no_progress)
                 event = {"step": step, "split": "val",
                          "validation_scope": "partial" if partial else "full",
@@ -594,13 +682,25 @@ def main(argv=None) -> int:
                 tqdm.write(f"step {step}: train loss={train_event.get('loss', float('nan')):.6g}; "
                            f"val={measured}")
 
+            if generation_every and val_data is not None and step % generation_every == 0:
+                from .quality import generation_validation
+                quality = generation_validation(validation_model,val_data,device,
+                    args.generation_eval_samples,args.generation_eval_steps,args.seed+8101)
+                _write_json_line(stream,dict(step=step,split='val_generation',partial=partial,**(quality or {})))
+                if quality and quality['selection_score'] is not None:
+                    if not partial and quality['selection_score'] > best_generation_score:
+                        best_generation_score=quality['selection_score']
+                        _atomic_torch_save(make_checkpoint(step),output/'best_generated.pt')
+                last_generation_step=step
+                tqdm.write(f"step {step}: generated validation F1@10cm={quality['selection_score'] if quality else None}")
+
             if step % args.save_every == 0:
                 _atomic_torch_save(make_checkpoint(step), output / "last.pt")
 
         final_step = max(start_step, args.steps)
-        if (val_loader is not None and final_step > start_step
+        if (val_loader is not None and args.eval_every and final_step > start_step
                 and last_eval_step != final_step):
-            measured = validation_metrics(model, val_loader, max_points, device,
+            measured = validation_metrics(validation_model, val_loader, max_points, device,
                                           args.seed + 7001, show_progress=not args.no_progress)
             _write_json_line(stream, {
                 "step": final_step, "split": "val",
@@ -613,6 +713,14 @@ def main(argv=None) -> int:
                 best_score = measured["selection_score"]
                 _atomic_torch_save(make_checkpoint(final_step), output / "best.pt")
             tqdm.write(f"step {final_step}: final val={measured}")
+        if generation_every and val_data is not None and final_step > start_step and last_generation_step != final_step:
+            from .quality import generation_validation
+            quality=generation_validation(validation_model,val_data,device,
+                args.generation_eval_samples,args.generation_eval_steps,args.seed+8101)
+            _write_json_line(stream,dict(step=final_step,split='val_generation',partial=partial,**(quality or {})))
+            if quality and quality['selection_score'] is not None and not partial and quality['selection_score']>best_generation_score:
+                best_generation_score=quality['selection_score']
+                _atomic_torch_save(make_checkpoint(final_step),output/'best_generated.pt')
         _atomic_torch_save(make_checkpoint(final_step), output / "last.pt")
     print(f"Training stopped at step {max(start_step, args.steps)}; artifacts: {output}")
     return 0

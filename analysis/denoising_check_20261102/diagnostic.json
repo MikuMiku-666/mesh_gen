@@ -1,0 +1,348 @@
+{
+  "checkpoint": "Z:\\workspace\\mesh_gen\\runs\\single_person_v1\\best.pt",
+  "checkpoint_step": 20000,
+  "samples": 30,
+  "sequences": [
+    "fall_fzz_people1_fast_move_backfall_001",
+    "fall_sjy_people1_fast_move_frontfall_001",
+    "normal_fzz_people1_fast_move_drink_001",
+    "normal_fzz_people1_fast_move_sit_001",
+    "normal_fzz_people1_fast_move_walking_001",
+    "normal_sjy_people1_fast_move_boxing_001",
+    "normal_sjy_people1_fast_move_jogging_001",
+    "normal_sjy_people1_fast_move_side-leg-stretch_001",
+    "normal_sjy_people1_fast_move_situp_001",
+    "normal_sjy_people1_fast_move_waving_001"
+  ],
+  "split": "val",
+  "seed": 20261102,
+  "noise_levels": [
+    {
+      "diffusion_step": 0,
+      "alpha_bar": 0.9998999834060669,
+      "epsilon_mse_model": 1.0317100286483765,
+      "epsilon_mse_zero_predictor": 1.0238093733787537,
+      "epsilon_mse_gaussian_prior": 1.0238390564918518,
+      "epsilon_mse_shuffled_condition": 1.0302676558494568,
+      "reconstruction_coordinate_rmse_m": 0.0034199957481873336,
+      "zero_predictor_coordinate_rmse_m": 0.003406875717023081,
+      "gaussian_prior_coordinate_rmse_m": 0.0034069251041193866
+    },
+    {
+      "diffusion_step": 50,
+      "alpha_bar": 0.969951331615448,
+      "epsilon_mse_model": 0.6582828462123871,
+      "epsilon_mse_zero_predictor": 0.9769181907176971,
+      "epsilon_mse_gaussian_prior": 0.9474964141845703,
+      "epsilon_mse_shuffled_condition": 0.662655383348465,
+      "reconstruction_coordinate_rmse_m": 0.04807650625532124,
+      "zero_predictor_coordinate_rmse_m": 0.058567370892970316,
+      "gaussian_prior_coordinate_rmse_m": 0.057678693988507126
+    },
+    {
+      "diffusion_step": 100,
+      "alpha_bar": 0.8951413631439209,
+      "epsilon_mse_model": 0.5406233668327332,
+      "epsilon_mse_zero_predictor": 0.9996593296527863,
+      "epsilon_mse_gaussian_prior": 0.9069721400737762,
+      "epsilon_mse_shuffled_condition": 0.5451259315013885,
+      "reconstruction_coordinate_rmse_m": 0.08472131439520932,
+      "zero_predictor_coordinate_rmse_m": 0.11520498992586829,
+      "gaussian_prior_coordinate_rmse_m": 0.10973426319109773
+    },
+    {
+      "diffusion_step": 250,
+      "alpha_bar": 0.5214229822158813,
+      "epsilon_mse_model": 0.28390131890773773,
+      "epsilon_mse_zero_predictor": 1.0264608263969421,
+      "epsilon_mse_gaussian_prior": 0.5325590372085571,
+      "epsilon_mse_shuffled_condition": 0.28737773001194,
+      "reconstruction_coordinate_rmse_m": 0.17185158234210865,
+      "zero_predictor_coordinate_rmse_m": 0.32676912869579855,
+      "gaussian_prior_coordinate_rmse_m": 0.2353714103502275
+    },
+    {
+      "diffusion_step": 500,
+      "alpha_bar": 0.07779665291309357,
+      "epsilon_mse_model": 0.06260398775339127,
+      "epsilon_mse_zero_predictor": 0.9877206385135651,
+      "epsilon_mse_gaussian_prior": 0.0784798227250576,
+      "epsilon_mse_shuffled_condition": 0.06403927877545357,
+      "reconstruction_coordinate_rmse_m": 0.2900166214437265,
+      "zero_predictor_coordinate_rmse_m": 1.1519641248750632,
+      "gaussian_prior_coordinate_rmse_m": 0.32471391260472743
+    },
+    {
+      "diffusion_step": 750,
+      "alpha_bar": 0.003300158539786935,
+      "epsilon_mse_model": 0.011173358652740717,
+      "epsilon_mse_zero_predictor": 0.9951432049274445,
+      "epsilon_mse_gaussian_prior": 0.0033208734821528196,
+      "epsilon_mse_shuffled_condition": 0.010883120354264975,
+      "reconstruction_coordinate_rmse_m": 0.6184372689437274,
+      "zero_predictor_coordinate_rmse_m": 5.8364205089724175,
+      "gaussian_prior_coordinate_rmse_m": 0.33715526739712237
+    },
+    {
+      "diffusion_step": 999,
+      "alpha_bar": 4.035830352222547e-05,
+      "epsilon_mse_model": 0.009045011829584837,
+      "epsilon_mse_zero_predictor": 1.005318820476532,
+      "epsilon_mse_gaussian_prior": 4.056964644405525e-05,
+      "epsilon_mse_shuffled_condition": 0.008960769511759281,
+      "reconstruction_coordinate_rmse_m": 5.039858555620796,
+      "zero_predictor_coordinate_rmse_m": 53.13316482297698,
+      "gaussian_prior_coordinate_rmse_m": 0.3375315625815372
+    }
+  ],
+  "autonomous_generation": [
+    {
+      "sequence": "fall_fzz_people1_fast_move_backfall_001",
+      "frame_index": 315,
+      "true_count": 56,
+      "generated_count": 66,
+      "chamfer_generated_m": 0.9999333620071411,
+      "chamfer_same_count_gaussian_m": 0.33960336446762085
+    },
+    {
+      "sequence": "fall_fzz_people1_fast_move_backfall_001",
+      "frame_index": 777,
+      "true_count": 14,
+      "generated_count": 131,
+      "chamfer_generated_m": 2.149070978164673,
+      "chamfer_same_count_gaussian_m": 0.35852670669555664
+    },
+    {
+      "sequence": "fall_fzz_people1_fast_move_backfall_001",
+      "frame_index": 1239,
+      "true_count": 116,
+      "generated_count": 72,
+      "chamfer_generated_m": 0.5511966943740845,
+      "chamfer_same_count_gaussian_m": 0.2914801836013794
+    },
+    {
+      "sequence": "fall_sjy_people1_fast_move_frontfall_001",
+      "frame_index": 469,
+      "true_count": 130,
+      "generated_count": 92,
+      "chamfer_generated_m": 1.6411888599395752,
+      "chamfer_same_count_gaussian_m": 0.2031562328338623
+    },
+    {
+      "sequence": "fall_sjy_people1_fast_move_frontfall_001",
+      "frame_index": 1163,
+      "true_count": 10,
+      "generated_count": 119,
+      "chamfer_generated_m": 1.9424090385437012,
+      "chamfer_same_count_gaussian_m": 0.519627571105957
+    },
+    {
+      "sequence": "fall_sjy_people1_fast_move_frontfall_001",
+      "frame_index": 1856,
+      "true_count": 7,
+      "generated_count": 32,
+      "chamfer_generated_m": 1.2432150840759277,
+      "chamfer_same_count_gaussian_m": 0.5060670971870422
+    },
+    {
+      "sequence": "normal_fzz_people1_fast_move_drink_001",
+      "frame_index": 226,
+      "true_count": 99,
+      "generated_count": 196,
+      "chamfer_generated_m": 1.0793633460998535,
+      "chamfer_same_count_gaussian_m": 0.22087527811527252
+    },
+    {
+      "sequence": "normal_fzz_people1_fast_move_drink_001",
+      "frame_index": 554,
+      "true_count": 56,
+      "generated_count": 65,
+      "chamfer_generated_m": 0.9849693775177002,
+      "chamfer_same_count_gaussian_m": 0.33092767000198364
+    },
+    {
+      "sequence": "normal_fzz_people1_fast_move_drink_001",
+      "frame_index": 882,
+      "true_count": 184,
+      "generated_count": 82,
+      "chamfer_generated_m": 0.992709755897522,
+      "chamfer_same_count_gaussian_m": 0.24250414967536926
+    },
+    {
+      "sequence": "normal_fzz_people1_fast_move_sit_001",
+      "frame_index": 256,
+      "true_count": 76,
+      "generated_count": 117,
+      "chamfer_generated_m": 0.757720947265625,
+      "chamfer_same_count_gaussian_m": 0.25848034024238586
+    },
+    {
+      "sequence": "normal_fzz_people1_fast_move_sit_001",
+      "frame_index": 629,
+      "true_count": 100,
+      "generated_count": 128,
+      "chamfer_generated_m": 1.2848734855651855,
+      "chamfer_same_count_gaussian_m": 0.22877022624015808
+    },
+    {
+      "sequence": "normal_fzz_people1_fast_move_sit_001",
+      "frame_index": 1003,
+      "true_count": 28,
+      "generated_count": 6,
+      "chamfer_generated_m": 1.8045058250427246,
+      "chamfer_same_count_gaussian_m": 0.31053557991981506
+    },
+    {
+      "sequence": "normal_fzz_people1_fast_move_walking_001",
+      "frame_index": 247,
+      "true_count": 106,
+      "generated_count": 76,
+      "chamfer_generated_m": 1.7087340354919434,
+      "chamfer_same_count_gaussian_m": 0.29493528604507446
+    },
+    {
+      "sequence": "normal_fzz_people1_fast_move_walking_001",
+      "frame_index": 606,
+      "true_count": 100,
+      "generated_count": 218,
+      "chamfer_generated_m": 0.6912854313850403,
+      "chamfer_same_count_gaussian_m": 0.2280237376689911
+    },
+    {
+      "sequence": "normal_fzz_people1_fast_move_walking_001",
+      "frame_index": 965,
+      "true_count": 243,
+      "generated_count": 179,
+      "chamfer_generated_m": 0.9532219171524048,
+      "chamfer_same_count_gaussian_m": 0.19799572229385376
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_boxing_001",
+      "frame_index": 413,
+      "true_count": 191,
+      "generated_count": 159,
+      "chamfer_generated_m": 2.132265329360962,
+      "chamfer_same_count_gaussian_m": 0.20698048174381256
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_boxing_001",
+      "frame_index": 1023,
+      "true_count": 209,
+      "generated_count": 92,
+      "chamfer_generated_m": 0.6025545597076416,
+      "chamfer_same_count_gaussian_m": 0.21279317140579224
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_boxing_001",
+      "frame_index": 1633,
+      "true_count": 72,
+      "generated_count": 97,
+      "chamfer_generated_m": 1.393556833267212,
+      "chamfer_same_count_gaussian_m": 0.2539765238761902
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_jogging_001",
+      "frame_index": 395,
+      "true_count": 60,
+      "generated_count": 72,
+      "chamfer_generated_m": 1.397841453552246,
+      "chamfer_same_count_gaussian_m": 0.321407675743103
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_jogging_001",
+      "frame_index": 978,
+      "true_count": 37,
+      "generated_count": 105,
+      "chamfer_generated_m": 0.9234610199928284,
+      "chamfer_same_count_gaussian_m": 0.25052744150161743
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_jogging_001",
+      "frame_index": 1561,
+      "true_count": 140,
+      "generated_count": 206,
+      "chamfer_generated_m": 0.5971912741661072,
+      "chamfer_same_count_gaussian_m": 0.2171102911233902
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_side-leg-stretch_001",
+      "frame_index": 372,
+      "true_count": 106,
+      "generated_count": 66,
+      "chamfer_generated_m": 1.0903842449188232,
+      "chamfer_same_count_gaussian_m": 0.25914251804351807
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_side-leg-stretch_001",
+      "frame_index": 919,
+      "true_count": 45,
+      "generated_count": 68,
+      "chamfer_generated_m": 1.1037864685058594,
+      "chamfer_same_count_gaussian_m": 0.2713235318660736
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_side-leg-stretch_001",
+      "frame_index": 1465,
+      "true_count": 66,
+      "generated_count": 52,
+      "chamfer_generated_m": 0.9016313552856445,
+      "chamfer_same_count_gaussian_m": 0.2754265069961548
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_situp_001",
+      "frame_index": 375,
+      "true_count": 116,
+      "generated_count": 53,
+      "chamfer_generated_m": 0.8849277496337891,
+      "chamfer_same_count_gaussian_m": 0.24070051312446594
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_situp_001",
+      "frame_index": 928,
+      "true_count": 107,
+      "generated_count": 106,
+      "chamfer_generated_m": 0.6586303114891052,
+      "chamfer_same_count_gaussian_m": 0.22157686948776245
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_situp_001",
+      "frame_index": 1481,
+      "true_count": 188,
+      "generated_count": 93,
+      "chamfer_generated_m": 0.7035927772521973,
+      "chamfer_same_count_gaussian_m": 0.2156563699245453
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_waving_001",
+      "frame_index": 467,
+      "true_count": 149,
+      "generated_count": 102,
+      "chamfer_generated_m": 0.8879691362380981,
+      "chamfer_same_count_gaussian_m": 0.3400782644748688
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_waving_001",
+      "frame_index": 1156,
+      "true_count": 60,
+      "generated_count": 88,
+      "chamfer_generated_m": 1.0002007484436035,
+      "chamfer_same_count_gaussian_m": 0.29704999923706055
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_waving_001",
+      "frame_index": 1845,
+      "true_count": 115,
+      "generated_count": 88,
+      "chamfer_generated_m": 1.3068441152572632,
+      "chamfer_same_count_gaussian_m": 0.23543795943260193
+    }
+  ],
+  "autonomous_chamfer_mean_m": 1.1456411838531495,
+  "same_count_gaussian_chamfer_mean_m": 0.27835657546917597,
+  "limitations": [
+    "Small fixed validation sample, not full-test generation quality.",
+    "Noise-reconstruction uses true point counts and artificial correspondence.",
+    "Gaussian prior is a weak generic baseline, not a radar simulator.",
+    "Shuffled conditions can be out of distribution; diagnostic only."
+  ]
+}

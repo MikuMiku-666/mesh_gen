@@ -1,17 +1,31 @@
-"""Evaluate a checkpoint on one explicitly selected cache split."""
+"""Evaluate one checkpoint on a selected cache split."""
 from __future__ import annotations
 
 import argparse
 import json
 import math
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import torch
+from torch.utils.data import Subset
 
 from radar_diffusion.data import RadarFrameDataset
+from radar_diffusion.metrics import (
+    F1_THRESHOLDS_M,
+    KNN_K,
+    KNN_MAX_POINTS,
+    QUANTILE_HIGH,
+    QUANTILE_LOW,
+    SPATIAL_METRIC_KEYS,
+    VOXEL_SIZE_M,
+    chamfer_distance,
+    evaluate_cloud_pair,
+    summarize_metric_rows,
+)
+from radar_diffusion.splits import parse_sequence_name
 from radar_diffusion.train import (
     _fixed_torch_rng,
     _loader,
@@ -19,6 +33,7 @@ from radar_diffusion.train import (
     cache_manifest,
     load_model_checkpoint,
     make_generator,
+    model_geometry_kwargs,
     resolve_device,
 )
 
@@ -46,18 +61,146 @@ def empirical_count_w1(reference: Counter, generated: Counter) -> float | None:
     return float(distance)
 
 
-def chamfer_distance(generated: torch.Tensor, reference: torch.Tensor) -> float | None:
-    if generated.ndim != 2 or reference.ndim != 2 or generated.shape[-1] != 3 or reference.shape[-1] != 3:
-        raise ValueError("Chamfer inputs must have shape [N, 3] and [M, 3]")
-    if len(generated) == 0 or len(reference) == 0:
-        return None
-    squared_distances = (
-        generated.unsqueeze(1) - reference.unsqueeze(0)
-    ).square().sum(dim=-1)
-    distances = squared_distances.sqrt()
-    forward = distances.amin(dim=1).mean()
-    backward = distances.amin(dim=0).mean()
-    return float((0.5 * (forward + backward)).detach().float().item())
+def _stratified_indices(dataset: RadarFrameDataset, limit: int, seed: int) -> list[int]:
+    """Select a seeded sample proportionally within sequences, not a prefix."""
+    total = len(dataset)
+    if limit <= 0 or limit >= total:
+        return list(range(total))
+    strata: list[tuple[int, int]] = []
+    start = 0
+    for end in dataset.cumulative:
+        if end > start:
+            strata.append((start, end))
+        start = end
+    if not strata:
+        return []
+
+    rng = np.random.default_rng(seed)
+    if limit < len(strata):
+        sizes = np.asarray([end - start for start, end in strata], dtype=np.float64)
+        probabilities = sizes / sizes.sum()
+        chosen = rng.choice(len(strata), size=limit, replace=False, p=probabilities)
+        selections = []
+        for stratum_id in chosen:
+            start, end = strata[int(stratum_id)]
+            selections.append(int(rng.integers(start, end)))
+        return sorted(selections)
+
+    sizes = np.asarray([end - start for start, end in strata], dtype=np.int64)
+    ideal = limit * sizes / sizes.sum()
+    allocation = np.minimum(np.floor(ideal).astype(np.int64), sizes)
+    allocation = np.maximum(allocation, 1)
+    while int(allocation.sum()) < limit:
+        available = np.flatnonzero(allocation < sizes)
+        if not len(available):
+            break
+        deficits = ideal[available] - allocation[available]
+        best = available[deficits == deficits.max()]
+        allocation[int(rng.choice(best))] += 1
+    while int(allocation.sum()) > limit:
+        available = np.flatnonzero(allocation > 1)
+        if not len(available):
+            available = np.flatnonzero(allocation > 0)
+        deficits = ideal[available] - allocation[available]
+        best = available[deficits == deficits.min()]
+        allocation[int(rng.choice(best))] -= 1
+
+    selections: list[int] = []
+    for (start, end), quota in zip(strata, allocation):
+        if quota:
+            selections.extend(rng.choice(np.arange(start, end), size=int(quota), replace=False).tolist())
+    return sorted(int(index) for index in selections)
+
+
+def _action_for_sequence(sequence: str) -> str:
+    try:
+        return str(parse_sequence_name(sequence)["action"])
+    except (TypeError, ValueError):
+        return "unknown"
+
+
+def _spatial_strata(center: np.ndarray, radar_position: np.ndarray) -> tuple[str, str, float]:
+    relative = center-radar_position
+    quadrant = ("x_pos" if relative[0] >= 0 else "x_neg") + "_" + (
+        "y_pos" if relative[1] >= 0 else "y_neg")
+    distance = float(np.linalg.norm(center - radar_position))
+    if distance < 1.0:
+        range_bin = "0-1m"
+    elif distance < 2.0:
+        range_bin = "1-2m"
+    elif distance < 3.0:
+        range_bin = "2-3m"
+    else:
+        range_bin = "3m+"
+    return quadrant, range_bin, distance
+
+
+def _group_summaries(rows: list[dict[str, Any]], field: str) -> dict[str, Any]:
+    groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        groups[str(row[field])].append(row)
+    return {name: summarize_metric_rows(group) for name, group in sorted(groups.items())}
+
+
+def _metric_report(rows: list[dict[str, Any]], conditions: int,
+                   double_empty: int, one_empty: int) -> dict[str, Any]:
+    return {
+        "coordinate_space": (
+            "world meters: normalized point XYZ * normalization.xyz_scale + the paired SMPL Th center; "
+            "no ICP, cloud-centroid, or other point-cloud alignment is applied"
+        ),
+        "samples_per_condition": None,
+        "generated_conditions": int(conditions),
+        "generated_condition_samples": int(len(rows)),
+        "double_empty_pairs": int(double_empty),
+        "one_empty_pairs": int(one_empty),
+        "point_count_summary": {
+            "generated_min": min((int(row["generated_point_count"]) for row in rows), default=0),
+            "generated_max": max((int(row["generated_point_count"]) for row in rows), default=0),
+            "reference_min": min((int(row["reference_point_count"]) for row in rows), default=0),
+            "reference_max": max((int(row["reference_point_count"]) for row in rows), default=0),
+        },
+        "local_density_sampling": {
+            "target_k": KNN_K,
+            "observed_shared_k": sorted({int(row["knn8_k_used"]) for row in rows
+                                          if row.get("knn8_k_used", 0) > 0}),
+            "max_points_per_cloud": KNN_MAX_POINTS,
+            "generated_sample_points_max": max((int(row["knn8_generated_sample_points"]) for row in rows), default=0),
+            "reference_sample_points_max": max((int(row["knn8_reference_sample_points"]) for row in rows), default=0),
+            "pairs_with_density_distribution": sum(int(row.get("knn8_k_used", 0) > 0) for row in rows),
+            "pairs_without_density_distribution": sum(int(row.get("knn8_k_used", 0) == 0) for row in rows),
+        },
+        "metric_summary": summarize_metric_rows(rows),
+        "by_sequence": _group_summaries(rows, "sequence"),
+        "by_action": _group_summaries(rows, "action"),
+        "by_smpl_th_quadrant": _group_summaries(rows, "quadrant"),
+        "by_smpl_th_radar_distance_bin": _group_summaries(rows, "range_bin"),
+        "strata_definition": {
+            "quadrant": "fixed world SMPL Th x/y signs; zero belongs to the positive side",
+            "radar_distance_bins_m": {"0-1m": "[0,1)", "1-2m": "[1,2)",
+                                       "2-3m": "[2,3)", "3m+": "[3,infinity)"},
+        },
+        "metric_definitions": {
+            "centroid_and_bbox_differences": "signed generated minus reference; XYZ components and L2 in meters",
+            "bbox_quantiles": f"coordinate quantiles q{QUANTILE_LOW:.2f} and q{QUANTILE_HIGH:.2f}; extents are q{QUANTILE_HIGH:.2f}-q{QUANTILE_LOW:.2f}",
+            "chamfer_m": "symmetric mean Euclidean nearest-neighbor distance in meters",
+            "precision_recall_f1": "nearest-neighbor hit fractions at 5, 10, and 20 cm; for one-empty pairs P/R/F1=0, double-empty pairs are undefined",
+            "voxel_iou_10cm": f"3D voxel IoU at {VOXEL_SIZE_M:g}m resolution on a fixed world-origin grid; outliers are included",
+            "radar_distributions": "empirical 1D Wasserstein-1: range in meters, off-axis and circular azimuth in radians, and world Z height in meters",
+            "radar_direction": "from radar toward the scene; default is world down (0,0,-1); azimuth uses world XY from +X toward +Y",
+            "local_density": f"W1 of per-point mean shared-k nearest-neighbor distances in meters, where shared-k=min({KNN_K}, generated_count-1, reference_count-1); each cloud is lexicographically ordered and evenly subsampled to at most {KNN_MAX_POINTS} points; actual k and sampled counts are recorded above",
+            "empty_match": "1 when both clouds agree on empty/nonempty status, otherwise 0; double-empty geometric metrics are None",
+            "aggregation": "seed samples are averaged within each real condition before condition-macro mean/std; sample_mean/std are pooled across condition-seed pairs",
+            "distance_memory": "nearest-neighbor calculations use chunks of at most 512 points",
+        },
+        "metric_units": {
+            "meters": [key for key in SPATIAL_METRIC_KEYS if key.endswith("_m") or "_m_" in key],
+            "radians": [key for key in SPATIAL_METRIC_KEYS if key.endswith("_rad")],
+            "unit_interval": [key for key in SPATIAL_METRIC_KEYS
+                              if key.startswith(("precision_", "recall_", "f1_"))
+                              or key in {"voxel_iou_10cm", "empty_match"}],
+        },
+    }
 
 
 def _parse_args(argv=None):
@@ -66,11 +209,15 @@ def _parse_args(argv=None):
     parser.add_argument("--checkpoint", required=True, help="Trusted local checkpoint")
     parser.add_argument("--split", choices=("val", "test"), default="val")
     parser.add_argument("--max-batches", type=int, default=0,
-                        help="Maximum batches; 0 evaluates the entire split")
+                        help="Maximum batches after sampling; 0 evaluates the selected split")
+    parser.add_argument("--max-examples", type=int, default=0,
+                        help="Seeded, sequence-stratified frame limit; 0 keeps the full split")
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--sample-steps", type=int, default=0,
                         help="Also sample autonomously for count/spatial diagnostics; 0 disables sampling")
+    parser.add_argument("--samples-per-condition", type=int, default=1,
+                        help="Independent generated samples for each selected frame")
     parser.add_argument("--seed", type=int, default=1234)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--output", help="Optional JSON report path")
@@ -79,8 +226,10 @@ def _parse_args(argv=None):
 
 def main(argv=None) -> int:
     args = _parse_args(argv)
-    if args.max_batches < 0 or args.batch_size < 1 or args.num_workers < 0:
-        raise ValueError("max-batches/num-workers must be nonnegative; batch-size must be positive")
+    if args.max_batches < 0 or args.max_examples < 0 or args.num_workers < 0:
+        raise ValueError("max-batches/max-examples/num-workers must be nonnegative")
+    if args.batch_size < 1 or args.samples_per_condition < 1:
+        raise ValueError("batch-size and samples-per-condition must be positive")
     if args.sample_steps < 0:
         raise ValueError("sample-steps must be nonnegative")
     device = resolve_device(args.device)
@@ -99,20 +248,33 @@ def main(argv=None) -> int:
     saved_radar_position = checkpoint.get("radar_position_m")
     cache_radar_position = index.get("radar_position_m")
     if saved_radar_position is not None and cache_radar_position is not None:
-        if (not np.allclose(saved_radar_position, cache_radar_position, rtol=0, atol=1e-6)):
+        if not np.allclose(saved_radar_position, cache_radar_position, rtol=0, atol=1e-6):
             raise ValueError("Checkpoint and cache use different radar positions")
+    radar_position = np.asarray(
+        cache_radar_position if cache_radar_position is not None
+        else saved_radar_position if saved_radar_position is not None
+        else [0.0, 0.0, 2.1], dtype=np.float64)
+    radar_direction = np.asarray(index.get("radar_direction", [0.0, 0.0, -1.0]), dtype=np.float64)
     cache_norm = index.get("normalization")
     if not _normalization_matches(checkpoint_norm, cache_norm):
         raise ValueError("Checkpoint and cache use different feature/XYZ normalization")
+    xyz_scale = float(checkpoint_norm["xyz_scale"])
+
     dataset = RadarFrameDataset(root, split=args.split)
     if len(dataset) == 0:
         raise ValueError(f"Cache split {args.split!r} contains no frames")
-    loader = _loader(dataset, args.batch_size, args.num_workers, device)
+    selected_indices = _stratified_indices(dataset, args.max_examples, args.seed)
+    if not selected_indices:
+        raise ValueError("No frames selected for evaluation")
+    evaluation_data = Subset(dataset, selected_indices)
+    loader = _loader(evaluation_data, args.batch_size, args.num_workers, device)
     manifest = cache_manifest(root, index)
     cap = int(model.config.max_points)
 
     model.eval()
-    count_loss_sum = capped_count_loss_sum = noise_loss_sum = 0.0
+    count_loss_sum = capped_count_loss_sum = 0.0
+    diffusion_loss_sum = epsilon_mse_sum = centroid_loss_sum = 0.0
+    centroid_loss_available = False
     nonempty_scored = 0
     scored = overflow = seen = batches = 0
     overflow_examples: list[dict[str, Any]] = []
@@ -121,17 +283,32 @@ def main(argv=None) -> int:
     absolute_error_sum = exact_count = empty_count = sampled_examples = 0
     chamfer_sum = 0.0
     chamfer_examples = chamfer_skipped_empty = 0
-    generator = make_generator(device, args.seed) if args.sample_steps else None
+    metric_rows: list[dict[str, Any]] = []
+    centroid_diversity_by_condition: list[float] = []
+    generated_centroids_by_condition: dict[str, list[np.ndarray]] = defaultdict(list)
+    double_empty_pairs = one_empty_pairs = 0
+    sample_generators = ([make_generator(device, args.seed + 104729 * seed_id + 17)
+                          for seed_id in range(args.samples_per_condition)]
+                         if args.sample_steps else [])
     diffusion_generator = make_generator(device, args.seed + 7001)
+    model_config = checkpoint.get("model_config", checkpoint.get("config", {}))
+    if not isinstance(model_config, dict):
+        model_config = {}
+    architecture = model_config.get("architecture") or "legacy_epsilon_diffusion"
+    prediction_type = model_config.get("prediction_type")
+    if prediction_type is None:
+        prediction_type = "epsilon" if architecture == "legacy_epsilon_diffusion" else "unknown"
+
     with torch.no_grad(), _fixed_torch_rng(args.seed + 7001):
         for batch_index, raw in enumerate(loader):
             if args.max_batches and batch_index >= args.max_batches:
                 break
             batch = _to_device(raw, device)
             features, counts = batch["features"], batch["counts"]
+            geometry_kwargs = model_geometry_kwargs(batch)
             batch_size = int(len(counts))
             seen += batch_size
-            logits = model.count_logits(features)
+            logits = model.count_logits(features, **geometry_kwargs)
             capped_count_loss = torch.nn.functional.cross_entropy(logits, counts.clamp_max(cap))
             capped_count_loss_sum += float(capped_count_loss.detach().float().item()) * batch_size
             valid = (counts <= cap) & (counts < logits.shape[-1])
@@ -151,49 +328,128 @@ def main(argv=None) -> int:
                 size = int(len(indices))
                 points = batch["points"].index_select(0, indices)[:, :cap]
                 mask = batch["mask"].index_select(0, indices)[:, :cap]
-                loss_result = model.loss(features.index_select(0, indices), points, mask,
-                                         counts.index_select(0, indices), generator=diffusion_generator)
+                selected_geometry = {key: value.index_select(0, indices)
+                                     for key, value in geometry_kwargs.items()}
+                loss_result = model.loss(
+                    features.index_select(0, indices), points, mask,
+                    counts.index_select(0, indices), generator=diffusion_generator,
+                    **selected_geometry,
+                )
                 for key in ("count_loss", "diffusion_loss", "loss"):
                     if key not in loss_result:
                         raise ValueError(f"model.loss did not return required {key!r}")
                 count_loss_sum += float(loss_result["count_loss"].detach().float().item()) * size
                 nonempty = int((counts.index_select(0, indices) > 0).sum().item())
-                noise_loss_sum += float(loss_result["diffusion_loss"].detach().float().item()) * nonempty
+                diffusion_loss_sum += float(loss_result["diffusion_loss"].detach().float().item()) * nonempty
+                if "epsilon_mse" in loss_result:
+                    epsilon_mse_sum += float(loss_result["epsilon_mse"].detach().float().item()) * nonempty
+                elif prediction_type == "epsilon":
+                    # Legacy checkpoints returned epsilon MSE under diffusion_loss.
+                    epsilon_mse_sum += float(loss_result["diffusion_loss"].detach().float().item()) * nonempty
+                if "centroid_loss" in loss_result:
+                    centroid_loss_sum += float(loss_result["centroid_loss"].detach().float().item()) * nonempty
+                    centroid_loss_available = True
                 nonempty_scored += nonempty
                 scored += size
 
             if args.sample_steps:
-                sample_result = model.sample(features, counts=None, steps=args.sample_steps,
-                                             generator=generator)
-                predicted = sample_result["counts"].detach().long().cpu().tolist()
-                # Autonomous count quality must include every observed label,
-                # including counts beyond the classifier's support.
-                for i in range(len(counts)):
-                    truth = int(counts[i].item())
-                    prediction = int(predicted[i])
-                    reference_counts[truth] += 1
-                    generated_counts[prediction] += 1
-                    absolute_error_sum += abs(prediction - truth)
-                    exact_count += int(prediction == truth)
-                    empty_count += int(prediction == 0)
-                    sampled_examples += 1
-                    generated_points = sample_result["points"][i][sample_result["mask"][i]]
-                    reference_points = batch["points"][i][batch["mask"][i]]
-                    distance = chamfer_distance(generated_points, reference_points)
-                    if distance is None:
-                        chamfer_skipped_empty += 1
-                    else:
-                        chamfer_sum += distance
-                        chamfer_examples += 1
+                sequence_names = batch["sequence"]
+                frame_indices = batch["frame_index"].detach().cpu().tolist()
+                centers = batch["center"].detach().cpu().numpy()
+                for sample_id, generator in enumerate(sample_generators):
+                    sample_result = model.sample(
+                        features, counts=None, steps=args.sample_steps,
+                        generator=generator, **geometry_kwargs,
+                    )
+                    predicted = sample_result["counts"].detach().long().cpu().tolist()
+                    for i in range(len(counts)):
+                        truth = int(counts[i].item())
+                        prediction = int(predicted[i])
+                        reference_counts[truth] += 1
+                        generated_counts[prediction] += 1
+                        absolute_error_sum += abs(prediction - truth)
+                        exact_count += int(prediction == truth)
+                        empty_count += int(prediction == 0)
+                        sampled_examples += 1
+
+                        generated_norm = sample_result["points"][i][sample_result["mask"][i]]
+                        reference_norm = batch["points"][i][batch["mask"][i]]
+                        legacy_chamfer = chamfer_distance(generated_norm, reference_norm)
+                        if legacy_chamfer is None:
+                            chamfer_skipped_empty += 1
+                        else:
+                            chamfer_sum += legacy_chamfer
+                            chamfer_examples += 1
+
+                        center = np.asarray(centers[i], dtype=np.float64)
+                        generated_world = (generated_norm.detach().cpu().numpy().astype(np.float64)
+                                           * xyz_scale + center[None, :])
+                        reference_world = (reference_norm.detach().cpu().numpy().astype(np.float64)
+                                           * xyz_scale + center[None, :])
+                        spatial = evaluate_cloud_pair(
+                            generated_world, reference_world, radar_position, radar_direction)
+                        sequence = str(sequence_names[i])
+                        frame_index = int(frame_indices[i])
+                        condition_id = f"{sequence}:{frame_index}"
+                        quadrant, range_bin, center_radar_range = _spatial_strata(
+                            center, radar_position)
+                        row: dict[str, Any] = {
+                            "condition_id": condition_id,
+                            "sequence": sequence,
+                            "action": _action_for_sequence(sequence),
+                            "quadrant": quadrant,
+                            "range_bin": range_bin,
+                            "condition_smpl_th_radar_range_m": center_radar_range,
+                            "sample_id": sample_id,
+                            "generated_point_count": int(len(generated_norm)),
+                            "reference_point_count": int(len(reference_norm)),
+                        }
+                        row.update(spatial)
+                        metric_rows.append(row)
+                        if spatial["empty_match"] == 1.0 and spatial["chamfer_m"] is None:
+                            double_empty_pairs += 1
+                        elif spatial["empty_match"] == 0.0:
+                            one_empty_pairs += 1
+                        if len(generated_world):
+                            generated_centroids_by_condition[condition_id].append(
+                                generated_world.mean(axis=0))
             batches += 1
 
+    for centroids in generated_centroids_by_condition.values():
+        if len(centroids) > 1:
+            values = np.asarray(centroids, dtype=np.float64)
+            pairwise = np.linalg.norm(values[:, None, :] - values[None, :, :], axis=-1)
+            upper = pairwise[np.triu_indices(len(values), k=1)]
+            centroid_diversity_by_condition.extend(upper.tolist())
+
     count_nll_in_support = count_loss_sum / scored if scored else None
-    noise_loss_in_support = ((noise_loss_sum/nonempty_scored if nonempty_scored else 0.)
-                             if scored else None)
-    combined_loss_in_support = (count_nll_in_support + noise_loss_in_support) if scored else None
+    diffusion_loss_in_support = (diffusion_loss_sum / nonempty_scored if nonempty_scored else 0.0) if scored else None
+    epsilon_mse_in_support = (epsilon_mse_sum / nonempty_scored if nonempty_scored else 0.0) if scored else None
+    centroid_loss_in_support = (
+        (centroid_loss_sum / nonempty_scored if nonempty_scored else 0.0)
+        if scored and centroid_loss_available else None
+    )
+    centroid_weight = float(model_config.get("centroid_weight", 0.0))
+    combined_loss_in_support = (
+        count_nll_in_support + diffusion_loss_in_support
+        + centroid_weight * (centroid_loss_in_support or 0.0)
+    ) if scored else None
+    noise_loss_compat = epsilon_mse_in_support if prediction_type == "epsilon" else None
+    spatial_report = _metric_report(
+        metric_rows, len({row["condition_id"] for row in metric_rows}),
+        double_empty_pairs, one_empty_pairs,
+    )
+    spatial_report["samples_per_condition"] = args.samples_per_condition if args.sample_steps else 0
+    diversity = np.asarray(centroid_diversity_by_condition, dtype=np.float64)
+
     report: dict[str, Any] = {
         "split": args.split,
         "examples_seen": seen,
+        "selected_examples": len(selected_indices),
+        "selection_strategy": ("seeded proportional sampling within each sequence"
+                                if 0 < args.max_examples < len(dataset)
+                                else "full split in cache order"),
+        "max_examples": args.max_examples,
         "scored_examples": scored,
         "overflow_examples": overflow,
         "overflow_details_first_25": overflow_examples,
@@ -202,8 +458,21 @@ def main(argv=None) -> int:
         "countNLL_capped": capped_count_loss_sum / seen if seen else None,
         "countNLL_capped_scope": "all examples; out-of-support targets use the maximum count class",
         "countNLL_scope": "all_examples" if overflow == 0 else "outside_support",
-        "noiseLoss": noise_loss_in_support,
-        "noiseLoss_scope": "in_support",
+        "diffusionLoss": diffusion_loss_in_support,
+        "diffusionLoss_target": prediction_type,
+        "diffusionLoss_units": "mean_squared_error_per_xyz_coordinate_in_model_target_space",
+        "epsilonMSE": epsilon_mse_in_support,
+        "epsilonMSE_units": "mean_squared_error_per_xyz_coordinate_in_epsilon_space",
+        "centroidLoss": centroid_loss_in_support,
+        "centroidLoss_weight": centroid_weight if centroid_loss_available else None,
+        "centroidLoss_units": "mean_squared_error_per_coordinate_in_normalized_model_coordinates",
+        "noiseLoss": noise_loss_compat,
+        "noiseLoss_scope": "in_support" if noise_loss_compat is not None else None,
+        "noiseLoss_compatibility_note": (
+            "legacy field; for epsilon-prediction v1 it aliases epsilonMSE in normalized model coordinates"
+            if noise_loss_compat is not None else
+            "not reported because diffusionLoss predicts a non-epsilon target"
+        ),
         "nonempty_scored_examples": nonempty_scored,
         "loss": combined_loss_in_support if overflow == 0 else None,
         "loss_in_support": combined_loss_in_support,
@@ -211,20 +480,30 @@ def main(argv=None) -> int:
         "batches": batches,
         "max_batches": args.max_batches,
         "sample_steps": args.sample_steps,
+        "samples_per_condition": args.samples_per_condition if args.sample_steps else 0,
+        "generated_conditions": len({row["condition_id"] for row in metric_rows}),
         "generated_count_examples": sampled_examples,
         "countMAE": absolute_error_sum / sampled_examples if sampled_examples else None,
         "countExactRate": exact_count / sampled_examples if sampled_examples else None,
         "generatedEmptyRate": empty_count / sampled_examples if sampled_examples else None,
         "countW1": empirical_count_w1(reference_counts, generated_counts) if sampled_examples else None,
-        "count_diagnostic_scope": "all examples; autonomous model counts" if args.sample_steps else None,
+        "count_diagnostic_scope": "all selected examples across all independent samples" if args.sample_steps else None,
         "chamferMean": chamfer_sum / chamfer_examples if chamfer_examples else None,
+        "chamferMean_normalized": chamfer_sum / chamfer_examples if chamfer_examples else None,
         "chamferExamples": chamfer_examples,
         "chamferSkippedEmpty": chamfer_skipped_empty,
-        "chamferScope": ("auxiliary paired-frame Euclidean Chamfer in normalized SMPL-relative XYZ; "
+        "chamferScope": ("legacy paired-frame symmetric Euclidean Chamfer in normalized SMPL-relative XYZ; "
                          "nonempty generated/reference pairs only") if args.sample_steps else None,
+        "spatial_metrics": spatial_report if args.sample_steps else None,
+        "centroidDiversityMean_m": float(diversity.mean()) if len(diversity) else None,
+        "centroidDiversityStd_m": float(diversity.std(ddof=0)) if len(diversity) else None,
+        "centroidDiversityPairs": int(len(diversity)),
+        "centroidDiversityScope": "pairwise distances among generated cloud centroids for repeated seeds of the same condition",
         "true_count_histogram": {str(k): reference_counts[k] for k in sorted(reference_counts)},
         "generated_count_histogram": {str(k): generated_counts[k] for k in sorted(generated_counts)},
         "model_cap": cap,
+        "model_architecture": architecture,
+        "model_prediction_type": prediction_type,
         "cache_partial": bool(index.get("partial", False)),
         "checkpoint_partial": bool(checkpoint.get("partial", False)),
         "alignment_status": index.get("alignment_status", "unknown"),
@@ -233,13 +512,15 @@ def main(argv=None) -> int:
                                     == manifest.get("fingerprint")),
         "checkpoint_step": int(checkpoint.get("step", 0)),
         "seed": args.seed,
+        "radar_position_m": radar_position.astype(float).tolist(),
+        "radar_direction": radar_direction.astype(float).tolist(),
+        "xyz_scale_m": xyz_scale,
     }
-    # Keep the console readable; full histograms remain in the optional report.
     console = {k: v for k, v in report.items()
-               if k not in {'true_count_histogram', 'generated_count_histogram',
-                            'overflow_details_first_25'}}
+               if k not in {"true_count_histogram", "generated_count_histogram",
+                            "overflow_details_first_25", "spatial_metrics"}}
     if args.output:
-        console['report_file'] = str(args.output)
+        console["report_file"] = str(args.output)
     print(json.dumps(console, indent=2, sort_keys=True, allow_nan=False))
     if args.output:
         output = Path(args.output)

@@ -1,0 +1,199 @@
+from __future__ import annotations
+
+import json
+import pickle
+
+import numpy as np
+
+from radar_diffusion.geometry import (
+    GEOMETRY_VERSION,
+    JOINT_FEATURE_DIM,
+    SURFACE_FEATURE_DIM,
+    SMPLGeometry,
+)
+
+
+def _synthetic_smpl_asset(path):
+    """A tiny 24-joint LBS model with 48 independently oriented top faces."""
+    face_count = 48
+    vertex_count = 24 + face_count * 3
+    template = np.zeros((vertex_count, 3), dtype=np.float32)
+    template[1] = [1.0, 0.0, 0.0]
+    template[2] = [0.0, 1.0, 0.0]
+    for joint in range(3, 24):
+        template[joint] = [0.01 * joint, 0.25 + 0.005 * joint, 0.1]
+
+    faces = np.empty((face_count, 3), dtype=np.int64)
+    x_centers = np.linspace(-1.2, 1.2, 8)
+    y_centers = np.linspace(-0.8, 0.8, 6)
+    face_index = 0
+    for y in y_centers:
+        for x in x_centers:
+            start = 24 + face_index * 3
+            template[start:start + 3] = [
+                [x - 0.04, y - 0.04, 0.5],
+                [x + 0.04, y - 0.04, 0.5],
+                [x - 0.04, y + 0.04, 0.5],
+            ]
+            faces[face_index] = [start, start + 1, start + 2]
+            face_index += 1
+
+    regressor = np.zeros((24, vertex_count), dtype=np.float32)
+    regressor[np.arange(24), np.arange(24)] = 1.0
+    weights = np.zeros((vertex_count, 24), dtype=np.float32)
+    weights[:, 0] = 1.0
+    parents = np.zeros(24, dtype=np.uint32)
+    parents[1:] = np.arange(23, dtype=np.uint32)
+    parents[0] = np.iinfo(np.uint32).max
+    asset = {
+        "v_template": template,
+        "shapedirs": np.zeros((vertex_count, 3, 10), dtype=np.float32),
+        "posedirs": np.zeros((vertex_count, 3, 207), dtype=np.float32),
+        "J_regressor": regressor,
+        "weights": weights,
+        "f": faces,
+        "kintree_table": np.stack([parents, np.arange(24, dtype=np.uint32)]),
+    }
+    with open(path, "wb") as stream:
+        pickle.dump(asset, stream)
+    return template, faces
+
+
+def _frame(*, frame_index=0, identity=7, rh=(0.0, 0.0, 0.0), root_pose=(0.0, 0.0, 0.0), th=(0.0, 0.0, 0.0)):
+    poses = np.zeros((24, 3), dtype=np.float32)
+    poses[0] = root_pose
+    person = {
+        "poses": poses.reshape(1, 72).tolist(),
+        "Rh": np.asarray(rh, dtype=np.float32).reshape(1, 3).tolist(),
+        "shapes": np.zeros((1, 10), dtype=np.float32).tolist(),
+        "Th": np.asarray(th, dtype=np.float32).reshape(1, 3).tolist(),
+    }
+    if identity is not None:
+        person["id"] = identity
+    return {"frame_index": frame_index, "persons": [person]}
+
+
+def test_lbs_obeys_easymocap_root_pose_rh_and_th(tmp_path):
+    model_path = tmp_path / "SMPL_NEUTRAL.pkl"
+    _synthetic_smpl_asset(model_path)
+    geometry = SMPLGeometry(model_path, surface_points=1)
+    frame = _frame(root_pose=(0.0, 0.0, np.pi / 2), rh=(0.0, 0.0, np.pi / 2), th=(0.5, -0.2, 1.0))
+
+    encoded = geometry.encode([frame], [0.0], radar_position=(0.0, 0.0, 2.1))
+
+    assert encoded["geometry_valid"].tolist() == [True]
+    joint1 = encoded["joint_features"][0, 1]
+    # Joint 1 is (1, 0, 0); the LBS root turn and the separate Rh each apply
+    # once, so it ends at Th + (-1, 0, 0).
+    np.testing.assert_allclose(joint1[:3], [-1.0, 0.0, 0.0], atol=1e-6)
+    np.testing.assert_allclose(joint1[3:6], [-0.5, -0.2, -1.1], atol=1e-6)
+    expected_ray = np.array([-0.5, -0.2, -1.1]) / np.sqrt(1.5)
+    np.testing.assert_allclose(joint1[11:14], [-expected_ray[0], -expected_ray[1], expected_ray[2]], atol=1e-6)
+    assert encoded["joint_features"].shape == (1, 24, JOINT_FEATURE_DIM)
+    assert encoded["surface_features"].shape == (1, 1, SURFACE_FEATURE_DIM)
+
+
+def test_surface_uses_posed_face_center_normal_and_signed_facing(tmp_path):
+    model_path = tmp_path / "SMPL_NEUTRAL.pkl"
+    vertices, _ = _synthetic_smpl_asset(model_path)
+    geometry = SMPLGeometry(model_path, surface_points=1)
+    face_id = geometry.face_indices[0]
+    face_center = vertices[geometry._asset["faces"][face_id]].mean(axis=0)
+    radar = face_center + np.array([0.0, 0.0, 2.0])
+
+    facing = geometry.encode([_frame()], [0.0], radar_position=radar)
+    feature = facing["surface_features"][0, 0]
+    np.testing.assert_allclose(feature[3:6], [0.0, 0.0, 1.0], atol=1e-6)
+    np.testing.assert_allclose(feature[6:9], [0.0, 0.0, 1.0], atol=1e-6)
+    np.testing.assert_allclose(feature[9], 2.0, atol=1e-6)
+    np.testing.assert_allclose(feature[10], 1.0, atol=1e-6)
+    np.testing.assert_allclose(feature[11], 1.0, atol=1e-6)
+    # The face center stays on the mesh; it is not projected onto the sensor.
+    np.testing.assert_allclose(feature[15:18], [0.0, 0.0, -2.0], atol=1e-6)
+
+    back_facing = geometry.encode(
+        [_frame(root_pose=(np.pi, 0.0, 0.0))], [0.0], radar_position=radar
+    )["surface_features"][0, 0]
+    assert back_facing[10] < 0.0
+
+
+def test_view_features_change_across_quadrants_for_fixed_radar(tmp_path):
+    model_path = tmp_path / "SMPL_NEUTRAL.pkl"
+    _synthetic_smpl_asset(model_path)
+    geometry = SMPLGeometry(model_path, surface_points=4)
+    frames = [
+        _frame(frame_index=0, rh=(0.0, 0.0, 0.0)),
+        _frame(frame_index=1, rh=(0.0, 0.0, np.pi)),
+    ]
+
+    encoded = geometry.encode(frames, [0.0, 0.1], radar_position=(0.0, 0.0, 2.1))
+
+    first, opposite = encoded["joint_features"][:, 1]
+    assert first[6] > 0.0 and opposite[6] < 0.0
+    assert not np.allclose(first[3:14], opposite[3:14])
+    assert not np.allclose(encoded["surface_features"][0], encoded["surface_features"][1])
+
+
+def test_translating_body_and_sensor_together_preserves_features(tmp_path):
+    model_path = tmp_path / "SMPL_NEUTRAL.pkl"
+    _synthetic_smpl_asset(model_path)
+    geometry = SMPLGeometry(model_path, surface_points=8)
+    shift = np.array([4.0, -2.5, 1.25])
+    base_frames = [
+        _frame(frame_index=0, th=(0.2, 0.3, 0.4)),
+        _frame(frame_index=1, th=(0.3, 0.3, 0.4)),
+    ]
+    moved_frames = [
+        _frame(frame_index=0, th=np.array([0.2, 0.3, 0.4]) + shift),
+        _frame(frame_index=1, th=np.array([0.3, 0.3, 0.4]) + shift),
+    ]
+
+    original = geometry.encode(base_frames, [0.0, 0.1], radar_position=(0.0, 0.0, 2.1))
+    translated = geometry.encode(
+        moved_frames,
+        [0.0, 0.1],
+        radar_position=np.array([0.0, 0.0, 2.1]) + shift,
+    )
+
+    np.testing.assert_allclose(translated["joint_features"], original["joint_features"], atol=1e-5)
+    np.testing.assert_allclose(translated["surface_features"], original["surface_features"], atol=1e-5)
+    np.testing.assert_array_equal(translated["geometry_valid"], original["geometry_valid"])
+
+
+def test_missing_identity_disables_velocity_and_invalid_rows_stay_zero(tmp_path):
+    model_path = tmp_path / "SMPL_NEUTRAL.pkl"
+    _synthetic_smpl_asset(model_path)
+    geometry = SMPLGeometry(model_path, surface_points=2)
+    frames = [
+        _frame(frame_index=0, identity=4, th=(0.0, 0.0, 0.0)),
+        _frame(frame_index=1, identity=None, th=(0.1, 0.0, 0.0)),
+        {"frame_index": 2, "persons": []},
+        _frame(frame_index=3, identity=4, th=(0.3, 0.0, 0.0)),
+        _frame(frame_index=4, identity=4, th=(0.4, 0.0, 0.0)),
+    ]
+
+    encoded = geometry.encode(frames, [0.0, 0.1, 0.2, 0.3, 0.4])
+
+    np.testing.assert_array_equal(encoded["geometry_valid"], [True, True, False, True, True])
+    assert np.any(encoded["joint_features"][1, :, :14] != 0.0)
+    np.testing.assert_array_equal(encoded["joint_features"][:4, :, 14:17], 0.0)
+    np.testing.assert_allclose(
+        encoded["joint_features"][4, :, 14:17],
+        np.tile([1.0, 0.0, 0.0], (24, 1)),
+        atol=1e-5,
+    )
+    np.testing.assert_array_equal(encoded["joint_features"][2], 0.0)
+    np.testing.assert_array_equal(encoded["surface_features"][2], 0.0)
+
+
+def test_metadata_records_asset_digest_and_sampling_protocol(tmp_path):
+    model_path = tmp_path / "SMPL_NEUTRAL.pkl"
+    _synthetic_smpl_asset(model_path)
+    geometry = SMPLGeometry(model_path, surface_points=7)
+
+    metadata = json.loads(geometry.metadata_json())
+
+    assert metadata["geometry_version"] == GEOMETRY_VERSION
+    assert len(metadata["asset_sha256"]) == 64
+    assert metadata["surface_sampling"]["method"].startswith("deterministic farthest-point")
+    assert len(metadata["surface_sampling"]["face_indices"]) == 7

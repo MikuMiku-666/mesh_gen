@@ -11,3 +11,5 @@ generated/
 *.pt
 *.pth
 *.ckpt
+*.pkl
+/assets/

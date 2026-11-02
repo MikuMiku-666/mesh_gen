@@ -1,0 +1,31 @@
+{
+  "date": "2026-11-02",
+  "scope": "Local implementation and integration checks only; no converged V2 training or quality comparison",
+  "tests": {"command": "python -m pytest -q", "passed": 47, "failed": 0},
+  "real_data_smoke": {
+    "base_cache": "data_cache/smoke_v1",
+    "geometry_cache": "data_cache/smoke_v2",
+    "sequences_per_split": 1,
+    "partial": true,
+    "smpl_asset_sha256": "98e65c74ad9b998783132f00880d1025a8d64b158e040e6ef13a557e5098bc42",
+    "operations_passed": [
+      "SMPL geometry cache augmentation without rewriting radar arrays",
+      "4 CUDA optimizer steps with EMA and generation validation",
+      "resume to step 5 with online weights, optimizer, EMA and RNG restoration",
+      "SMPL-only condition export and variable-count independent generation",
+      "4 validation conditions with 2 sampling seeds each and world-coordinate metrics",
+      "shared-world-coordinate XY/XZ visualization inspected"
+    ],
+    "training_run": "runs/smoke_geometry_v2",
+    "evaluation": "runs/smoke_geometry_v2/metrics_check.json",
+    "visualization": "runs/smoke_geometry_v2/visual_check/comparison.png"
+  },
+  "default_model_capacity_check": "analysis/geometry_v2_capacity_20261102.json",
+  "coordinate_contract": "Use annotation Th as a fixed reference; scale generated relative coordinates and add the original Th. No independent centering or ICP alignment.",
+  "limitations": [
+    "Short smoke training does not establish generation quality or improvement over V1",
+    "Full geometry cache and converged V2 training remain to be run by the user on the server",
+    "Original row-order time alignment still requires acquisition-level confirmation",
+    "Surface normals are soft conditioning and do not constitute a complete RF visibility model"
+  ]
+}

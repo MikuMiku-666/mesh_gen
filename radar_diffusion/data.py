@@ -143,6 +143,30 @@ def standardize_features(features, normalization):
             np.asarray(normalization['feature_scale'], np.float32)).astype(np.float32)
 
 
+def world_to_relative(points, reference, scale):
+    """Known SMPL reference only: never estimate a center from the target cloud."""
+    if not np.isfinite(scale) or scale <= 0:
+        raise ValueError('Coordinate scale must be finite and positive')
+    return (np.asarray(points)-np.asarray(reference))/scale
+
+
+def relative_to_world(points, reference, scale):
+    if not np.isfinite(scale) or scale <= 0:
+        raise ValueError('Coordinate scale must be finite and positive')
+    return np.asarray(points)*scale+np.asarray(reference)
+
+
+def standardize_geometry(values, normalization):
+    """Only relative anchor positions use the point-coordinate scale.
+
+    Other columns retain physical meters, unit rays, normal cosines and m/s.
+    Their meaning must not change when the cloud normalization is refit.
+    """
+    result = np.asarray(values, np.float32).copy()
+    result[..., :3] /= normalization['xyz_scale']
+    return result
+
+
 class RadarFrameDataset(Dataset):
     def __init__(self, cache_root, split='train', memory_sequences=8):
         self.root = Path(cache_root)
@@ -165,6 +189,11 @@ class RadarFrameDataset(Dataset):
             path = self.root/self.index['sequences'][name]['file']
             with np.load(path, allow_pickle=False) as z:
                 self.loaded[name] = {k: z[k] for k in z.files}
+            geometry_file = self.index['sequences'][name].get('geometry_file')
+            if geometry_file:
+                with np.load(self.root/geometry_file, allow_pickle=False) as z:
+                    for k in ('joint_features', 'surface_features', 'geometry_valid'):
+                        self.loaded[name][k] = z[k]
             while len(self.loaded) > self.memory_sequences:
                 self.loaded.popitem(last=False)
         self.loaded.move_to_end(name)
@@ -184,12 +213,20 @@ class RadarFrameDataset(Dataset):
         norm = self.index['normalization']
         features = standardize_features(data['features'][frame-half:frame+half+1], norm)
         xyz = data['attributes'][data['offsets'][frame]:data['offsets'][frame+1], :3]
-        points = (xyz-data['translations'][frame])/norm['xyz_scale']
-        return dict(features=torch.from_numpy(features.copy()),
+        points = world_to_relative(xyz, data['translations'][frame], norm['xyz_scale'])
+        item = dict(features=torch.from_numpy(features.copy()),
                     points=torch.from_numpy(points.astype(np.float32)),
                     counts=torch.tensor(len(points), dtype=torch.long),
                     center=torch.from_numpy(data['translations'][frame].copy()),
                     sequence=name, frame_index=int(data['frame_indices'][frame]))
+        if 'joint_features' in data:
+            if not data['geometry_valid'][frame-half:frame+half+1].all():
+                raise ValueError(f'Invalid body geometry in accepted window: {name}/{frame}')
+            item['joint_features'] = torch.from_numpy(standardize_geometry(
+                data['joint_features'][frame-half:frame+half+1], norm))
+            item['surface_features'] = torch.from_numpy(standardize_geometry(
+                data['surface_features'][frame], norm))
+        return item
 
 
 def collate_frames(items):
@@ -201,8 +238,14 @@ def collate_frames(items):
     mask = torch.arange(size)[None] < counts[:, None]
     for i, item in enumerate(items):
         points[i, :len(item['points'])] = item['points']
-    return dict(features=torch.stack([x['features'] for x in items]),
+    batch = dict(features=torch.stack([x['features'] for x in items]),
                 points=points, mask=mask, counts=counts,
                 center=torch.stack([x['center'] for x in items]),
                 sequence=[x['sequence'] for x in items],
                 frame_index=torch.tensor([x['frame_index'] for x in items]))
+    for key in ('joint_features', 'surface_features'):
+        if any(key in x for x in items):
+            if not all(key in x for x in items):
+                raise ValueError('Cannot mix geometry-v2 and legacy samples in one batch')
+            batch[key] = torch.stack([x[key] for x in items])
+    return batch

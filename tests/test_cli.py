@@ -3,9 +3,7 @@ from __future__ import annotations
 
 import importlib
 import json
-import sys
 import tempfile
-import types
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
@@ -109,19 +107,16 @@ def _write_cache(root: Path):
 
 class CliRoundTripTests(unittest.TestCase):
     def test_train_evaluate_and_world_coordinate_sample(self):
-        fake_model = types.ModuleType("radar_diffusion.model")
-        fake_model.ModelConfig = _TinyConfig
-        fake_model.SingleFrameGenerator = _TinyGenerator
+        model_module = importlib.import_module("radar_diffusion.model")
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)
             cache = base / "cache"
             output = base / "run"
             _write_cache(cache)
-            with patch.dict(sys.modules, {"radar_diffusion.model": fake_model}):
-                for module_name in ("radar_diffusion.train", "radar_diffusion.evaluate",
-                                    "radar_diffusion.sample"):
-                    if module_name in sys.modules:
-                        del sys.modules[module_name]
+            # Patch only the factory's model symbols. Restoring all sys.modules
+            # unloads lazily imported torch libraries and breaks later tests.
+            with patch.object(model_module, "ModelConfig", _TinyConfig), \
+                    patch.object(model_module, "SingleFrameGenerator", _TinyGenerator):
                 train = importlib.import_module("radar_diffusion.train")
                 evaluate = importlib.import_module("radar_diffusion.evaluate")
                 sample = importlib.import_module("radar_diffusion.sample")

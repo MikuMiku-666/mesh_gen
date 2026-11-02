@@ -1,0 +1,18 @@
+{
+  "scope": "Default V2 capacity check; actual cached geometry with synthetic 1985-point target; not quality evidence",
+  "device": "NVIDIA GeForce RTX 4070 SUPER",
+  "parameters": 6337995,
+  "batch_size": 1,
+  "points": 1985,
+  "finite_loss_and_gradients": true,
+  "elapsed_seconds": 0.9883248000005551,
+  "peak_allocated_MB": 255.1640625,
+  "losses": {
+    "loss": 8.852009773254395,
+    "count_loss": 7.653909206390381,
+    "diffusion_loss": 1.1943538188934326,
+    "epsilon_mse": 0.021843954920768738,
+    "centroid_loss": 0.07494354248046875,
+    "v_prediction_loss": 1.1943538188934326
+  }
+}

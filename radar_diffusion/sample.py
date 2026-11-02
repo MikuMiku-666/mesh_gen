@@ -9,6 +9,7 @@ from typing import Any
 
 import numpy as np
 import torch
+from radar_diffusion.data import standardize_geometry, relative_to_world
 
 from radar_diffusion.train import load_model_checkpoint, make_generator, resolve_device
 
@@ -96,13 +97,31 @@ def main(argv=None) -> int:
     if not np.isfinite(normalized).all():
         raise ValueError("Normalized condition contains nonfinite values")
     features = torch.from_numpy(np.repeat(normalized[None, :, :], args.samples, axis=0).copy()).to(device)
+    geometry_kwargs = {}
+    if getattr(config, 'architecture', None) == 'radar_geometry_v2':
+        expected_geo = checkpoint.get('geometry') or {}
+        with np.load(args.condition, allow_pickle=False) as condition:
+            for field,key in [('raw_joint_features','joint_features'),
+                              ('raw_surface_features','surface_features')]:
+                if field not in condition:
+                    raise ValueError('v2 sampling requires a geometry condition exported with --smpl-model')
+                values = standardize_geometry(condition[field], normalization)
+                geometry_kwargs[key] = torch.from_numpy(np.repeat(values[None], args.samples, axis=0)).to(device)
+            if ('body_model_sha256' not in condition
+                    or str(condition['body_model_sha256']) != expected_geo.get('asset_sha256')):
+                raise ValueError('Condition SMPL asset differs from geometry cache/checkpoint')
+            direction = np.asarray(condition['radar_direction'], np.float64)
+            direction = direction/max(np.linalg.norm(direction), 1e-12)
+            if not np.allclose(direction, expected_geo['radar_direction'], atol=1e-6):
+                raise ValueError('Condition radar direction differs from checkpoint')
     forced_counts = None
     if args.count is not None:
         forced_counts = torch.full((args.samples,), args.count, dtype=torch.long, device=device)
     generator = make_generator(device, args.seed)
     model.eval()
     with torch.no_grad():
-        result = model.sample(features, counts=forced_counts, steps=args.steps, generator=generator)
+        result = model.sample(features, counts=forced_counts, steps=args.steps, generator=generator,
+                              **geometry_kwargs)
     try:
         counts = result["counts"].detach().long().cpu().numpy()
         points = result["points"].detach().float().cpu().numpy()
@@ -120,7 +139,7 @@ def main(argv=None) -> int:
     if not np.isfinite(points[mask]).all():
         raise ValueError("model.sample returned nonfinite generated points")
     points_world = np.zeros_like(points, dtype=np.float32)
-    points_world[mask] = (points * float(normalization["xyz_scale"]) + center[None, None, :])[mask]
+    points_world[mask] = relative_to_world(points, center, float(normalization['xyz_scale']))[mask]
     metadata = {
         "checkpoint": Path(args.checkpoint).name,
         "checkpoint_step": int(checkpoint.get("step", 0)),
@@ -136,10 +155,12 @@ def main(argv=None) -> int:
         "xyz_scale": float(normalization["xyz_scale"]),
         "feature_version": feature_version,
         "radar_position_m": radar_position.astype(float).tolist(),
-        "model_config": {key: (int(value) if isinstance(value, (int, np.integer)) else value)
+        "model_config": {key: (value if isinstance(value,bool) else int(value) if isinstance(value, (int, np.integer)) else value)
                          for key, value in vars(config).items()},
         "training_partial": bool(checkpoint.get("partial", False)),
         "alignment_status": checkpoint.get("alignment_status", "unknown"),
+        'geometry': checkpoint.get('geometry'),
+        'smpl_reference_unchanged': True,
     }
     output = Path(args.output)
     _save_npz_atomic(output, counts=counts.astype(np.int64),

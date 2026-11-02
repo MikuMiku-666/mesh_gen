@@ -1,6 +1,8 @@
 # mesh_gen
 
-SMPL 运动条件下的雷达点云生成。已实现单人、单雷达、单帧的可变点数 XYZ 条件扩散基线。
+SMPL 运动条件下的雷达点云生成。已实现单人、单雷达、单帧的可变点数 XYZ 条件扩散：V1 基线与加入真实关节／表面视角条件的 V2。
+
+- [几何条件 V2：新版缓存、训练、评测、可视化](GEOMETRY_V2_QUICKSTART.md)
 
 - [实现使用说明：数据划分、训练、验证、生成](SINGLE_FRAME_QUICKSTART.md)
 - [固定单人划分报告](splits/single_person_v1_report.md)
