@@ -1,0 +1,156 @@
+"""Generate world-coordinate radar point clouds from one prepared condition NPZ."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+
+from radar_diffusion.train import load_model_checkpoint, make_generator, resolve_device
+
+
+def _parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="Sample radar points for an SMPL condition")
+    parser.add_argument("--checkpoint", required=True, help="Trusted local checkpoint")
+    parser.add_argument("--condition", required=True,
+                        help="NPZ exported by prepare, with raw_features[W,F] and center[3]")
+    parser.add_argument("--output", required=True, help="Output NPZ path")
+    parser.add_argument("--samples", type=int, default=1)
+    parser.add_argument("--steps", type=int, default=50)
+    parser.add_argument("--seed", type=int, default=1234)
+    parser.add_argument("--device", default="auto")
+    parser.add_argument("--count", type=int,
+                        help="Optional forced point count for diagnosis; otherwise learned count")
+    return parser.parse_args(argv)
+
+
+def _read_condition(path: str | Path, window: int, feature_dim: int):
+    with np.load(path, allow_pickle=False) as data:
+        if "raw_features" not in data.files or "center" not in data.files:
+            raise ValueError("Condition NPZ must contain raw_features and center")
+        raw = np.asarray(data["raw_features"], dtype=np.float32)
+        center = np.asarray(data["center"], dtype=np.float32)
+        feature_version = None
+        if "feature_version" in data.files:
+            feature_version = data["feature_version"].item()
+            if isinstance(feature_version, bytes):
+                feature_version = feature_version.decode("utf-8")
+            feature_version = str(feature_version)
+        radar_position = (np.asarray(data["radar_position_m"], dtype=np.float64)
+                          if "radar_position_m" in data.files else None)
+    if raw.shape != (window, feature_dim):
+        raise ValueError(f"raw_features must have shape ({window}, {feature_dim}); got {raw.shape}")
+    if center.shape != (3,):
+        raise ValueError(f"center must have shape (3,); got {center.shape}")
+    if not np.isfinite(raw).all() or not np.isfinite(center).all():
+        raise ValueError("Condition contains nonfinite values")
+    if radar_position is not None and (radar_position.shape != (3,) or not np.isfinite(radar_position).all()):
+        raise ValueError("Condition radar_position_m must be a finite three-vector")
+    return raw, center, feature_version, radar_position
+
+
+def _save_npz_atomic(path: Path, **arrays) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + ".tmp")
+    try:
+        with temp.open("wb") as stream:
+            np.savez_compressed(stream, **arrays)
+        os.replace(temp, path)
+    finally:
+        if temp.exists():
+            temp.unlink()
+
+
+def main(argv=None) -> int:
+    args = _parse_args(argv)
+    if args.samples < 1 or args.steps < 1 or (args.count is not None and args.count < 0):
+        raise ValueError("samples and steps must be positive; count must be nonnegative")
+    device = resolve_device(args.device)
+    model, checkpoint, normalization = load_model_checkpoint(args.checkpoint, device)
+    config = model.config
+    if args.count is not None and args.count > int(config.max_points):
+        raise ValueError(f"Forced count {args.count} exceeds checkpoint cap {config.max_points}")
+    raw, center, feature_version, radar_position = _read_condition(
+        args.condition, int(config.window), int(config.feature_dim))
+    checkpoint_feature_version = checkpoint.get("feature_version")
+    checkpoint_radar_position = checkpoint.get("radar_position_m")
+    if not checkpoint_feature_version or checkpoint_radar_position is None:
+        raise ValueError("Checkpoint is missing feature_version or radar_position_m provenance")
+    if feature_version is None:
+        raise ValueError("Condition NPZ must include feature_version from prepare export")
+    if feature_version != checkpoint_feature_version:
+        raise ValueError("Condition feature_version does not match the checkpoint")
+    if radar_position is None:
+        raise ValueError("Condition NPZ must include radar_position_m from prepare export")
+    saved_radar_position = np.asarray(checkpoint_radar_position, dtype=np.float64)
+    if (saved_radar_position.shape != (3,) or not np.isfinite(saved_radar_position).all()
+            or not np.allclose(radar_position, saved_radar_position, rtol=0, atol=1e-6)):
+        raise ValueError("Condition radar_position_m does not match the checkpoint")
+    mean = np.asarray(normalization["feature_mean"], dtype=np.float32)
+    scale = np.asarray(normalization["feature_scale"], dtype=np.float32)
+    normalized = (raw - mean[None, :]) / scale[None, :]
+    if not np.isfinite(normalized).all():
+        raise ValueError("Normalized condition contains nonfinite values")
+    features = torch.from_numpy(np.repeat(normalized[None, :, :], args.samples, axis=0).copy()).to(device)
+    forced_counts = None
+    if args.count is not None:
+        forced_counts = torch.full((args.samples,), args.count, dtype=torch.long, device=device)
+    generator = make_generator(device, args.seed)
+    model.eval()
+    with torch.no_grad():
+        result = model.sample(features, counts=forced_counts, steps=args.steps, generator=generator)
+    try:
+        counts = result["counts"].detach().long().cpu().numpy()
+        points = result["points"].detach().float().cpu().numpy()
+        mask = result["mask"].detach().bool().cpu().numpy()
+    except (KeyError, AttributeError, TypeError) as exc:
+        raise ValueError("model.sample must return counts, points, and mask tensors") from exc
+    if counts.shape != (args.samples,) or points.ndim != 3 or points.shape[0] != args.samples:
+        raise ValueError("model.sample returned arrays with unexpected batch dimensions")
+    if points.shape[-1] != 3 or mask.shape != points.shape[:2]:
+        raise ValueError("model.sample returned incompatible points/mask shapes")
+    if np.any(counts < 0) or np.any(counts > int(config.max_points)):
+        raise ValueError("model.sample returned counts outside the configured point cap")
+    if not np.array_equal(mask.sum(axis=1), counts):
+        raise ValueError("model.sample mask cardinalities do not match returned counts")
+    if not np.isfinite(points[mask]).all():
+        raise ValueError("model.sample returned nonfinite generated points")
+    points_world = np.zeros_like(points, dtype=np.float32)
+    points_world[mask] = (points * float(normalization["xyz_scale"]) + center[None, None, :])[mask]
+    metadata = {
+        "checkpoint": Path(args.checkpoint).name,
+        "checkpoint_step": int(checkpoint.get("step", 0)),
+        "condition": Path(args.condition).name,
+        "samples": args.samples,
+        "steps": args.steps,
+        "seed": args.seed,
+        "manual_count": args.count is not None,
+        "forced_count": args.count,
+        "count_mode": "user_forced" if args.count is not None else "model_predicted",
+        "coordinate_space": "world; generated normalized-relative points scaled by normalization.xyz_scale and translated by center",
+        "center": center.astype(float).tolist(),
+        "xyz_scale": float(normalization["xyz_scale"]),
+        "feature_version": feature_version,
+        "radar_position_m": radar_position.astype(float).tolist(),
+        "model_config": {key: (int(value) if isinstance(value, (int, np.integer)) else value)
+                         for key, value in vars(config).items()},
+        "training_partial": bool(checkpoint.get("partial", False)),
+        "alignment_status": checkpoint.get("alignment_status", "unknown"),
+    }
+    output = Path(args.output)
+    _save_npz_atomic(output, counts=counts.astype(np.int64),
+                     points=points_world, mask=mask.astype(bool),
+                     center=center.astype(np.float32),
+                     metadata=np.asarray(json.dumps(metadata, sort_keys=True)))
+    print(json.dumps({"output": str(output), "counts": counts.tolist(),
+                      "count_mode": metadata["count_mode"], "samples": args.samples},
+                     sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

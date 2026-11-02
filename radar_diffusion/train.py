@@ -1,0 +1,578 @@
+"""Explicit training entry point for the single-frame radar generator.
+
+Training is never started on import. Run with ``python -m radar_diffusion.train``.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import random
+import sys
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+from torch.utils.data import DataLoader, WeightedRandomSampler
+
+from radar_diffusion.data import RadarFrameDataset, collate_frames
+
+
+def resolve_device(spec: str) -> torch.device:
+    """Resolve auto/cpu/cuda/mps and fail early for unavailable accelerators."""
+    if spec == "auto":
+        if torch.cuda.is_available():
+            return torch.device("cuda")
+        mps = getattr(getattr(torch.backends, "mps", None), "is_available", None)
+        if callable(mps) and mps():
+            return torch.device("mps")
+        return torch.device("cpu")
+    try:
+        device = torch.device(spec)
+    except (TypeError, RuntimeError) as exc:
+        raise ValueError(f"Invalid device {spec!r}") from exc
+    if device.type == "cuda":
+        if not torch.cuda.is_available():
+            raise ValueError(f"CUDA device {spec!r} requested, but CUDA is unavailable")
+        if device.index is not None and device.index >= torch.cuda.device_count():
+            raise ValueError(f"CUDA device index {device.index} is unavailable")
+    if device.type == "mps":
+        mps = getattr(getattr(torch.backends, "mps", None), "is_available", None)
+        if not callable(mps) or not mps():
+            raise ValueError("MPS requested, but MPS is unavailable")
+    if device.type not in {"cpu", "cuda", "mps"}:
+        private_name = None
+        try:
+            private_name = torch._C._get_privateuse1_backend_name()
+        except (AttributeError, RuntimeError):
+            pass
+        registered_backend = getattr(torch.backends, device.type, None)
+        is_registered_private = device.type in {"privateuseone", private_name}
+        if not is_registered_private and registered_backend is None:
+            raise ValueError(
+                f"Unsupported device backend {device.type!r}; use auto, cpu, cuda, mps, "
+                "or a registered PyTorch backend"
+            )
+        available = getattr(registered_backend, "is_available", None)
+        if callable(available) and not available():
+            raise ValueError(f"Device backend {device.type!r} is registered but unavailable")
+    return device
+
+
+def load_checkpoint_file(path: str | Path) -> dict[str, Any]:
+    """Load a trusted, user-owned local checkpoint (which contains optimizer/RNG state)."""
+    # The full training checkpoint is a local artifact created by this project and
+    # includes Python/NumPy optimizer state, so it requires weights_only=False.
+    # Never use this helper for checkpoints from an untrusted source.
+    try:
+        payload = torch.load(Path(path), map_location="cpu", weights_only=False)
+    except TypeError:  # compatibility with older PyTorch releases
+        payload = torch.load(Path(path), map_location="cpu")
+    if not isinstance(payload, dict):
+        raise ValueError(f"Checkpoint {path} must contain a dictionary")
+    return payload
+
+
+def create_model(config_values: dict[str, Any]):
+    from radar_diffusion.model import ModelConfig, SingleFrameGenerator
+
+    config = ModelConfig(**config_values)
+    return SingleFrameGenerator(config)
+
+
+def load_model_checkpoint(path: str | Path, device: torch.device):
+    checkpoint = load_checkpoint_file(path)
+    config = checkpoint.get("model_config", checkpoint.get("config"))
+    if not isinstance(config, dict):
+        raise ValueError("Checkpoint is missing its model config")
+    model = create_model(config)
+    weights = checkpoint.get("model_state_dict", checkpoint.get("model_state"))
+    if weights is None:
+        raise ValueError("Checkpoint is missing model weights")
+    model.load_state_dict(weights)
+    model.to(device)
+    model.eval()
+    normalization = checkpoint.get("normalization")
+    if not isinstance(normalization, dict):
+        raise ValueError("Checkpoint is missing feature/XYZ normalization")
+    _validate_normalization(normalization, int(config["feature_dim"]))
+    return model, checkpoint, normalization
+
+
+def _validate_normalization(value: dict[str, Any], feature_dim: int) -> None:
+    try:
+        mean = np.asarray(value["feature_mean"], dtype=np.float64)
+        scale = np.asarray(value["feature_scale"], dtype=np.float64)
+        xyz_scale = float(value["xyz_scale"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("normalization must contain feature_mean, feature_scale, and xyz_scale") from exc
+    if (mean.shape != (feature_dim,) or scale.shape != (feature_dim,)
+            or not np.isfinite(mean).all() or not np.isfinite(scale).all()
+            or np.any(scale <= 0) or not math.isfinite(xyz_scale) or xyz_scale <= 0):
+        raise ValueError("Checkpoint normalization has invalid dimensions or nonpositive/nonfinite scales")
+
+
+def seed_everything(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed % (2**32))
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def make_generator(device: torch.device, seed: int) -> torch.Generator:
+    """Prefer device RNG support, with a CPU-generator fallback for vendor backends."""
+    try:
+        generator = torch.Generator(device=device)
+    except (RuntimeError, TypeError, ValueError):
+        generator = torch.Generator(device="cpu")
+    return generator.manual_seed(seed)
+
+
+def cache_manifest(root: str | Path, index: dict[str, Any]) -> dict[str, Any]:
+    root = Path(root)
+    index_bytes = (root / "index.json").read_bytes()
+    files = []
+    for name in sorted(index.get("sequences", {})):
+        rel = str(index["sequences"][name]["file"])
+        path = root / rel
+        try:
+            size = path.stat().st_size
+        except OSError as exc:
+            raise ValueError(f"Cache sequence file is missing: {path}") from exc
+        files.append({"sequence": name, "file": rel, "size": int(size)})
+    content = {
+        "index_sha256": hashlib.sha256(index_bytes).hexdigest(),
+        "files": files,
+        "splits": index.get("splits", {}),
+        "partial": bool(index.get("partial", False)),
+        "alignment_status": index.get("alignment_status", "unknown"),
+    }
+    fingerprint = hashlib.sha256(
+        json.dumps(content, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return {**content, "fingerprint": fingerprint}
+
+
+def train_count_stats(root: str | Path, index: dict[str, Any]) -> dict[str, Any]:
+    """Summarize point counts from train sequences only, including empty frames."""
+    counts: list[np.ndarray] = []
+    for name in index.get("splits", {}).get("train", []):
+        path = Path(root) / index["sequences"][name]["file"]
+        with np.load(path, allow_pickle=False) as data:
+            centers = np.asarray(data["centers"], dtype=np.int64)
+            offsets = np.asarray(data["offsets"], dtype=np.int64)
+            if centers.size and (centers.min() < 0 or centers.max() + 1 >= len(offsets)):
+                raise ValueError(f"Invalid frame offsets in train sequence {name!r}")
+            counts.append(offsets[centers + 1] - offsets[centers])
+    values = np.concatenate(counts) if counts else np.empty(0, dtype=np.int64)
+    if np.any(values < 0):
+        raise ValueError("Cache contains negative point counts")
+    if not len(values):
+        raise ValueError("Training split contains no usable frames")
+    return {
+        "split": "train",
+        "frames": int(len(values)),
+        "max_points": int(values.max(initial=0)),
+        "mean_points": float(values.mean()),
+        "std_points": float(values.std()),
+        "empty_frames": int(np.count_nonzero(values == 0)),
+        "empty_rate": float(np.mean(values == 0)),
+        "p50_points": float(np.quantile(values, .50)),
+        "p90_points": float(np.quantile(values, .90)),
+        "p99_points": float(np.quantile(values, .99)),
+    }
+
+
+def _loader(dataset, batch_size: int, workers: int, device: torch.device,
+            *, balanced: bool = False, seed: int = 0) -> DataLoader:
+    kwargs = dict(batch_size=batch_size, num_workers=workers,
+                  collate_fn=collate_frames, pin_memory=(device.type == "cuda"),
+                  persistent_workers=(workers > 0))
+    if balanced:
+        if len(dataset) == 0:
+            raise ValueError("Training split contains no samples")
+        weights = torch.empty(len(dataset), dtype=torch.double)
+        start = 0
+        for end, name in zip(dataset.cumulative, dataset.names):
+            sequence_samples = end - start
+            if sequence_samples == 0:
+                continue
+            weights[start:end] = 1.0 / sequence_samples
+            start = end
+        generator = torch.Generator().manual_seed(seed)
+        sampler = WeightedRandomSampler(weights, num_samples=len(dataset), replacement=True,
+                                        generator=generator)
+        kwargs["sampler"] = sampler
+        loader = DataLoader(dataset, **kwargs)
+        loader._radar_sampler_generator = generator  # checkpointable sampler RNG
+        return loader
+    return DataLoader(dataset, shuffle=False, **kwargs)
+
+
+def _rng_snapshot() -> dict[str, Any]:
+    state: dict[str, Any] = {
+        "python": random.getstate(),
+        "numpy": np.random.get_state(),
+        "torch": torch.get_rng_state(),
+    }
+    if torch.cuda.is_available():
+        state["cuda"] = torch.cuda.get_rng_state_all()
+    return state
+
+
+def _restore_rng(state: dict[str, Any]) -> None:
+    if not state:
+        return
+    if "python" in state:
+        random.setstate(state["python"])
+    if "numpy" in state:
+        np.random.set_state(state["numpy"])
+    if "torch" in state:
+        torch.set_rng_state(state["torch"].cpu())
+    if "cuda" in state and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all([x.cpu() for x in state["cuda"]])
+
+
+def _fixed_torch_rng(seed: int):
+    class _FixedSeed:
+        def __enter__(self):
+            self.cpu = torch.get_rng_state()
+            self.cuda = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
+            torch.manual_seed(seed)
+            if torch.cuda.is_available():
+                torch.cuda.manual_seed_all(seed)
+
+        def __exit__(self, *_exc):
+            torch.set_rng_state(self.cpu.cpu())
+            if self.cuda is not None:
+                torch.cuda.set_rng_state_all([x.cpu() for x in self.cuda])
+    return _FixedSeed()
+
+
+def _to_device(batch: dict[str, Any], device: torch.device) -> dict[str, Any]:
+    return {key: (value.to(device, non_blocking=(device.type == "cuda"))
+                  if isinstance(value, torch.Tensor) else value)
+            for key, value in batch.items()}
+
+
+def validation_metrics(model, loader: DataLoader, max_points: int,
+                       device: torch.device, seed: int) -> dict[str, Any] | None:
+    if loader is None:
+        return None
+    previous_mode = model.training
+    totals: dict[str, float] = {}
+    examples = overflow = batches = nonempty_examples = 0
+    model.eval()
+    try:
+        with _fixed_torch_rng(seed), torch.no_grad():
+            for raw in loader:
+                batch = _to_device(raw, device)
+                counts = batch["counts"]
+                logits = model.count_logits(batch["features"])
+                valid = (counts <= max_points) & (counts < logits.shape[-1])
+                overflow += int((~valid).sum().item())
+                if not bool(valid.any()):
+                    continue
+                idx = valid.nonzero(as_tuple=False).squeeze(-1)
+                points = batch["points"].index_select(0, idx)[:, :max_points]
+                mask = batch["mask"].index_select(0, idx)[:, :max_points]
+                result = model.loss(batch["features"].index_select(0, idx), points, mask,
+                                    counts.index_select(0, idx))
+                bsz = int(len(idx))
+                nonempty = int((counts.index_select(0, idx) > 0).sum().item())
+                for key in ("count_loss", "diffusion_loss"):
+                    if key not in result:
+                        raise ValueError(f"model.loss did not return required {key!r}")
+                    value = float(result[key].detach().float().item())
+                    weight = bsz if key == 'count_loss' else nonempty
+                    totals[key] = totals.get(key, 0.0) + value * weight
+                examples += bsz
+                nonempty_examples += nonempty
+                batches += 1
+    finally:
+        model.train(previous_mode)
+    if not examples:
+        return {"examples": 0, "overflow_examples": overflow, "batches": batches,
+                "loss": None, "count_loss": None, "diffusion_loss": None}
+    answer: dict[str, Any] = {
+        'count_loss': totals['count_loss']/examples,
+        'diffusion_loss': totals['diffusion_loss']/nonempty_examples if nonempty_examples else 0.,
+    }
+    answer['loss'] = answer['count_loss'] + answer['diffusion_loss']
+    answer.update(examples=examples, nonempty_examples=nonempty_examples,
+                  overflow_examples=overflow, batches=batches)
+    answer["selection_score"] = answer["count_loss"] + answer["diffusion_loss"]
+    return answer
+
+
+def _atomic_torch_save(payload: dict[str, Any], target: Path) -> None:
+    temp = target.with_name(target.name + ".tmp")
+    torch.save(payload, temp)
+    os.replace(temp, target)
+
+
+def _write_json_line(stream, event: dict[str, Any]) -> None:
+    stream.write(json.dumps(event, sort_keys=True, allow_nan=False) + "\n")
+    stream.flush()
+
+
+def _parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="Train the variable-count radar diffusion model")
+    parser.add_argument("--cache", required=True, help="Prepared local cache directory")
+    parser.add_argument("--output", required=True, help="Training artifact directory")
+    parser.add_argument("--device", default="auto", help="auto, cpu, cuda[:index], or mps")
+    parser.add_argument("--steps", type=int, default=20000, help="Target total optimizer steps")
+    parser.add_argument("--batch-size", type=int, default=8)
+    parser.add_argument("--lr", type=float, default=2e-4)
+    parser.add_argument("--seed", type=int, default=1234)
+    parser.add_argument("--width", type=int)
+    parser.add_argument("--blocks", type=int)
+    parser.add_argument("--heads", type=int)
+    parser.add_argument("--inducing", "--inducing-points", dest="inducing", type=int)
+    parser.add_argument("--diffusion-steps", type=int)
+    parser.add_argument("--num-workers", type=int, default=0)
+    parser.add_argument("--eval-every", type=int, default=1000,
+                        help="Validation interval; 0 disables validation")
+    parser.add_argument("--save-every", type=int, default=1000)
+    parser.add_argument("--resume", help=(
+        "Resume from a trusted local checkpoint; restores model/optimizer/RNG, but the "
+        "weighted-sampler position is not cursor-exact"
+    ))
+    return parser.parse_args(argv)
+
+
+def main(argv=None) -> int:
+    args = _parse_args(argv)
+    if args.steps < 0 or args.batch_size < 1 or args.lr <= 0:
+        raise ValueError("steps must be nonnegative; batch-size and lr must be positive")
+    if args.num_workers < 0 or args.eval_every < 0 or args.save_every < 1:
+        raise ValueError("num-workers/eval-every must be nonnegative and save-every positive")
+    seed_everything(args.seed)
+    device = resolve_device(args.device)
+    root = Path(args.cache)
+    index_path = root / "index.json"
+    if not index_path.is_file():
+        raise FileNotFoundError(f"Prepared cache index not found: {index_path}")
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+    if "train" not in index.get("splits", {}):
+        raise ValueError("Cache index has no train split")
+    normalization = index.get("normalization")
+    feature_dim = int(index["feature_dim"])
+    _validate_normalization(normalization, feature_dim)
+    if not index.get("feature_version") or index.get("radar_position_m") is None:
+        raise ValueError("Cache index must declare feature_version and radar_position_m")
+    radar_position = np.asarray(index["radar_position_m"], dtype=np.float64)
+    if radar_position.shape != (3,) or not np.isfinite(radar_position).all():
+        raise ValueError("Cache radar_position_m must be a finite three-vector")
+    normalization_source = normalization.get(
+        "fit_split", index.get("normalization_split", index.get("statistics_split", "unspecified cache index"))
+    )
+    if str(normalization_source).lower() != "train" and str(normalization_source).lower() != "unspecified cache index":
+        raise ValueError("Feature/XYZ normalization must be fit using the train split only")
+    stats = train_count_stats(root, index)
+    max_points = max(1, stats["max_points"])
+    manifest = cache_manifest(root, index)
+    partial = bool(index.get("partial", False))
+    alignment_status = index.get("alignment_status", "unknown")
+
+    output = Path(args.output)
+    output.mkdir(parents=True, exist_ok=True)
+    if not args.resume and any((output/name).exists() for name in ('last.pt', 'best.pt')):
+        raise FileExistsError('Output already contains a model; use --resume or a new output directory')
+    if args.resume:
+        checkpoint = load_checkpoint_file(args.resume)
+        saved_manifest = checkpoint.get("cache_manifest", {})
+        if saved_manifest.get("fingerprint") != manifest["fingerprint"]:
+            raise ValueError("Resume cache does not match the checkpoint cache manifest")
+        if bool(checkpoint.get("partial", False)) != partial:
+            raise ValueError("Resume cache partial/full status differs from checkpoint")
+        old_norm = checkpoint.get("normalization")
+        _validate_normalization(old_norm, feature_dim)
+        for key in ("feature_mean", "feature_scale"):
+            if not np.allclose(old_norm[key], normalization[key], rtol=0, atol=1e-7):
+                raise ValueError(f"Resume cache normalization differs in {key}")
+        if not math.isclose(float(old_norm["xyz_scale"]), float(normalization["xyz_scale"]),
+                            rel_tol=0, abs_tol=1e-7):
+            raise ValueError("Resume cache XYZ normalization differs")
+        config_values = checkpoint.get("model_config", checkpoint.get("config"))
+        if not isinstance(config_values, dict):
+            raise ValueError("Resume checkpoint is missing model config")
+        for key in ("width", "blocks", "heads", "inducing", "diffusion_steps"):
+            requested = getattr(args, key)
+            if requested is not None and int(config_values[key]) != requested:
+                raise ValueError(f"--{key.replace('_', '-')} conflicts with resumed model config")
+        if int(config_values["feature_dim"]) != feature_dim or int(config_values["window"]) != int(index["window"]):
+            raise ValueError("Resume model feature/window dimensions do not match cache")
+        if int(config_values["max_points"]) != max_points:
+            raise ValueError("Resume train point-count cap differs from current train split")
+        model = create_model(config_values)
+        state = checkpoint.get("model_state_dict", checkpoint.get("model_state"))
+        if state is None:
+            raise ValueError("Resume checkpoint is missing model weights")
+        model.load_state_dict(state)
+        model.to(device)
+        optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
+        if "optimizer_state_dict" in checkpoint:
+            optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+        start_step = int(checkpoint.get("step", 0))
+        _restore_rng(checkpoint.get("rng_state", {}))
+    else:
+        defaults = {"width": 128, "blocks": 4, "heads": 4,
+                    "inducing": 16, "diffusion_steps": 1000}
+        config_values = {
+            "feature_dim": feature_dim,
+            "window": int(index["window"]),
+            "max_points": max_points,
+            **{key: (getattr(args, key) if getattr(args, key) is not None else value)
+               for key, value in defaults.items()},
+        }
+        if any(int(config_values[k]) < 1 for k in config_values):
+            raise ValueError("All model dimensions and diffusion steps must be positive")
+        model = create_model(config_values).to(device)
+        optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
+        start_step = 0
+
+    train_data = RadarFrameDataset(root, split="train")
+    if len(train_data) == 0:
+        raise ValueError("Training split contains no usable frames")
+    train_loader = _loader(train_data, args.batch_size, args.num_workers, device,
+                           balanced=True, seed=args.seed)
+    val_loader = None
+    if args.eval_every and index.get("splits", {}).get("val"):
+        val_data = RadarFrameDataset(root, split="val")
+        if len(val_data):
+            val_loader = _loader(val_data, args.batch_size, args.num_workers, device)
+    if not partial and val_loader is None and args.eval_every:
+        print("No validation frames found; best.pt will not be produced.", file=sys.stderr)
+
+    config_record = {
+        "model_config": asdict(model.config),
+        "normalization": normalization,
+        "normalization_source": normalization_source,
+        "feature_version": index.get("feature_version"),
+        "radar_position_m": index.get("radar_position_m"),
+        "training_point_stats": stats,
+        "cache_manifest": manifest,
+        "partial": partial,
+        "alignment_status": alignment_status,
+        "arguments": vars(args),
+    }
+    (output / "config.json").write_text(
+        json.dumps(config_record, indent=2, sort_keys=True, allow_nan=False) + "\n",
+        encoding="utf-8")
+
+    metrics_path = output / "metrics.jsonl"
+    best_score = float(checkpoint.get("best_score", math.inf)) if args.resume else math.inf
+    if args.resume and not (output / "best.pt").exists():
+        # A resumed run may target a new artifact directory with no saved best
+        # model; let its next validation establish a best checkpoint there.
+        best_score = math.inf
+    sampler_generator = train_loader._radar_sampler_generator
+    if args.resume and checkpoint.get("sampler_rng_state") is not None:
+        sampler_generator.set_state(checkpoint["sampler_rng_state"].cpu())
+
+    def make_checkpoint(step: int) -> dict[str, Any]:
+        try:
+            model_config = asdict(model.config)
+        except TypeError:
+            model_config = dict(config_values)
+        return {
+            "format_version": 1,
+            "model_state_dict": model.state_dict(),
+            "model_config": model_config,
+            "normalization": normalization,
+            "optimizer_state_dict": optimizer.state_dict(),
+            "step": step,
+            "best_score": best_score,
+            "arguments": vars(args),
+            "cache_manifest": manifest,
+            "training_point_stats": stats,
+            "partial": partial,
+            "alignment_status": alignment_status,
+            "normalization_source": config_record["normalization_source"],
+            "feature_version": config_record["feature_version"],
+            "radar_position_m": config_record["radar_position_m"],
+            "resume_reproducibility": (
+                "model, optimizer, and global RNG states are restored; weighted sampler position "
+                "is not cursor-exact, so the post-resume sample sequence can differ"
+            ),
+            "rng_state": _rng_snapshot(),
+            "sampler_rng_state": sampler_generator.get_state(),
+        }
+
+    step = start_step
+    last_eval_step = start_step
+    stream_mode = "a" if args.resume and metrics_path.exists() else "w"
+    with metrics_path.open(stream_mode, encoding="utf-8") as stream:
+        iterator = iter(train_loader)
+        model.train()
+        for step in range(start_step + 1, args.steps + 1):
+            try:
+                raw = next(iterator)
+            except StopIteration:
+                iterator = iter(train_loader)
+                raw = next(iterator)
+            batch = _to_device(raw, device)
+            optimizer.zero_grad(set_to_none=True)
+            losses = model.loss(batch["features"], batch["points"][:, :max_points],
+                                batch["mask"][:, :max_points], batch["counts"])
+            loss = losses["loss"]
+            if loss.ndim != 0 or not bool(torch.isfinite(loss).item()):
+                raise FloatingPointError(f"Nonfinite or nonscalar training loss at step {step}")
+            loss.backward()
+            grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+            if not bool(torch.isfinite(torch.as_tensor(grad_norm)).item()):
+                raise FloatingPointError(f"Nonfinite gradient norm at step {step}")
+            optimizer.step()
+            train_event = {"step": step, "split": "train"}
+            for key, value in losses.items():
+                if isinstance(value, torch.Tensor) and value.numel() == 1:
+                    train_event[key] = float(value.detach().float().item())
+            train_event["grad_norm"] = float(torch.as_tensor(grad_norm).detach().cpu().item())
+            _write_json_line(stream, train_event)
+
+            if val_loader is not None and step % args.eval_every == 0:
+                measured = validation_metrics(model, val_loader, max_points, device, args.seed + 7001)
+                event = {"step": step, "split": "val",
+                         "validation_scope": "partial" if partial else "full",
+                         **(measured or {})}
+                _write_json_line(stream, event)
+                if measured and measured.get("selection_score") is not None:
+                    if not partial and math.isfinite(measured["selection_score"]):
+                        if measured["selection_score"] < best_score:
+                            best_score = measured["selection_score"]
+                            _atomic_torch_save(make_checkpoint(step), output / "best.pt")
+                last_eval_step = step
+                print(f"step {step}: train loss={train_event.get('loss', float('nan')):.6g}; "
+                      f"val={measured}")
+
+            if step % args.save_every == 0:
+                _atomic_torch_save(make_checkpoint(step), output / "last.pt")
+
+        final_step = max(start_step, args.steps)
+        if (val_loader is not None and final_step > start_step
+                and last_eval_step != final_step):
+            measured = validation_metrics(model, val_loader, max_points, device, args.seed + 7001)
+            _write_json_line(stream, {
+                "step": final_step, "split": "val",
+                "validation_scope": "partial" if partial else "full",
+                **(measured or {}),
+            })
+            if (measured and measured.get("selection_score") is not None and not partial
+                    and math.isfinite(measured["selection_score"])
+                    and measured["selection_score"] < best_score):
+                best_score = measured["selection_score"]
+                _atomic_torch_save(make_checkpoint(final_step), output / "best.pt")
+            print(f"step {final_step}: final val={measured}")
+        _atomic_torch_save(make_checkpoint(final_step), output / "last.pt")
+    print(f"Training stopped at step {max(start_step, args.steps)}; artifacts: {output}")
+    return 0
+
+
+if __name__ == "__main__":  # explicit entry point only
+    raise SystemExit(main())

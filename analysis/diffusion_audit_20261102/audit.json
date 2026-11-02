@@ -1,0 +1,5686 @@
+{
+  "dataset_root": "\\\\sshfs.kr\\root@8.130.213.80!22022\\mnt\\data\\lzy\\workspace\\mesh_gen\\dataset_compact",
+  "sequence_count": 240,
+  "smpl_frames": 396283,
+  "scope": "All top-level merged SMPL files; CSV only for explicitly selected samples; nested 1radar excluded.",
+  "limitations": [
+    "Matching row counts do not establish time alignment.",
+    "Four equal channel blocks are a format hypothesis, not verified field semantics.",
+    "No mesh reconstruction or spatial calibration verification performed."
+  ],
+  "inventory": [
+    {
+      "sequence": "fall_fzz_people1_fast_move_backfall_001",
+      "frames": 1555,
+      "declared_frames": 1555,
+      "index_first": 0,
+      "index_last": 1554,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1555
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "fall_fzz_people1_fast_move_frontfall_001",
+      "frames": 1220,
+      "declared_frames": 1220,
+      "index_first": 0,
+      "index_last": 1219,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1220
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "fall_fzz_people1_fast_move_sidefall_001",
+      "frames": 1302,
+      "declared_frames": 1302,
+      "index_first": 0,
+      "index_last": 1301,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1302
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "fall_ljz_people1_fast_move_backfall_001",
+      "frames": 1588,
+      "declared_frames": 1588,
+      "index_first": 0,
+      "index_last": 1587,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1588
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "fall_ljz_people1_fast_move_frontfall_001",
+      "frames": 1332,
+      "declared_frames": 1332,
+      "index_first": 0,
+      "index_last": 1331,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1332
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "fall_lzh-qm_people2_fast_move_sit-and-fall_001",
+      "frames": 1727,
+      "declared_frames": 1727,
+      "index_first": 0,
+      "index_last": 1726,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1727
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "fall_lzh_people1_fast_move_backfall_001",
+      "frames": 1470,
+      "declared_frames": 1470,
+      "index_first": 0,
+      "index_last": 1469,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1470
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "fall_lzh_people1_fast_move_frontfall_001",
+      "frames": 1362,
+      "declared_frames": 1362,
+      "index_first": 0,
+      "index_last": 1361,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1362
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "fall_lzh_people1_fast_move_sidefall_001",
+      "frames": 1480,
+      "declared_frames": 1480,
+      "index_first": 0,
+      "index_last": 1479,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1480
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "fall_lzy_people1_fast_move_backfall_001",
+      "frames": 1585,
+      "declared_frames": 1585,
+      "index_first": 0,
+      "index_last": 1584,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1585
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "fall_lzy_people1_fast_move_frontfall_001",
+      "frames": 1581,
+      "declared_frames": 1581,
+      "index_first": 0,
+      "index_last": 1580,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1581
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "fall_lzy_people1_fast_move_sidefall_001",
+      "frames": 1545,
+      "declared_frames": 1545,
+      "index_first": 0,
+      "index_last": 1544,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1545
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "fall_qm_people1_fast_move_backfall_001",
+      "frames": 1403,
+      "declared_frames": 1403,
+      "index_first": 0,
+      "index_last": 1402,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1403
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "fall_qm_people1_fast_move_frontfall_001",
+      "frames": 1914,
+      "declared_frames": 1914,
+      "index_first": 0,
+      "index_last": 1913,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1914
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "fall_qm_people1_fast_move_sidefall_001",
+      "frames": 1504,
+      "declared_frames": 1504,
+      "index_first": 0,
+      "index_last": 1503,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1504
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "fall_sjy_people1_fast_move_frontfall_001",
+      "frames": 2326,
+      "declared_frames": 2326,
+      "index_first": 0,
+      "index_last": 2325,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2326
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "fall_wjz_people1_fast_move_frontfall_001",
+      "frames": 1287,
+      "declared_frames": 1287,
+      "index_first": 0,
+      "index_last": 1286,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1287
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "fall_zjr_people1_fast_move_backfall_001",
+      "frames": 1110,
+      "declared_frames": 1110,
+      "index_first": 0,
+      "index_last": 1109,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1110
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "fall_zjr_people1_fast_move_frontfall_001",
+      "frames": 1049,
+      "declared_frames": 1049,
+      "index_first": 0,
+      "index_last": 1048,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1049
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "fall_zxs_people1_fast_move_backfall_001",
+      "frames": 813,
+      "declared_frames": 813,
+      "index_first": 0,
+      "index_last": 812,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 784,
+        "0": 29
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "fall_zxs_people1_fast_move_frontfall_001",
+      "frames": 1799,
+      "declared_frames": 1799,
+      "index_first": 0,
+      "index_last": 1798,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1799
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_fzz-qqx_people2_fast_move_walking_001",
+      "frames": 1768,
+      "declared_frames": 1768,
+      "index_first": 0,
+      "index_last": 1767,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1768
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_fzz_people1_fast_move_bend_001",
+      "frames": 1455,
+      "declared_frames": 1455,
+      "index_first": 0,
+      "index_last": 1454,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1455
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_fzz_people1_fast_move_boxing_001",
+      "frames": 1075,
+      "declared_frames": 1075,
+      "index_first": 0,
+      "index_last": 1074,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1075
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_fzz_people1_fast_move_drink_001",
+      "frames": 1109,
+      "declared_frames": 1109,
+      "index_first": 0,
+      "index_last": 1108,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1109
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_fzz_people1_fast_move_jogging_001",
+      "frames": 1315,
+      "declared_frames": 1315,
+      "index_first": 0,
+      "index_last": 1314,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1315
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_fzz_people1_fast_move_jumpjack_001",
+      "frames": 1246,
+      "declared_frames": 1246,
+      "index_first": 0,
+      "index_last": 1245,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1246
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_fzz_people1_fast_move_lie_001",
+      "frames": 1725,
+      "declared_frames": 1725,
+      "index_first": 0,
+      "index_last": 1724,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1725
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_fzz_people1_fast_move_sit_001",
+      "frames": 1260,
+      "declared_frames": 1260,
+      "index_first": 0,
+      "index_last": 1259,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1260
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_fzz_people1_fast_move_squart_001",
+      "frames": 1359,
+      "declared_frames": 1359,
+      "index_first": 0,
+      "index_last": 1358,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1359
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_fzz_people1_fast_move_sweeping_001",
+      "frames": 1255,
+      "declared_frames": 1255,
+      "index_first": 0,
+      "index_last": 1254,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1255
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_fzz_people1_fast_move_walking_001",
+      "frames": 1213,
+      "declared_frames": 1213,
+      "index_first": 0,
+      "index_last": 1212,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1213
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_jcq-qqx_people2_fast_move_handing-sth-to-sb_001",
+      "frames": 1700,
+      "declared_frames": 1700,
+      "index_first": 0,
+      "index_last": 1699,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1700
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_jcq-qqx_people2_fast_move_jumpjack-and-squart_001",
+      "frames": 1580,
+      "declared_frames": 1580,
+      "index_first": 0,
+      "index_last": 1579,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1580
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_jcq-qqx_people2_fast_move_sit_001",
+      "frames": 1397,
+      "declared_frames": 1397,
+      "index_first": 0,
+      "index_last": 1396,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1397
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_jcq-qqx_people2_fast_move_walk-and-drink_001",
+      "frames": 1854,
+      "declared_frames": 1854,
+      "index_first": 0,
+      "index_last": 1853,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1854
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_jcq-qqx_people2_fast_move_walk-and-sit_001",
+      "frames": 1948,
+      "declared_frames": 1948,
+      "index_first": 0,
+      "index_last": 1947,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1948
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_jcq-qqx_people2_fast_move_walk-in-shoulder_001",
+      "frames": 2007,
+      "declared_frames": 2007,
+      "index_first": 0,
+      "index_last": 2006,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 2007
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_jcq-qqx_people2_fast_move_walking_001",
+      "frames": 1653,
+      "declared_frames": 1653,
+      "index_first": 0,
+      "index_last": 1652,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1653
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_jcq_people1_fast_move_drink_001",
+      "frames": 1836,
+      "declared_frames": 1836,
+      "index_first": 0,
+      "index_last": 1835,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1836
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_jcq_people1_fast_move_sit_001",
+      "frames": 1312,
+      "declared_frames": 1312,
+      "index_first": 0,
+      "index_last": 1311,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1312
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_jcq_people1_fast_move_walking_001",
+      "frames": 1256,
+      "declared_frames": 1256,
+      "index_first": 0,
+      "index_last": 1255,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1256
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_jcq_people1_fast_move_waving_001",
+      "frames": 1695,
+      "declared_frames": 1695,
+      "index_first": 0,
+      "index_last": 1694,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1695
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_ljz-lzy-qm_people3_fast_move_circle-walking_001",
+      "frames": 1179,
+      "declared_frames": 1179,
+      "index_first": 0,
+      "index_last": 1178,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "3": 1076,
+        "2": 1,
+        "1": 1,
+        "0": 101
+      },
+      "person_ids": [
+        0,
+        1,
+        2
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_ljz-lzy_people2_fast_move_handing-sth-to-sb_001",
+      "frames": 1546,
+      "declared_frames": 1546,
+      "index_first": 0,
+      "index_last": 1545,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1546
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_ljz-lzy_people2_fast_move_hugging_001",
+      "frames": 1592,
+      "declared_frames": 1592,
+      "index_first": 0,
+      "index_last": 1591,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1592
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_ljz-lzy_people2_fast_move_shaking-hands_001",
+      "frames": 1548,
+      "declared_frames": 1548,
+      "index_first": 0,
+      "index_last": 1547,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1548
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_ljz-lzy_people2_fast_move_walking_001",
+      "frames": 1551,
+      "declared_frames": 1551,
+      "index_first": 0,
+      "index_last": 1550,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1551
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_ljz_people1_fast_move_sit_001",
+      "frames": 1257,
+      "declared_frames": 1257,
+      "index_first": 0,
+      "index_last": 1256,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1257
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_ljzyzh_people2_fast_move_shaking-hands_001",
+      "frames": 1062,
+      "declared_frames": 1062,
+      "index_first": 0,
+      "index_last": 1061,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1062
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzh-qm-yzh_people3_fast_move_carry-sth-together_001",
+      "frames": 416,
+      "declared_frames": 416,
+      "index_first": 0,
+      "index_last": 415,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 7,
+        "3": 409
+      },
+      "person_ids": [
+        0,
+        1,
+        2
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzh-qm-yzh_people3_fast_move_walk-and-wave_001",
+      "frames": 1964,
+      "declared_frames": 1964,
+      "index_first": 0,
+      "index_last": 1963,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "3": 1964
+      },
+      "person_ids": [
+        0,
+        1,
+        2
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzh-qm_people2_fast_move_handing-sth-to-sb_001",
+      "frames": 1561,
+      "declared_frames": 1561,
+      "index_first": 0,
+      "index_last": 1560,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1561
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzh-qm_people2_fast_move_hugging_001",
+      "frames": 1830,
+      "declared_frames": 1830,
+      "index_first": 0,
+      "index_last": 1829,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1830
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzh-qm_people2_fast_move_pushing-sb_001",
+      "frames": 1788,
+      "declared_frames": 1788,
+      "index_first": 0,
+      "index_last": 1787,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1788
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzh-qm_people2_fast_move_shaking-hands_001",
+      "frames": 1354,
+      "declared_frames": 1354,
+      "index_first": 0,
+      "index_last": 1353,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1354
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzh-qm_people2_fast_move_walk-and-drink_001",
+      "frames": 1630,
+      "declared_frames": 1630,
+      "index_first": 0,
+      "index_last": 1629,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1630
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzh-qm_people2_fast_move_walking_001",
+      "frames": 1843,
+      "declared_frames": 1843,
+      "index_first": 0,
+      "index_last": 1842,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1843
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzh_people1_fast_move_bend_001",
+      "frames": 1469,
+      "declared_frames": 1469,
+      "index_first": 0,
+      "index_last": 1468,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1469
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzh_people1_fast_move_boxing_001",
+      "frames": 1469,
+      "declared_frames": 1469,
+      "index_first": 0,
+      "index_last": 1468,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1469
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzh_people1_fast_move_drink_001",
+      "frames": 1361,
+      "declared_frames": 1361,
+      "index_first": 0,
+      "index_last": 1360,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1361
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzh_people1_fast_move_gym_001",
+      "frames": 1427,
+      "declared_frames": 1427,
+      "index_first": 0,
+      "index_last": 1426,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1427
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzh_people1_fast_move_jogging_001",
+      "frames": 1320,
+      "declared_frames": 1320,
+      "index_first": 0,
+      "index_last": 1319,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1320
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzh_people1_fast_move_jumpjack_001",
+      "frames": 1351,
+      "declared_frames": 1351,
+      "index_first": 0,
+      "index_last": 1350,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1351
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzh_people1_fast_move_sit_001",
+      "frames": 930,
+      "declared_frames": 930,
+      "index_first": 0,
+      "index_last": 929,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 930
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzh_people1_fast_move_situp_001",
+      "frames": 1459,
+      "declared_frames": 1459,
+      "index_first": 0,
+      "index_last": 1458,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1459
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzh_people1_fast_move_squart_001",
+      "frames": 1394,
+      "declared_frames": 1394,
+      "index_first": 0,
+      "index_last": 1393,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1394
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzh_people1_fast_move_sweeping_001",
+      "frames": 1376,
+      "declared_frames": 1376,
+      "index_first": 0,
+      "index_last": 1375,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1376
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzh_people1_fast_move_walking_001",
+      "frames": 859,
+      "declared_frames": 859,
+      "index_first": 0,
+      "index_last": 858,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 859
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzh_people1_fast_move_waving_001",
+      "frames": 917,
+      "declared_frames": 917,
+      "index_first": 0,
+      "index_last": 916,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 917
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy-qm_people2_fast_move_shaking-hands_003",
+      "frames": 1943,
+      "declared_frames": 1943,
+      "index_first": 0,
+      "index_last": 1942,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1868,
+        "1": 17,
+        "0": 58
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy-qm_people2_fast_move_walk-in-shoulder_003",
+      "frames": 1924,
+      "declared_frames": 1924,
+      "index_first": 0,
+      "index_last": 1923,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1739,
+        "1": 55,
+        "0": 130
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy-sjy_people2_fast_move_pushing-sb_002",
+      "frames": 2059,
+      "declared_frames": 2059,
+      "index_first": 0,
+      "index_last": 2058,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 2059
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy-yhl_people2_fast_move_handing-sth-to-sb_001",
+      "frames": 1548,
+      "declared_frames": 1548,
+      "index_first": 0,
+      "index_last": 1547,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1548
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy-yhl_people2_fast_move_sit_001",
+      "frames": 1546,
+      "declared_frames": 1546,
+      "index_first": 0,
+      "index_last": 1545,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1546
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy-yhl_people2_fast_move_walk-in-shoulder_001",
+      "frames": 1558,
+      "declared_frames": 1558,
+      "index_first": 0,
+      "index_last": 1557,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1558
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy-yhl_people2_fast_move_walking_001",
+      "frames": 1552,
+      "declared_frames": 1552,
+      "index_first": 0,
+      "index_last": 1551,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1552
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy-yzh_people2_fast_move_pushing-sb_001",
+      "frames": 1560,
+      "declared_frames": 1560,
+      "index_first": 0,
+      "index_last": 1559,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1560
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_backwalk_001",
+      "frames": 1539,
+      "declared_frames": 1539,
+      "index_first": 0,
+      "index_last": 1538,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1539
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_backwalk_003",
+      "frames": 3823,
+      "declared_frames": 3823,
+      "index_first": 0,
+      "index_last": 3822,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 3804,
+        "0": 19
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_bend_001",
+      "frames": 1540,
+      "declared_frames": 1540,
+      "index_first": 0,
+      "index_last": 1539,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1540
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_bend_002",
+      "frames": 2112,
+      "declared_frames": 2112,
+      "index_first": 0,
+      "index_last": 2111,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2112
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_boxing_001",
+      "frames": 1526,
+      "declared_frames": 1526,
+      "index_first": 0,
+      "index_last": 1525,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1526
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_boxing_002",
+      "frames": 2091,
+      "declared_frames": 2091,
+      "index_first": 0,
+      "index_last": 2090,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2091
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_drink_001",
+      "frames": 1561,
+      "declared_frames": 1561,
+      "index_first": 0,
+      "index_last": 1560,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1561
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_drink_002",
+      "frames": 2175,
+      "declared_frames": 2175,
+      "index_first": 0,
+      "index_last": 2174,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2175
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_front-leg-stretch_001",
+      "frames": 1529,
+      "declared_frames": 1529,
+      "index_first": 0,
+      "index_last": 1528,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1529
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_goose-step_001",
+      "frames": 1543,
+      "declared_frames": 1543,
+      "index_first": 0,
+      "index_last": 1542,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1543
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_goose-step_002",
+      "frames": 2080,
+      "declared_frames": 2080,
+      "index_first": 0,
+      "index_last": 2079,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2080
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_goose-step_003",
+      "frames": 3715,
+      "declared_frames": 3715,
+      "index_first": 0,
+      "index_last": 3714,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 3715
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_gym_001",
+      "frames": 1528,
+      "declared_frames": 1528,
+      "index_first": 0,
+      "index_last": 1527,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1528
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_jogging_001",
+      "frames": 1533,
+      "declared_frames": 1533,
+      "index_first": 0,
+      "index_last": 1532,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1533
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_jogging_002",
+      "frames": 2123,
+      "declared_frames": 2123,
+      "index_first": 0,
+      "index_last": 2122,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2123
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_jumpjack_001",
+      "frames": 1531,
+      "declared_frames": 1531,
+      "index_first": 0,
+      "index_last": 1530,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1531
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_jumpjack_002",
+      "frames": 2081,
+      "declared_frames": 2081,
+      "index_first": 0,
+      "index_last": 2080,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2081
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_lie_001",
+      "frames": 1536,
+      "declared_frames": 1536,
+      "index_first": 0,
+      "index_last": 1535,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1536
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_lie_002",
+      "frames": 2199,
+      "declared_frames": 2199,
+      "index_first": 0,
+      "index_last": 2198,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2199
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_side-leg-stretch_001",
+      "frames": 1545,
+      "declared_frames": 1545,
+      "index_first": 0,
+      "index_last": 1544,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1545
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_sidebend_001",
+      "frames": 1526,
+      "declared_frames": 1526,
+      "index_first": 0,
+      "index_last": 1525,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1526
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_sidebend_002",
+      "frames": 2174,
+      "declared_frames": 2174,
+      "index_first": 0,
+      "index_last": 2173,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2174
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_sidewalk_001",
+      "frames": 1556,
+      "declared_frames": 1556,
+      "index_first": 0,
+      "index_last": 1555,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1556
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_sit_002",
+      "frames": 2050,
+      "declared_frames": 2050,
+      "index_first": 0,
+      "index_last": 2049,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2050
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_sit_004",
+      "frames": 1540,
+      "declared_frames": 1540,
+      "index_first": 0,
+      "index_last": 1539,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1540
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_situp_001",
+      "frames": 1534,
+      "declared_frames": 1534,
+      "index_first": 0,
+      "index_last": 1533,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1534
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_situp_002",
+      "frames": 2200,
+      "declared_frames": 2200,
+      "index_first": 0,
+      "index_last": 2199,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2200
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_squart_001",
+      "frames": 1261,
+      "declared_frames": 1261,
+      "index_first": 0,
+      "index_last": 1260,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1261
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_squart_002",
+      "frames": 2160,
+      "declared_frames": 2160,
+      "index_first": 0,
+      "index_last": 2159,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2160
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_sweeping_001",
+      "frames": 1556,
+      "declared_frames": 1556,
+      "index_first": 0,
+      "index_last": 1555,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1556
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_sweeping_002",
+      "frames": 2143,
+      "declared_frames": 2143,
+      "index_first": 0,
+      "index_last": 2142,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2143
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_walking_001",
+      "frames": 1537,
+      "declared_frames": 1537,
+      "index_first": 0,
+      "index_last": 1536,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1537
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_walking_002",
+      "frames": 2159,
+      "declared_frames": 2159,
+      "index_first": 0,
+      "index_last": 2158,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2159
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_waving_001",
+      "frames": 1550,
+      "declared_frames": 1550,
+      "index_first": 0,
+      "index_last": 1549,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1550
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_waving_002",
+      "frames": 2502,
+      "declared_frames": 2502,
+      "index_first": 0,
+      "index_last": 2501,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2502
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_lzy_people1_fast_move_waving_003",
+      "frames": 2377,
+      "declared_frames": 2377,
+      "index_first": 0,
+      "index_last": 2376,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2377
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm-sjy_people2_fast_move_shaking-hands_001",
+      "frames": 1804,
+      "declared_frames": 1804,
+      "index_first": 0,
+      "index_last": 1803,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1804
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm-sjy_people2_fast_move_walking_001",
+      "frames": 2143,
+      "declared_frames": 2143,
+      "index_first": 0,
+      "index_last": 2142,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 2143
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm-yzh-zjr_people3_fast_move_circle-walking_001",
+      "frames": 1758,
+      "declared_frames": 1758,
+      "index_first": 0,
+      "index_last": 1757,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "3": 1752,
+        "2": 6
+      },
+      "person_ids": [
+        0,
+        1,
+        2
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm-yzh_people2_fast_move_shaking-hands_001",
+      "frames": 1530,
+      "declared_frames": 1530,
+      "index_first": 0,
+      "index_last": 1529,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1530
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm-zjr_people2_fast_move_handing-sth-to-sb_001",
+      "frames": 1444,
+      "declared_frames": 1444,
+      "index_first": 0,
+      "index_last": 1443,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1444
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm-zjr_people2_fast_move_hugging_001",
+      "frames": 1628,
+      "declared_frames": 1628,
+      "index_first": 0,
+      "index_last": 1627,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1628
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm-zjr_people2_fast_move_mixed_001",
+      "frames": 1572,
+      "declared_frames": 1572,
+      "index_first": 0,
+      "index_last": 1571,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1572
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm-zjr_people2_fast_move_pushing-sb_001",
+      "frames": 1730,
+      "declared_frames": 1730,
+      "index_first": 0,
+      "index_last": 1729,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1730
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm-zjr_people2_fast_move_shaking-hands_001",
+      "frames": 1572,
+      "declared_frames": 1572,
+      "index_first": 0,
+      "index_last": 1571,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1572
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm-zjr_people2_fast_move_walk-and-sit_001",
+      "frames": 1721,
+      "declared_frames": 1721,
+      "index_first": 0,
+      "index_last": 1720,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1721
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm-zjr_people2_fast_move_walking_001",
+      "frames": 1476,
+      "declared_frames": 1476,
+      "index_first": 0,
+      "index_last": 1475,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1476
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_backwalk_001",
+      "frames": 1559,
+      "declared_frames": 1559,
+      "index_first": 0,
+      "index_last": 1558,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1559
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_backwalk_003",
+      "frames": 2812,
+      "declared_frames": 2812,
+      "index_first": 0,
+      "index_last": 2811,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "0": 78,
+        "1": 2734
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_bend_001",
+      "frames": 1503,
+      "declared_frames": 1503,
+      "index_first": 0,
+      "index_last": 1502,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1503
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_bend_002",
+      "frames": 2115,
+      "declared_frames": 2115,
+      "index_first": 0,
+      "index_last": 2114,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2115
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_bend_003",
+      "frames": 2362,
+      "declared_frames": 2362,
+      "index_first": 0,
+      "index_last": 2361,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "0": 219,
+        "1": 2143
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_boxing_001",
+      "frames": 1518,
+      "declared_frames": 1518,
+      "index_first": 0,
+      "index_last": 1517,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1518
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_boxing_002",
+      "frames": 1749,
+      "declared_frames": 1749,
+      "index_first": 0,
+      "index_last": 1748,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1749
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_drink_001",
+      "frames": 1600,
+      "declared_frames": 1600,
+      "index_first": 0,
+      "index_last": 1599,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1600
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_drink_002",
+      "frames": 2113,
+      "declared_frames": 2113,
+      "index_first": 0,
+      "index_last": 2112,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2113
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_front-leg-stretch_001",
+      "frames": 1563,
+      "declared_frames": 1563,
+      "index_first": 0,
+      "index_last": 1562,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1563
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_front-leg-stretch_002",
+      "frames": 1935,
+      "declared_frames": 1935,
+      "index_first": 0,
+      "index_last": 1934,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1935
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_front-leg-stretch_003",
+      "frames": 1993,
+      "declared_frames": 1993,
+      "index_first": 0,
+      "index_last": 1992,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "0": 66,
+        "1": 1927
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_goose-step_001",
+      "frames": 1971,
+      "declared_frames": 1971,
+      "index_first": 0,
+      "index_last": 1970,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1971
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_goose-step_002",
+      "frames": 3147,
+      "declared_frames": 3147,
+      "index_first": 0,
+      "index_last": 3146,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 3147
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_goose-step_003",
+      "frames": 3060,
+      "declared_frames": 3060,
+      "index_first": 0,
+      "index_last": 3059,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "0": 113,
+        "1": 2947
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_gym_001",
+      "frames": 1541,
+      "declared_frames": 1541,
+      "index_first": 0,
+      "index_last": 1540,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1541
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_jogging_001",
+      "frames": 1522,
+      "declared_frames": 1522,
+      "index_first": 0,
+      "index_last": 1521,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1522
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_jogging_002",
+      "frames": 2144,
+      "declared_frames": 2144,
+      "index_first": 0,
+      "index_last": 2143,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2144
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_jumping-rope_001",
+      "frames": 1378,
+      "declared_frames": 1378,
+      "index_first": 0,
+      "index_last": 1377,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1378
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_jumpjack_001",
+      "frames": 1312,
+      "declared_frames": 1312,
+      "index_first": 0,
+      "index_last": 1311,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1312
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_jumpjack_002",
+      "frames": 2043,
+      "declared_frames": 2043,
+      "index_first": 0,
+      "index_last": 2042,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2043
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_lie_001",
+      "frames": 1756,
+      "declared_frames": 1756,
+      "index_first": 0,
+      "index_last": 1755,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1756
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_lie_002",
+      "frames": 2426,
+      "declared_frames": 2426,
+      "index_first": 0,
+      "index_last": 2425,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2426
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_lie_003",
+      "frames": 2419,
+      "declared_frames": 2419,
+      "index_first": 0,
+      "index_last": 2418,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2234,
+        "0": 185
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_side-leg-stretch_001",
+      "frames": 1889,
+      "declared_frames": 1889,
+      "index_first": 0,
+      "index_last": 1888,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1889
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_sidebend_001",
+      "frames": 2022,
+      "declared_frames": 2022,
+      "index_first": 0,
+      "index_last": 2021,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2022
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_sidebend_002",
+      "frames": 2065,
+      "declared_frames": 2065,
+      "index_first": 0,
+      "index_last": 2064,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2065
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_sidebend_003",
+      "frames": 2188,
+      "declared_frames": 2188,
+      "index_first": 0,
+      "index_last": 2187,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2188
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_sidewalk_001",
+      "frames": 1206,
+      "declared_frames": 1206,
+      "index_first": 0,
+      "index_last": 1205,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1206
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_sit_001",
+      "frames": 1690,
+      "declared_frames": 1690,
+      "index_first": 0,
+      "index_last": 1689,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1690
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_sit_002",
+      "frames": 2120,
+      "declared_frames": 2120,
+      "index_first": 0,
+      "index_last": 2119,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2120
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_sit_003",
+      "frames": 2041,
+      "declared_frames": 2041,
+      "index_first": 0,
+      "index_last": 2040,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1950,
+        "0": 91
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_situp_001",
+      "frames": 1558,
+      "declared_frames": 1558,
+      "index_first": 0,
+      "index_last": 1557,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1558
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_situp_002",
+      "frames": 2160,
+      "declared_frames": 2160,
+      "index_first": 0,
+      "index_last": 2159,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2160
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_situp_003",
+      "frames": 2363,
+      "declared_frames": 2363,
+      "index_first": 0,
+      "index_last": 2362,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2363
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_squart_001",
+      "frames": 1568,
+      "declared_frames": 1568,
+      "index_first": 0,
+      "index_last": 1567,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1568
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_squart_002",
+      "frames": 2224,
+      "declared_frames": 2224,
+      "index_first": 0,
+      "index_last": 2223,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2224
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_sweeping_001",
+      "frames": 1506,
+      "declared_frames": 1506,
+      "index_first": 0,
+      "index_last": 1505,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1506
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_sweeping_002",
+      "frames": 1827,
+      "declared_frames": 1827,
+      "index_first": 0,
+      "index_last": 1826,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1827
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_waving_001",
+      "frames": 1482,
+      "declared_frames": 1482,
+      "index_first": 0,
+      "index_last": 1481,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1482
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_waving_002",
+      "frames": 2136,
+      "declared_frames": 2136,
+      "index_first": 0,
+      "index_last": 2135,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2136
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qm_people1_fast_move_waving_003",
+      "frames": 2587,
+      "declared_frames": 2587,
+      "index_first": 0,
+      "index_last": 2586,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2265,
+        "0": 322
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qqx_people1_fast_move_drink_001",
+      "frames": 1875,
+      "declared_frames": 1875,
+      "index_first": 0,
+      "index_last": 1874,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1875
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qqx_people1_fast_move_goose-step_001",
+      "frames": 1559,
+      "declared_frames": 1559,
+      "index_first": 0,
+      "index_last": 1558,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1559
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qqx_people1_fast_move_sit_001",
+      "frames": 1705,
+      "declared_frames": 1705,
+      "index_first": 0,
+      "index_last": 1704,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1705
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qqx_people1_fast_move_walking_001",
+      "frames": 1841,
+      "declared_frames": 1841,
+      "index_first": 0,
+      "index_last": 1840,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1841
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_qqx_people1_fast_move_waving_001",
+      "frames": 1921,
+      "declared_frames": 1921,
+      "index_first": 0,
+      "index_last": 1920,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1921
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_backwalk_001",
+      "frames": 1991,
+      "declared_frames": 1991,
+      "index_first": 0,
+      "index_last": 1990,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1991
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_bend_001",
+      "frames": 1949,
+      "declared_frames": 1949,
+      "index_first": 0,
+      "index_last": 1948,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1949
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_boxing_001",
+      "frames": 2047,
+      "declared_frames": 2047,
+      "index_first": 0,
+      "index_last": 2046,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2047
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_drink_001",
+      "frames": 1956,
+      "declared_frames": 1956,
+      "index_first": 0,
+      "index_last": 1955,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1956
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_front-leg-stretch_001",
+      "frames": 1909,
+      "declared_frames": 1909,
+      "index_first": 0,
+      "index_last": 1908,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1909
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_goose-step_001",
+      "frames": 2090,
+      "declared_frames": 2090,
+      "index_first": 0,
+      "index_last": 2089,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2090
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_jogging_001",
+      "frames": 1957,
+      "declared_frames": 1957,
+      "index_first": 0,
+      "index_last": 1956,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1957
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_jumpjack_001",
+      "frames": 1612,
+      "declared_frames": 1612,
+      "index_first": 0,
+      "index_last": 1611,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1612
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_lie_001",
+      "frames": 1935,
+      "declared_frames": 1935,
+      "index_first": 0,
+      "index_last": 1934,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1935
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_side-leg-stretch_001",
+      "frames": 1838,
+      "declared_frames": 1838,
+      "index_first": 0,
+      "index_last": 1837,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1838
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_sidebend_001",
+      "frames": 1774,
+      "declared_frames": 1774,
+      "index_first": 0,
+      "index_last": 1773,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1774
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_sit_001",
+      "frames": 1688,
+      "declared_frames": 1688,
+      "index_first": 0,
+      "index_last": 1687,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "0": 39,
+        "1": 1649
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_situp_001",
+      "frames": 1857,
+      "declared_frames": 1857,
+      "index_first": 0,
+      "index_last": 1856,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1857
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_squart_001",
+      "frames": 1859,
+      "declared_frames": 1859,
+      "index_first": 0,
+      "index_last": 1858,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1859
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_sweeping_001",
+      "frames": 2038,
+      "declared_frames": 2038,
+      "index_first": 0,
+      "index_last": 2037,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2038
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_walking_001",
+      "frames": 1931,
+      "declared_frames": 1931,
+      "index_first": 0,
+      "index_last": 1930,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1931
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_sjy_people1_fast_move_waving_001",
+      "frames": 2313,
+      "declared_frames": 2313,
+      "index_first": 0,
+      "index_last": 2312,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2313
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_wjz_people1_fast_move_bend_001",
+      "frames": 1195,
+      "declared_frames": 1195,
+      "index_first": 0,
+      "index_last": 1194,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1195
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_wjz_people1_fast_move_drink_001",
+      "frames": 1021,
+      "declared_frames": 1021,
+      "index_first": 0,
+      "index_last": 1020,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1021
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_wjz_people1_fast_move_jogging_001",
+      "frames": 1283,
+      "declared_frames": 1283,
+      "index_first": 0,
+      "index_last": 1282,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1283
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_wjz_people1_fast_move_jumpjack_001",
+      "frames": 819,
+      "declared_frames": 819,
+      "index_first": 0,
+      "index_last": 818,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 819
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_wjz_people1_fast_move_lie_001",
+      "frames": 1418,
+      "declared_frames": 1418,
+      "index_first": 0,
+      "index_last": 1417,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1418
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_wjz_people1_fast_move_sit_001",
+      "frames": 1109,
+      "declared_frames": 1109,
+      "index_first": 0,
+      "index_last": 1108,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1109
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_wjz_people1_fast_move_situp_001",
+      "frames": 924,
+      "declared_frames": 924,
+      "index_first": 0,
+      "index_last": 923,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 924
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_wjz_people1_fast_move_squart_001",
+      "frames": 969,
+      "declared_frames": 969,
+      "index_first": 0,
+      "index_last": 968,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 969
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_wjz_people1_fast_move_sweeping_001",
+      "frames": 1387,
+      "declared_frames": 1387,
+      "index_first": 0,
+      "index_last": 1386,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1387
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yhl_people1_fast_move_backwalk_001",
+      "frames": 1282,
+      "declared_frames": 1282,
+      "index_first": 0,
+      "index_last": 1281,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1282
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yhl_people1_fast_move_bend_001",
+      "frames": 1664,
+      "declared_frames": 1664,
+      "index_first": 0,
+      "index_last": 1663,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1664
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yhl_people1_fast_move_drink_001",
+      "frames": 1842,
+      "declared_frames": 1842,
+      "index_first": 0,
+      "index_last": 1841,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1842
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yhl_people1_fast_move_front-leg-stretch_001",
+      "frames": 1550,
+      "declared_frames": 1550,
+      "index_first": 0,
+      "index_last": 1549,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1550
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yhl_people1_fast_move_goose-step_001",
+      "frames": 2085,
+      "declared_frames": 2085,
+      "index_first": 0,
+      "index_last": 2084,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 2085
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yhl_people1_fast_move_side-leg-stretch_001",
+      "frames": 1829,
+      "declared_frames": 1829,
+      "index_first": 0,
+      "index_last": 1828,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1829
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yhl_people1_fast_move_sidebend_001",
+      "frames": 1706,
+      "declared_frames": 1706,
+      "index_first": 0,
+      "index_last": 1705,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1706
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yhl_people1_fast_move_sidewalk_001",
+      "frames": 1370,
+      "declared_frames": 1370,
+      "index_first": 0,
+      "index_last": 1369,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1370
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yhl_people1_fast_move_sit_001",
+      "frames": 1824,
+      "declared_frames": 1824,
+      "index_first": 0,
+      "index_last": 1823,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1824
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yhl_people1_fast_move_squart_001",
+      "frames": 1451,
+      "declared_frames": 1451,
+      "index_first": 0,
+      "index_last": 1450,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1451
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yhl_people1_fast_move_walking_001",
+      "frames": 1520,
+      "declared_frames": 1520,
+      "index_first": 0,
+      "index_last": 1519,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1520
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yhl_people1_fast_move_waving_001",
+      "frames": 1474,
+      "declared_frames": 1474,
+      "index_first": 0,
+      "index_last": 1473,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1474
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yzh-zd-zxs_people3_fast_move_circle-walking_001",
+      "frames": 1739,
+      "declared_frames": 1739,
+      "index_first": 0,
+      "index_last": 1738,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "3": 1739
+      },
+      "person_ids": [
+        0,
+        1,
+        2
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yzh_people1_fast_move_bend_001",
+      "frames": 1266,
+      "declared_frames": 1266,
+      "index_first": 0,
+      "index_last": 1265,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "0": 29,
+        "1": 1237
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yzh_people1_fast_move_boxing_001",
+      "frames": 1149,
+      "declared_frames": 1149,
+      "index_first": 0,
+      "index_last": 1148,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1149
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yzh_people1_fast_move_drink_001",
+      "frames": 1038,
+      "declared_frames": 1038,
+      "index_first": 0,
+      "index_last": 1037,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1030,
+        "0": 8
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yzh_people1_fast_move_jogging_001",
+      "frames": 990,
+      "declared_frames": 990,
+      "index_first": 0,
+      "index_last": 989,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 990
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yzh_people1_fast_move_jumping-rope_001",
+      "frames": 1339,
+      "declared_frames": 1339,
+      "index_first": 0,
+      "index_last": 1338,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1321,
+        "0": 18
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yzh_people1_fast_move_jumpjack_001",
+      "frames": 1542,
+      "declared_frames": 1542,
+      "index_first": 0,
+      "index_last": 1541,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1542
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yzh_people1_fast_move_lie_001",
+      "frames": 1555,
+      "declared_frames": 1555,
+      "index_first": 0,
+      "index_last": 1554,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1555
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yzh_people1_fast_move_sit_001",
+      "frames": 1211,
+      "declared_frames": 1211,
+      "index_first": 0,
+      "index_last": 1210,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1211
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yzh_people1_fast_move_situp_001",
+      "frames": 1565,
+      "declared_frames": 1565,
+      "index_first": 0,
+      "index_last": 1564,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1565
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yzh_people1_fast_move_squart_001",
+      "frames": 824,
+      "declared_frames": 824,
+      "index_first": 0,
+      "index_last": 823,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "0": 32,
+        "1": 792
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yzh_people1_fast_move_sweeping_001",
+      "frames": 708,
+      "declared_frames": 708,
+      "index_first": 0,
+      "index_last": 707,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "0": 9,
+        "1": 699
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yzh_people1_fast_move_walking_001",
+      "frames": 1185,
+      "declared_frames": 1185,
+      "index_first": 0,
+      "index_last": 1184,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1185
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_yzh_people1_fast_move_waving_001",
+      "frames": 1061,
+      "declared_frames": 1061,
+      "index_first": 0,
+      "index_last": 1060,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1061
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_zd-zxs_people2_fast_move_jumpjack-and-squart_001",
+      "frames": 1663,
+      "declared_frames": 1663,
+      "index_first": 0,
+      "index_last": 1662,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1663
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_zd-zxs_people2_fast_move_shaking-hands_001",
+      "frames": 1094,
+      "declared_frames": 1094,
+      "index_first": 0,
+      "index_last": 1093,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1094
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_zd-zxs_people2_fast_move_sit_001",
+      "frames": 1822,
+      "declared_frames": 1822,
+      "index_first": 0,
+      "index_last": 1821,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1822
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_zd-zxs_people2_fast_move_walk-and-sit_001",
+      "frames": 1980,
+      "declared_frames": 1980,
+      "index_first": 0,
+      "index_last": 1979,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1980
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_zd-zxs_people2_fast_move_walking-desk_001",
+      "frames": 1687,
+      "declared_frames": 1687,
+      "index_first": 0,
+      "index_last": 1686,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1687
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_zd-zxs_people2_fast_move_walking_001",
+      "frames": 1632,
+      "declared_frames": 1632,
+      "index_first": 0,
+      "index_last": 1631,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1632
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_zd-zxs_people2_fast_move_walking_002",
+      "frames": 1750,
+      "declared_frames": 1750,
+      "index_first": 0,
+      "index_last": 1749,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "2": 1750
+      },
+      "person_ids": [
+        0,
+        1
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_zjr_people1_fast_move_bend_001",
+      "frames": 904,
+      "declared_frames": 904,
+      "index_first": 0,
+      "index_last": 903,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 904
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_zjr_people1_fast_move_drink_001",
+      "frames": 984,
+      "declared_frames": 984,
+      "index_first": 0,
+      "index_last": 983,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 984
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_zjr_people1_fast_move_lie_001",
+      "frames": 1047,
+      "declared_frames": 1047,
+      "index_first": 0,
+      "index_last": 1046,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1047
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_zjr_people1_fast_move_sit_001",
+      "frames": 1344,
+      "declared_frames": 1344,
+      "index_first": 0,
+      "index_last": 1343,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1344
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_zjr_people1_fast_move_situp_001",
+      "frames": 1014,
+      "declared_frames": 1014,
+      "index_first": 0,
+      "index_last": 1013,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1014
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_zxs_people1_fast_move_jumpjack_001",
+      "frames": 1129,
+      "declared_frames": 1129,
+      "index_first": 0,
+      "index_last": 1128,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1129
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_zxs_people1_fast_move_sit_001",
+      "frames": 1594,
+      "declared_frames": 1594,
+      "index_first": 0,
+      "index_last": 1593,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1594
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_zxs_people1_fast_move_walking_001",
+      "frames": 1731,
+      "declared_frames": 1731,
+      "index_first": 0,
+      "index_last": 1730,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1731
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    },
+    {
+      "sequence": "normal_zxs_people1_fast_move_waving_001",
+      "frames": 1570,
+      "declared_frames": 1570,
+      "index_first": 0,
+      "index_last": 1569,
+      "index_duplicates": 0,
+      "index_nonincreasing": 0,
+      "index_missing": 0,
+      "persons_histogram": {
+        "1": 1570
+      },
+      "person_ids": [
+        0
+      ],
+      "duplicate_person_id_frames": 0,
+      "radar1": true,
+      "radar2": true,
+      "calibration": true
+    }
+  ],
+  "samples": {
+    "fall_fzz_people1_fast_move_backfall_001": {
+      "smpl": {
+        "sequence": "fall_fzz_people1_fast_move_backfall_001",
+        "frames": 1555,
+        "declared_frames": 1555,
+        "index_first": 0,
+        "index_last": 1554,
+        "index_duplicates": 0,
+        "index_nonincreasing": 0,
+        "index_missing": 0,
+        "persons_histogram": {
+          "1": 1555
+        },
+        "person_ids": [
+          0
+        ],
+        "duplicate_person_id_frames": 0,
+        "radar1": true,
+        "radar2": true,
+        "calibration": true
+      },
+      "first_person_fields": [
+        "id",
+        "Rh",
+        "Th",
+        "poses",
+        "shapes"
+      ],
+      "frame_fields": [
+        "frame_index",
+        "persons"
+      ],
+      "radar": {
+        "pcdata_aligned.csv": {
+          "rows": 1555,
+          "valid_four_block_rows": 1555,
+          "malformed_rows": 0,
+          "nonfinite_rows": 0,
+          "trailing_comma_rows": 1555,
+          "empty_candidate_frames": 0,
+          "candidate_points_quantiles": {
+            "0": 1,
+            "5": 12,
+            "50": 119,
+            "95": 264,
+            "99": 345,
+            "100": 431
+          },
+          "candidate_channel_ranges": [
+            [
+              -1.097716,
+              1.098795
+            ],
+            [
+              -1.097558,
+              1.098795
+            ],
+            [
+              0.0,
+              2.099462
+            ],
+            [
+              -3.873967,
+              3.813436
+            ]
+          ],
+          "timestamp_first": 1785243391.737374,
+          "timestamp_last": 1785243494.297082,
+          "timestamp_nonincreasing": 0,
+          "timestamp_dt_quantiles": {
+            "0": 0.011401176452636719,
+            "5": 0.015006065368652344,
+            "50": 0.06582975387573242,
+            "95": 0.1180720329284668,
+            "99": 0.12093305587768555,
+            "100": 0.13260793685913086
+          },
+          "timestamp_gaps_gt_0_1s": 292,
+          "median_rate_hz": 15.190561818099507,
+          "row_count_equals_smpl_count": true
+        },
+        "pcdata2_aligned.csv": {
+          "rows": 1555,
+          "valid_four_block_rows": 1555,
+          "malformed_rows": 0,
+          "nonfinite_rows": 0,
+          "trailing_comma_rows": 1555,
+          "empty_candidate_frames": 0,
+          "candidate_points_quantiles": {
+            "0": 1,
+            "5": 2,
+            "50": 61,
+            "95": 124,
+            "99": 153,
+            "100": 225
+          },
+          "candidate_channel_ranges": [
+            [
+              -1.087364,
+              1.098949
+            ],
+            [
+              -1.099897,
+              1.097264
+            ],
+            [
+              0.0,
+              2.099766
+            ],
+            [
+              -2.397017,
+              2.397017
+            ]
+          ],
+          "timestamp_first": 1785243391.736622,
+          "timestamp_last": 1785243494.338718,
+          "timestamp_nonincreasing": 294,
+          "timestamp_dt_quantiles": {
+            "0": 0.0,
+            "5": 0.0,
+            "50": 0.06624698638916016,
+            "95": 0.1318960189819336,
+            "99": 0.13325095176696777,
+            "100": 0.18573617935180664
+          },
+          "timestamp_gaps_gt_0_1s": 352,
+          "median_rate_hz": 15.093858353290882,
+          "row_count_equals_smpl_count": true
+        }
+      }
+    },
+    "fall_lzh-qm_people2_fast_move_sit-and-fall_001": {
+      "smpl": {
+        "sequence": "fall_lzh-qm_people2_fast_move_sit-and-fall_001",
+        "frames": 1727,
+        "declared_frames": 1727,
+        "index_first": 0,
+        "index_last": 1726,
+        "index_duplicates": 0,
+        "index_nonincreasing": 0,
+        "index_missing": 0,
+        "persons_histogram": {
+          "2": 1727
+        },
+        "person_ids": [
+          0,
+          1
+        ],
+        "duplicate_person_id_frames": 0,
+        "radar1": true,
+        "radar2": true,
+        "calibration": true
+      },
+      "first_person_fields": [
+        "id",
+        "Rh",
+        "Th",
+        "poses",
+        "shapes"
+      ],
+      "frame_fields": [
+        "frame_index",
+        "persons"
+      ],
+      "radar": {
+        "pcdata_aligned.csv": {
+          "rows": 1727,
+          "valid_four_block_rows": 1727,
+          "malformed_rows": 0,
+          "nonfinite_rows": 0,
+          "trailing_comma_rows": 1727,
+          "empty_candidate_frames": 0,
+          "candidate_points_quantiles": {
+            "0": 27,
+            "5": 55,
+            "50": 120,
+            "95": 253,
+            "99": 323,
+            "100": 475
+          },
+          "candidate_channel_ranges": [
+            [
+              -1.086096,
+              1.098795
+            ],
+            [
+              -1.098795,
+              1.098795
+            ],
+            [
+              0.000151,
+              2.099291
+            ],
+            [
+              -3.873967,
+              3.813436
+            ]
+          ],
+          "timestamp_first": 1785311261.310859,
+          "timestamp_last": 1785311375.21703,
+          "timestamp_nonincreasing": 0,
+          "timestamp_dt_quantiles": {
+            "0": 0.010988950729370117,
+            "5": 0.01537775993347168,
+            "50": 0.06569385528564453,
+            "95": 0.11862921714782715,
+            "99": 0.12301874160766602,
+            "100": 0.12990403175354004
+          },
+          "timestamp_gaps_gt_0_1s": 338,
+          "median_rate_hz": 15.22201334097887,
+          "row_count_equals_smpl_count": true
+        },
+        "pcdata2_aligned.csv": {
+          "rows": 1727,
+          "valid_four_block_rows": 1727,
+          "malformed_rows": 0,
+          "nonfinite_rows": 0,
+          "trailing_comma_rows": 1727,
+          "empty_candidate_frames": 0,
+          "candidate_points_quantiles": {
+            "0": 13,
+            "5": 36,
+            "50": 76,
+            "95": 134,
+            "99": 170,
+            "100": 206
+          },
+          "candidate_channel_ranges": [
+            [
+              -1.086523,
+              1.098949
+            ],
+            [
+              -1.099897,
+              1.099095
+            ],
+            [
+              8.9e-05,
+              2.099675
+            ],
+            [
+              -2.435065,
+              2.397017
+            ]
+          ],
+          "timestamp_first": 1785311261.295938,
+          "timestamp_last": 1785311375.2221808,
+          "timestamp_nonincreasing": 446,
+          "timestamp_dt_quantiles": {
+            "0": 0.0,
+            "5": 0.0,
+            "50": 0.06617498397827148,
+            "95": 0.13278508186340332,
+            "99": 0.19768381118774414,
+            "100": 0.2041020393371582
+          },
+          "timestamp_gaps_gt_0_1s": 476,
+          "median_rate_hz": 15.111314470178574,
+          "row_count_equals_smpl_count": true
+        }
+      }
+    },
+    "normal_lzy-qm_people2_fast_move_shaking-hands_003": {
+      "smpl": {
+        "sequence": "normal_lzy-qm_people2_fast_move_shaking-hands_003",
+        "frames": 1943,
+        "declared_frames": 1943,
+        "index_first": 0,
+        "index_last": 1942,
+        "index_duplicates": 0,
+        "index_nonincreasing": 0,
+        "index_missing": 0,
+        "persons_histogram": {
+          "2": 1868,
+          "1": 17,
+          "0": 58
+        },
+        "person_ids": [
+          0,
+          1
+        ],
+        "duplicate_person_id_frames": 0,
+        "radar1": true,
+        "radar2": true,
+        "calibration": true
+      },
+      "first_person_fields": [
+        "id",
+        "Rh",
+        "Th",
+        "poses",
+        "shapes"
+      ],
+      "frame_fields": [
+        "frame_index",
+        "persons"
+      ],
+      "radar": {
+        "pcdata_aligned.csv": {
+          "rows": 1943,
+          "valid_four_block_rows": 1943,
+          "malformed_rows": 0,
+          "nonfinite_rows": 0,
+          "trailing_comma_rows": 1943,
+          "empty_candidate_frames": 0,
+          "candidate_points_quantiles": {
+            "0": 1,
+            "5": 51,
+            "50": 256,
+            "95": 474,
+            "99": 575,
+            "100": 692
+          },
+          "candidate_channel_ranges": [
+            [
+              -1.086096,
+              1.098795
+            ],
+            [
+              -1.098795,
+              1.098795
+            ],
+            [
+              0.0,
+              2.099964
+            ],
+            [
+              -3.873967,
+              3.813436
+            ]
+          ],
+          "timestamp_first": 1792144733.5473168,
+          "timestamp_last": 1792144861.767518,
+          "timestamp_nonincreasing": 0,
+          "timestamp_dt_quantiles": {
+            "0": 0.01025390625,
+            "5": 0.014193058013916016,
+            "50": 0.06593203544616699,
+            "95": 0.11883902549743652,
+            "99": 0.12351727485656738,
+            "100": 0.13388419151306152
+          },
+          "timestamp_gaps_gt_0_1s": 316,
+          "median_rate_hz": 15.167133749670029,
+          "row_count_equals_smpl_count": true
+        },
+        "pcdata2_aligned.csv": {
+          "rows": 1943,
+          "valid_four_block_rows": 1943,
+          "malformed_rows": 0,
+          "nonfinite_rows": 0,
+          "trailing_comma_rows": 1943,
+          "empty_candidate_frames": 0,
+          "candidate_points_quantiles": {
+            "0": 2,
+            "5": 26,
+            "50": 101,
+            "95": 236,
+            "99": 292,
+            "100": 371
+          },
+          "candidate_channel_ranges": [
+            [
+              -1.086426,
+              1.098949
+            ],
+            [
+              -1.099933,
+              1.099923
+            ],
+            [
+              -0.29992,
+              1.799648
+            ],
+            [
+              -2.435065,
+              2.397017
+            ]
+          ],
+          "timestamp_first": 1792144733.5387661,
+          "timestamp_last": 1792144861.772736,
+          "timestamp_nonincreasing": 254,
+          "timestamp_dt_quantiles": {
+            "0": 0.0,
+            "5": 0.0,
+            "50": 0.06613802909851074,
+            "95": 0.13205313682556152,
+            "99": 0.18243193626403809,
+            "100": 0.19812798500061035
+          },
+          "timestamp_gaps_gt_0_1s": 508,
+          "median_rate_hz": 15.119894161202295,
+          "row_count_equals_smpl_count": true
+        }
+      }
+    },
+    "normal_lzy-yhl_people2_fast_move_walking_001": {
+      "smpl": {
+        "sequence": "normal_lzy-yhl_people2_fast_move_walking_001",
+        "frames": 1552,
+        "declared_frames": 1552,
+        "index_first": 0,
+        "index_last": 1551,
+        "index_duplicates": 0,
+        "index_nonincreasing": 0,
+        "index_missing": 0,
+        "persons_histogram": {
+          "2": 1552
+        },
+        "person_ids": [
+          0,
+          1
+        ],
+        "duplicate_person_id_frames": 0,
+        "radar1": true,
+        "radar2": true,
+        "calibration": true
+      },
+      "first_person_fields": [
+        "id",
+        "Rh",
+        "Th",
+        "poses",
+        "shapes"
+      ],
+      "frame_fields": [
+        "frame_index",
+        "persons"
+      ],
+      "radar": {
+        "pcdata_aligned.csv": {
+          "rows": 1552,
+          "valid_four_block_rows": 1552,
+          "malformed_rows": 0,
+          "nonfinite_rows": 0,
+          "trailing_comma_rows": 1552,
+          "empty_candidate_frames": 0,
+          "candidate_points_quantiles": {
+            "0": 28,
+            "5": 62,
+            "50": 151,
+            "95": 282,
+            "99": 365,
+            "100": 508
+          },
+          "candidate_channel_ranges": [
+            [
+              -1.097874,
+              1.098795
+            ],
+            [
+              -1.092745,
+              1.098778
+            ],
+            [
+              0.000151,
+              2.098674
+            ],
+            [
+              -3.873967,
+              3.813436
+            ]
+          ],
+          "timestamp_first": 1785746217.4904408,
+          "timestamp_last": 1785746319.851777,
+          "timestamp_nonincreasing": 0,
+          "timestamp_dt_quantiles": {
+            "0": 0.012002944946289062,
+            "5": 0.01596808433532715,
+            "50": 0.06607389450073242,
+            "95": 0.11824917793273926,
+            "99": 0.12343001365661621,
+            "100": 0.12954974174499512
+          },
+          "timestamp_gaps_gt_0_1s": 306,
+          "median_rate_hz": 15.134570280081116,
+          "row_count_equals_smpl_count": true
+        },
+        "pcdata2_aligned.csv": {
+          "rows": 1552,
+          "valid_four_block_rows": 1552,
+          "malformed_rows": 0,
+          "nonfinite_rows": 0,
+          "trailing_comma_rows": 1552,
+          "empty_candidate_frames": 0,
+          "candidate_points_quantiles": {
+            "0": 27,
+            "5": 61,
+            "50": 130,
+            "95": 232,
+            "99": 274,
+            "100": 405
+          },
+          "candidate_channel_ranges": [
+            [
+              -1.086523,
+              1.098989
+            ],
+            [
+              -1.099558,
+              1.097005
+            ],
+            [
+              0.000338,
+              2.099801
+            ],
+            [
+              -2.435065,
+              2.397017
+            ]
+          ],
+          "timestamp_first": 1785746217.515859,
+          "timestamp_last": 1785746319.8836699,
+          "timestamp_nonincreasing": 346,
+          "timestamp_dt_quantiles": {
+            "0": 0.0,
+            "5": 0.0,
+            "50": 0.06614494323730469,
+            "95": 0.13251709938049316,
+            "99": 0.18450188636779785,
+            "100": 0.1857450008392334
+          },
+          "timestamp_gaps_gt_0_1s": 459,
+          "median_rate_hz": 15.118313676864961,
+          "row_count_equals_smpl_count": true
+        }
+      }
+    },
+    "normal_lzy_people1_fast_move_backwalk_001": {
+      "smpl": {
+        "sequence": "normal_lzy_people1_fast_move_backwalk_001",
+        "frames": 1539,
+        "declared_frames": 1539,
+        "index_first": 0,
+        "index_last": 1538,
+        "index_duplicates": 0,
+        "index_nonincreasing": 0,
+        "index_missing": 0,
+        "persons_histogram": {
+          "1": 1539
+        },
+        "person_ids": [
+          0
+        ],
+        "duplicate_person_id_frames": 0,
+        "radar1": true,
+        "radar2": true,
+        "calibration": true
+      },
+      "first_person_fields": [
+        "id",
+        "Rh",
+        "Th",
+        "poses",
+        "shapes"
+      ],
+      "frame_fields": [
+        "frame_index",
+        "persons"
+      ],
+      "radar": {
+        "pcdata_aligned.csv": {
+          "rows": 1539,
+          "valid_four_block_rows": 1539,
+          "malformed_rows": 0,
+          "nonfinite_rows": 0,
+          "trailing_comma_rows": 1539,
+          "empty_candidate_frames": 0,
+          "candidate_points_quantiles": {
+            "0": 16,
+            "5": 48,
+            "50": 101,
+            "95": 212,
+            "99": 302,
+            "100": 413
+          },
+          "candidate_channel_ranges": [
+            [
+              -1.097558,
+              1.098795
+            ],
+            [
+              -1.091972,
+              1.098795
+            ],
+            [
+              0.000151,
+              2.099505
+            ],
+            [
+              -3.873967,
+              3.813436
+            ]
+          ],
+          "timestamp_first": 1785749292.51408,
+          "timestamp_last": 1785749394.0178092,
+          "timestamp_nonincreasing": 0,
+          "timestamp_dt_quantiles": {
+            "0": 0.011832952499389648,
+            "5": 0.017599821090698242,
+            "50": 0.06587362289428711,
+            "95": 0.11647415161132812,
+            "99": 0.12187790870666504,
+            "100": 0.12921428680419922
+          },
+          "timestamp_gaps_gt_0_1s": 292,
+          "median_rate_hz": 15.178330649392947,
+          "row_count_equals_smpl_count": true
+        },
+        "pcdata2_aligned.csv": {
+          "rows": 1539,
+          "valid_four_block_rows": 1539,
+          "malformed_rows": 0,
+          "nonfinite_rows": 0,
+          "trailing_comma_rows": 1539,
+          "empty_candidate_frames": 0,
+          "candidate_points_quantiles": {
+            "0": 15,
+            "5": 35,
+            "50": 78,
+            "95": 170,
+            "99": 237,
+            "100": 473
+          },
+          "candidate_channel_ranges": [
+            [
+              -1.077199,
+              1.098949
+            ],
+            [
+              -1.099558,
+              1.099095
+            ],
+            [
+              0.000338,
+              2.099766
+            ],
+            [
+              -2.435065,
+              2.397017
+            ]
+          ],
+          "timestamp_first": 1785749292.47366,
+          "timestamp_last": 1785749394.0436609,
+          "timestamp_nonincreasing": 263,
+          "timestamp_dt_quantiles": {
+            "0": 0.0,
+            "5": 0.0,
+            "50": 0.0660853385925293,
+            "95": 0.1325397491455078,
+            "99": 0.18411493301391602,
+            "100": 0.18614602088928223
+          },
+          "timestamp_gaps_gt_0_1s": 437,
+          "median_rate_hz": 15.131894813173968,
+          "row_count_equals_smpl_count": true
+        }
+      }
+    },
+    "normal_lzy_people1_fast_move_backwalk_003": {
+      "smpl": {
+        "sequence": "normal_lzy_people1_fast_move_backwalk_003",
+        "frames": 3823,
+        "declared_frames": 3823,
+        "index_first": 0,
+        "index_last": 3822,
+        "index_duplicates": 0,
+        "index_nonincreasing": 0,
+        "index_missing": 0,
+        "persons_histogram": {
+          "1": 3804,
+          "0": 19
+        },
+        "person_ids": [
+          0
+        ],
+        "duplicate_person_id_frames": 0,
+        "radar1": true,
+        "radar2": true,
+        "calibration": true
+      },
+      "first_person_fields": [
+        "id",
+        "Rh",
+        "Th",
+        "poses",
+        "shapes"
+      ],
+      "frame_fields": [
+        "frame_index",
+        "persons"
+      ],
+      "radar": {
+        "pcdata_aligned.csv": {
+          "rows": 3823,
+          "valid_four_block_rows": 3823,
+          "malformed_rows": 0,
+          "nonfinite_rows": 0,
+          "trailing_comma_rows": 3823,
+          "empty_candidate_frames": 0,
+          "candidate_points_quantiles": {
+            "0": 1,
+            "5": 28,
+            "50": 101,
+            "95": 238,
+            "99": 339,
+            "100": 518
+          },
+          "candidate_channel_ranges": [
+            [
+              -1.094272,
+              1.097874
+            ],
+            [
+              -1.098795,
+              1.097874
+            ],
+            [
+              0.0,
+              2.099853
+            ],
+            [
+              -3.873967,
+              3.813436
+            ]
+          ],
+          "timestamp_first": 1792146626.1588302,
+          "timestamp_last": 1792146878.4022758,
+          "timestamp_nonincreasing": 0,
+          "timestamp_dt_quantiles": {
+            "0": 0.009822845458984375,
+            "5": 0.013887882232666016,
+            "50": 0.06581616401672363,
+            "95": 0.11916899681091309,
+            "99": 0.12244009971618652,
+            "100": 0.1332089900970459
+          },
+          "timestamp_gaps_gt_0_1s": 573,
+          "median_rate_hz": 15.192597677084711,
+          "row_count_equals_smpl_count": true
+        },
+        "pcdata2_aligned.csv": {
+          "rows": 3823,
+          "valid_four_block_rows": 3823,
+          "malformed_rows": 0,
+          "nonfinite_rows": 0,
+          "trailing_comma_rows": 3823,
+          "empty_candidate_frames": 0,
+          "candidate_points_quantiles": {
+            "0": 1,
+            "5": 11,
+            "50": 99,
+            "95": 230,
+            "99": 295,
+            "100": 414
+          },
+          "candidate_channel_ranges": [
+            [
+              -1.087364,
+              1.098949
+            ],
+            [
+              -1.099933,
+              1.099923
+            ],
+            [
+              -0.3,
+              1.799952
+            ],
+            [
+              -2.435065,
+              2.397017
+            ]
+          ],
+          "timestamp_first": 1792146626.188122,
+          "timestamp_last": 1792146878.391839,
+          "timestamp_nonincreasing": 687,
+          "timestamp_dt_quantiles": {
+            "0": 0.0,
+            "5": 0.0,
+            "50": 0.06627702713012695,
+            "95": 0.13100290298461914,
+            "99": 0.13291406631469727,
+            "100": 0.19881486892700195
+          },
+          "timestamp_gaps_gt_0_1s": 839,
+          "median_rate_hz": 15.088184297050931,
+          "row_count_equals_smpl_count": true
+        }
+      }
+    }
+  }
+}

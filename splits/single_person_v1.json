@@ -1,0 +1,2653 @@
+{
+  "version": 1,
+  "protocol": "subject_disjoint",
+  "seed": 20261102,
+  "radar_file": "pointcloud/pcdata_aligned.csv",
+  "window": 15,
+  "radar_position_m": [
+    0,
+    0,
+    2.1
+  ],
+  "alignment": "row_order_pending_confirmation",
+  "identity_caveat": "subject is parsed from the directory identity code before _peopleN_ and is used only as a split key. The code-to-person mapping has not been verified, so real-world identity separation cannot be claimed.",
+  "selection_objective": "Exhaustively enumerate assignments of two subject codes to val and two to test, with all remaining codes in train. First maximize the number of splits containing a fall sequence. Among those candidates, retain assignments whose combined sequence-share and original-frame-share error from 70/15/15 is within 0.005 of the best possible; within that band, minimize missing actions present in at least 4 subject codes, then minimize ratio error. Seed 20261102 resolves exact ties. Uses sequence labels and audited frame counts only.",
+  "selection_summary": {
+    "subjects": {
+      "train": [
+        "jcq",
+        "ljz",
+        "lzy",
+        "qm",
+        "qqx",
+        "wjz",
+        "yzh",
+        "zjr",
+        "zxs"
+      ],
+      "val": [
+        "fzz",
+        "sjy"
+      ],
+      "test": [
+        "lzh",
+        "yhl"
+      ]
+    },
+    "target_ratios": {
+      "train": 0.7,
+      "val": 0.15,
+      "test": 0.15
+    },
+    "metrics": {
+      "train": {
+        "sequences": 132,
+        "frames": 222950,
+        "sequence_ratio": 0.6947368421052632,
+        "frame_ratio": 0.7092412915540003
+      },
+      "val": {
+        "sequences": 31,
+        "frames": 52159,
+        "sequence_ratio": 0.1631578947368421,
+        "frame_ratio": 0.16592651503101638
+      },
+      "test": {
+        "sequences": 27,
+        "frames": 39241,
+        "sequence_ratio": 0.14210526315789473,
+        "frame_ratio": 0.1248321934149833
+      }
+    },
+    "common_action_support_min_subjects": 4,
+    "major_actions": [
+      "move_backfall",
+      "move_backwalk",
+      "move_bend",
+      "move_boxing",
+      "move_drink",
+      "move_front-leg-stretch",
+      "move_frontfall",
+      "move_goose-step",
+      "move_jogging",
+      "move_jumpjack",
+      "move_lie",
+      "move_side-leg-stretch",
+      "move_sidebend",
+      "move_sidefall",
+      "move_sit",
+      "move_situp",
+      "move_squart",
+      "move_sweeping",
+      "move_walking",
+      "move_waving"
+    ],
+    "action_coverage": {
+      "train": {
+        "covered": [
+          "move_backfall",
+          "move_backwalk",
+          "move_bend",
+          "move_boxing",
+          "move_drink",
+          "move_front-leg-stretch",
+          "move_frontfall",
+          "move_goose-step",
+          "move_gym",
+          "move_jogging",
+          "move_jumping-rope",
+          "move_jumpjack",
+          "move_lie",
+          "move_side-leg-stretch",
+          "move_sidebend",
+          "move_sidefall",
+          "move_sidewalk",
+          "move_sit",
+          "move_situp",
+          "move_squart",
+          "move_sweeping",
+          "move_walking",
+          "move_waving"
+        ],
+        "missing": [],
+        "major_covered": [
+          "move_backfall",
+          "move_backwalk",
+          "move_bend",
+          "move_boxing",
+          "move_drink",
+          "move_front-leg-stretch",
+          "move_frontfall",
+          "move_goose-step",
+          "move_jogging",
+          "move_jumpjack",
+          "move_lie",
+          "move_side-leg-stretch",
+          "move_sidebend",
+          "move_sidefall",
+          "move_sit",
+          "move_situp",
+          "move_squart",
+          "move_sweeping",
+          "move_walking",
+          "move_waving"
+        ],
+        "major_missing": []
+      },
+      "val": {
+        "covered": [
+          "move_backfall",
+          "move_backwalk",
+          "move_bend",
+          "move_boxing",
+          "move_drink",
+          "move_front-leg-stretch",
+          "move_frontfall",
+          "move_goose-step",
+          "move_jogging",
+          "move_jumpjack",
+          "move_lie",
+          "move_side-leg-stretch",
+          "move_sidebend",
+          "move_sidefall",
+          "move_sit",
+          "move_situp",
+          "move_squart",
+          "move_sweeping",
+          "move_walking",
+          "move_waving"
+        ],
+        "missing": [
+          "move_gym",
+          "move_jumping-rope",
+          "move_sidewalk"
+        ],
+        "major_covered": [
+          "move_backfall",
+          "move_backwalk",
+          "move_bend",
+          "move_boxing",
+          "move_drink",
+          "move_front-leg-stretch",
+          "move_frontfall",
+          "move_goose-step",
+          "move_jogging",
+          "move_jumpjack",
+          "move_lie",
+          "move_side-leg-stretch",
+          "move_sidebend",
+          "move_sidefall",
+          "move_sit",
+          "move_situp",
+          "move_squart",
+          "move_sweeping",
+          "move_walking",
+          "move_waving"
+        ],
+        "major_missing": []
+      },
+      "test": {
+        "covered": [
+          "move_backfall",
+          "move_backwalk",
+          "move_bend",
+          "move_boxing",
+          "move_drink",
+          "move_front-leg-stretch",
+          "move_frontfall",
+          "move_goose-step",
+          "move_gym",
+          "move_jogging",
+          "move_jumpjack",
+          "move_side-leg-stretch",
+          "move_sidebend",
+          "move_sidefall",
+          "move_sidewalk",
+          "move_sit",
+          "move_situp",
+          "move_squart",
+          "move_sweeping",
+          "move_walking",
+          "move_waving"
+        ],
+        "missing": [
+          "move_jumping-rope",
+          "move_lie"
+        ],
+        "major_covered": [
+          "move_backfall",
+          "move_backwalk",
+          "move_bend",
+          "move_boxing",
+          "move_drink",
+          "move_front-leg-stretch",
+          "move_frontfall",
+          "move_goose-step",
+          "move_jogging",
+          "move_jumpjack",
+          "move_side-leg-stretch",
+          "move_sidebend",
+          "move_sidefall",
+          "move_sit",
+          "move_situp",
+          "move_squart",
+          "move_sweeping",
+          "move_walking",
+          "move_waving"
+        ],
+        "major_missing": [
+          "move_lie"
+        ]
+      }
+    },
+    "fall_coverage": {
+      "train": {
+        "sequences": 13,
+        "subjects": [
+          "ljz",
+          "lzy",
+          "qm",
+          "wjz",
+          "zjr",
+          "zxs"
+        ],
+        "actions": [
+          "move_backfall",
+          "move_frontfall",
+          "move_sidefall"
+        ]
+      },
+      "val": {
+        "sequences": 4,
+        "subjects": [
+          "fzz",
+          "sjy"
+        ],
+        "actions": [
+          "move_backfall",
+          "move_frontfall",
+          "move_sidefall"
+        ]
+      },
+      "test": {
+        "sequences": 3,
+        "subjects": [
+          "lzh"
+        ],
+        "actions": [
+          "move_backfall",
+          "move_frontfall",
+          "move_sidefall"
+        ]
+      }
+    },
+    "objective_components": {
+      "fall_covered_splits": 3,
+      "missing_major_actions_per_split": {
+        "train": [],
+        "val": [],
+        "test": [
+          "move_lie"
+        ]
+      },
+      "sequence_ratio_absolute_error": 0.026315789473684126,
+      "frame_ratio_absolute_error": 0.050335613170033405,
+      "combined_ratio_absolute_error": 0.038325701321858766,
+      "best_possible_combined_ratio_error": 0.03782709517550838,
+      "ratio_error_regret": 0.0004986061463503888,
+      "ratio_error_regret_tolerance": 0.005
+    }
+  },
+  "splits": {
+    "train": [
+      "fall_ljz_people1_fast_move_backfall_001",
+      "fall_ljz_people1_fast_move_frontfall_001",
+      "fall_lzy_people1_fast_move_backfall_001",
+      "fall_lzy_people1_fast_move_frontfall_001",
+      "fall_lzy_people1_fast_move_sidefall_001",
+      "fall_qm_people1_fast_move_backfall_001",
+      "fall_qm_people1_fast_move_frontfall_001",
+      "fall_qm_people1_fast_move_sidefall_001",
+      "fall_wjz_people1_fast_move_frontfall_001",
+      "fall_zjr_people1_fast_move_backfall_001",
+      "fall_zjr_people1_fast_move_frontfall_001",
+      "fall_zxs_people1_fast_move_backfall_001",
+      "fall_zxs_people1_fast_move_frontfall_001",
+      "normal_jcq_people1_fast_move_drink_001",
+      "normal_jcq_people1_fast_move_sit_001",
+      "normal_jcq_people1_fast_move_walking_001",
+      "normal_jcq_people1_fast_move_waving_001",
+      "normal_ljz_people1_fast_move_sit_001",
+      "normal_lzy_people1_fast_move_backwalk_001",
+      "normal_lzy_people1_fast_move_backwalk_003",
+      "normal_lzy_people1_fast_move_bend_001",
+      "normal_lzy_people1_fast_move_bend_002",
+      "normal_lzy_people1_fast_move_boxing_001",
+      "normal_lzy_people1_fast_move_boxing_002",
+      "normal_lzy_people1_fast_move_drink_001",
+      "normal_lzy_people1_fast_move_drink_002",
+      "normal_lzy_people1_fast_move_front-leg-stretch_001",
+      "normal_lzy_people1_fast_move_goose-step_001",
+      "normal_lzy_people1_fast_move_goose-step_002",
+      "normal_lzy_people1_fast_move_goose-step_003",
+      "normal_lzy_people1_fast_move_gym_001",
+      "normal_lzy_people1_fast_move_jogging_001",
+      "normal_lzy_people1_fast_move_jogging_002",
+      "normal_lzy_people1_fast_move_jumpjack_001",
+      "normal_lzy_people1_fast_move_jumpjack_002",
+      "normal_lzy_people1_fast_move_lie_001",
+      "normal_lzy_people1_fast_move_lie_002",
+      "normal_lzy_people1_fast_move_side-leg-stretch_001",
+      "normal_lzy_people1_fast_move_sidebend_001",
+      "normal_lzy_people1_fast_move_sidebend_002",
+      "normal_lzy_people1_fast_move_sidewalk_001",
+      "normal_lzy_people1_fast_move_sit_002",
+      "normal_lzy_people1_fast_move_sit_004",
+      "normal_lzy_people1_fast_move_situp_001",
+      "normal_lzy_people1_fast_move_situp_002",
+      "normal_lzy_people1_fast_move_squart_001",
+      "normal_lzy_people1_fast_move_squart_002",
+      "normal_lzy_people1_fast_move_sweeping_001",
+      "normal_lzy_people1_fast_move_sweeping_002",
+      "normal_lzy_people1_fast_move_walking_001",
+      "normal_lzy_people1_fast_move_walking_002",
+      "normal_lzy_people1_fast_move_waving_001",
+      "normal_lzy_people1_fast_move_waving_002",
+      "normal_lzy_people1_fast_move_waving_003",
+      "normal_qm_people1_fast_move_backwalk_001",
+      "normal_qm_people1_fast_move_backwalk_003",
+      "normal_qm_people1_fast_move_bend_001",
+      "normal_qm_people1_fast_move_bend_002",
+      "normal_qm_people1_fast_move_bend_003",
+      "normal_qm_people1_fast_move_boxing_001",
+      "normal_qm_people1_fast_move_boxing_002",
+      "normal_qm_people1_fast_move_drink_001",
+      "normal_qm_people1_fast_move_drink_002",
+      "normal_qm_people1_fast_move_front-leg-stretch_001",
+      "normal_qm_people1_fast_move_front-leg-stretch_002",
+      "normal_qm_people1_fast_move_front-leg-stretch_003",
+      "normal_qm_people1_fast_move_goose-step_001",
+      "normal_qm_people1_fast_move_goose-step_002",
+      "normal_qm_people1_fast_move_goose-step_003",
+      "normal_qm_people1_fast_move_gym_001",
+      "normal_qm_people1_fast_move_jogging_001",
+      "normal_qm_people1_fast_move_jogging_002",
+      "normal_qm_people1_fast_move_jumping-rope_001",
+      "normal_qm_people1_fast_move_jumpjack_001",
+      "normal_qm_people1_fast_move_jumpjack_002",
+      "normal_qm_people1_fast_move_lie_001",
+      "normal_qm_people1_fast_move_lie_002",
+      "normal_qm_people1_fast_move_lie_003",
+      "normal_qm_people1_fast_move_side-leg-stretch_001",
+      "normal_qm_people1_fast_move_sidebend_001",
+      "normal_qm_people1_fast_move_sidebend_002",
+      "normal_qm_people1_fast_move_sidebend_003",
+      "normal_qm_people1_fast_move_sidewalk_001",
+      "normal_qm_people1_fast_move_sit_001",
+      "normal_qm_people1_fast_move_sit_002",
+      "normal_qm_people1_fast_move_sit_003",
+      "normal_qm_people1_fast_move_situp_001",
+      "normal_qm_people1_fast_move_situp_002",
+      "normal_qm_people1_fast_move_situp_003",
+      "normal_qm_people1_fast_move_squart_001",
+      "normal_qm_people1_fast_move_squart_002",
+      "normal_qm_people1_fast_move_sweeping_001",
+      "normal_qm_people1_fast_move_sweeping_002",
+      "normal_qm_people1_fast_move_waving_001",
+      "normal_qm_people1_fast_move_waving_002",
+      "normal_qm_people1_fast_move_waving_003",
+      "normal_qqx_people1_fast_move_drink_001",
+      "normal_qqx_people1_fast_move_goose-step_001",
+      "normal_qqx_people1_fast_move_sit_001",
+      "normal_qqx_people1_fast_move_walking_001",
+      "normal_qqx_people1_fast_move_waving_001",
+      "normal_wjz_people1_fast_move_bend_001",
+      "normal_wjz_people1_fast_move_drink_001",
+      "normal_wjz_people1_fast_move_jogging_001",
+      "normal_wjz_people1_fast_move_jumpjack_001",
+      "normal_wjz_people1_fast_move_lie_001",
+      "normal_wjz_people1_fast_move_sit_001",
+      "normal_wjz_people1_fast_move_situp_001",
+      "normal_wjz_people1_fast_move_squart_001",
+      "normal_wjz_people1_fast_move_sweeping_001",
+      "normal_yzh_people1_fast_move_bend_001",
+      "normal_yzh_people1_fast_move_boxing_001",
+      "normal_yzh_people1_fast_move_drink_001",
+      "normal_yzh_people1_fast_move_jogging_001",
+      "normal_yzh_people1_fast_move_jumping-rope_001",
+      "normal_yzh_people1_fast_move_jumpjack_001",
+      "normal_yzh_people1_fast_move_lie_001",
+      "normal_yzh_people1_fast_move_sit_001",
+      "normal_yzh_people1_fast_move_situp_001",
+      "normal_yzh_people1_fast_move_squart_001",
+      "normal_yzh_people1_fast_move_sweeping_001",
+      "normal_yzh_people1_fast_move_walking_001",
+      "normal_yzh_people1_fast_move_waving_001",
+      "normal_zjr_people1_fast_move_bend_001",
+      "normal_zjr_people1_fast_move_drink_001",
+      "normal_zjr_people1_fast_move_lie_001",
+      "normal_zjr_people1_fast_move_sit_001",
+      "normal_zjr_people1_fast_move_situp_001",
+      "normal_zxs_people1_fast_move_jumpjack_001",
+      "normal_zxs_people1_fast_move_sit_001",
+      "normal_zxs_people1_fast_move_walking_001",
+      "normal_zxs_people1_fast_move_waving_001"
+    ],
+    "val": [
+      "fall_fzz_people1_fast_move_backfall_001",
+      "fall_fzz_people1_fast_move_frontfall_001",
+      "fall_fzz_people1_fast_move_sidefall_001",
+      "fall_sjy_people1_fast_move_frontfall_001",
+      "normal_fzz_people1_fast_move_bend_001",
+      "normal_fzz_people1_fast_move_boxing_001",
+      "normal_fzz_people1_fast_move_drink_001",
+      "normal_fzz_people1_fast_move_jogging_001",
+      "normal_fzz_people1_fast_move_jumpjack_001",
+      "normal_fzz_people1_fast_move_lie_001",
+      "normal_fzz_people1_fast_move_sit_001",
+      "normal_fzz_people1_fast_move_squart_001",
+      "normal_fzz_people1_fast_move_sweeping_001",
+      "normal_fzz_people1_fast_move_walking_001",
+      "normal_sjy_people1_fast_move_backwalk_001",
+      "normal_sjy_people1_fast_move_bend_001",
+      "normal_sjy_people1_fast_move_boxing_001",
+      "normal_sjy_people1_fast_move_drink_001",
+      "normal_sjy_people1_fast_move_front-leg-stretch_001",
+      "normal_sjy_people1_fast_move_goose-step_001",
+      "normal_sjy_people1_fast_move_jogging_001",
+      "normal_sjy_people1_fast_move_jumpjack_001",
+      "normal_sjy_people1_fast_move_lie_001",
+      "normal_sjy_people1_fast_move_side-leg-stretch_001",
+      "normal_sjy_people1_fast_move_sidebend_001",
+      "normal_sjy_people1_fast_move_sit_001",
+      "normal_sjy_people1_fast_move_situp_001",
+      "normal_sjy_people1_fast_move_squart_001",
+      "normal_sjy_people1_fast_move_sweeping_001",
+      "normal_sjy_people1_fast_move_walking_001",
+      "normal_sjy_people1_fast_move_waving_001"
+    ],
+    "test": [
+      "fall_lzh_people1_fast_move_backfall_001",
+      "fall_lzh_people1_fast_move_frontfall_001",
+      "fall_lzh_people1_fast_move_sidefall_001",
+      "normal_lzh_people1_fast_move_bend_001",
+      "normal_lzh_people1_fast_move_boxing_001",
+      "normal_lzh_people1_fast_move_drink_001",
+      "normal_lzh_people1_fast_move_gym_001",
+      "normal_lzh_people1_fast_move_jogging_001",
+      "normal_lzh_people1_fast_move_jumpjack_001",
+      "normal_lzh_people1_fast_move_sit_001",
+      "normal_lzh_people1_fast_move_situp_001",
+      "normal_lzh_people1_fast_move_squart_001",
+      "normal_lzh_people1_fast_move_sweeping_001",
+      "normal_lzh_people1_fast_move_walking_001",
+      "normal_lzh_people1_fast_move_waving_001",
+      "normal_yhl_people1_fast_move_backwalk_001",
+      "normal_yhl_people1_fast_move_bend_001",
+      "normal_yhl_people1_fast_move_drink_001",
+      "normal_yhl_people1_fast_move_front-leg-stretch_001",
+      "normal_yhl_people1_fast_move_goose-step_001",
+      "normal_yhl_people1_fast_move_side-leg-stretch_001",
+      "normal_yhl_people1_fast_move_sidebend_001",
+      "normal_yhl_people1_fast_move_sidewalk_001",
+      "normal_yhl_people1_fast_move_sit_001",
+      "normal_yhl_people1_fast_move_squart_001",
+      "normal_yhl_people1_fast_move_walking_001",
+      "normal_yhl_people1_fast_move_waving_001"
+    ]
+  },
+  "sequence_metadata": {
+    "fall_fzz_people1_fast_move_backfall_001": {
+      "subject": "fzz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_backfall",
+      "take": 1,
+      "kind": "fall",
+      "frames": 1555,
+      "group": "fzz"
+    },
+    "fall_fzz_people1_fast_move_frontfall_001": {
+      "subject": "fzz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_frontfall",
+      "take": 1,
+      "kind": "fall",
+      "frames": 1220,
+      "group": "fzz"
+    },
+    "fall_fzz_people1_fast_move_sidefall_001": {
+      "subject": "fzz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sidefall",
+      "take": 1,
+      "kind": "fall",
+      "frames": 1302,
+      "group": "fzz"
+    },
+    "fall_ljz_people1_fast_move_backfall_001": {
+      "subject": "ljz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_backfall",
+      "take": 1,
+      "kind": "fall",
+      "frames": 1588,
+      "group": "ljz"
+    },
+    "fall_ljz_people1_fast_move_frontfall_001": {
+      "subject": "ljz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_frontfall",
+      "take": 1,
+      "kind": "fall",
+      "frames": 1332,
+      "group": "ljz"
+    },
+    "fall_lzh_people1_fast_move_backfall_001": {
+      "subject": "lzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_backfall",
+      "take": 1,
+      "kind": "fall",
+      "frames": 1470,
+      "group": "lzh"
+    },
+    "fall_lzh_people1_fast_move_frontfall_001": {
+      "subject": "lzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_frontfall",
+      "take": 1,
+      "kind": "fall",
+      "frames": 1362,
+      "group": "lzh"
+    },
+    "fall_lzh_people1_fast_move_sidefall_001": {
+      "subject": "lzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sidefall",
+      "take": 1,
+      "kind": "fall",
+      "frames": 1480,
+      "group": "lzh"
+    },
+    "fall_lzy_people1_fast_move_backfall_001": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_backfall",
+      "take": 1,
+      "kind": "fall",
+      "frames": 1585,
+      "group": "lzy"
+    },
+    "fall_lzy_people1_fast_move_frontfall_001": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_frontfall",
+      "take": 1,
+      "kind": "fall",
+      "frames": 1581,
+      "group": "lzy"
+    },
+    "fall_lzy_people1_fast_move_sidefall_001": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sidefall",
+      "take": 1,
+      "kind": "fall",
+      "frames": 1545,
+      "group": "lzy"
+    },
+    "fall_qm_people1_fast_move_backfall_001": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_backfall",
+      "take": 1,
+      "kind": "fall",
+      "frames": 1403,
+      "group": "qm"
+    },
+    "fall_qm_people1_fast_move_frontfall_001": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_frontfall",
+      "take": 1,
+      "kind": "fall",
+      "frames": 1914,
+      "group": "qm"
+    },
+    "fall_qm_people1_fast_move_sidefall_001": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sidefall",
+      "take": 1,
+      "kind": "fall",
+      "frames": 1504,
+      "group": "qm"
+    },
+    "fall_sjy_people1_fast_move_frontfall_001": {
+      "subject": "sjy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_frontfall",
+      "take": 1,
+      "kind": "fall",
+      "frames": 2326,
+      "group": "sjy"
+    },
+    "fall_wjz_people1_fast_move_frontfall_001": {
+      "subject": "wjz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_frontfall",
+      "take": 1,
+      "kind": "fall",
+      "frames": 1287,
+      "group": "wjz"
+    },
+    "fall_zjr_people1_fast_move_backfall_001": {
+      "subject": "zjr",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_backfall",
+      "take": 1,
+      "kind": "fall",
+      "frames": 1110,
+      "group": "zjr"
+    },
+    "fall_zjr_people1_fast_move_frontfall_001": {
+      "subject": "zjr",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_frontfall",
+      "take": 1,
+      "kind": "fall",
+      "frames": 1049,
+      "group": "zjr"
+    },
+    "fall_zxs_people1_fast_move_backfall_001": {
+      "subject": "zxs",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_backfall",
+      "take": 1,
+      "kind": "fall",
+      "frames": 813,
+      "group": "zxs"
+    },
+    "fall_zxs_people1_fast_move_frontfall_001": {
+      "subject": "zxs",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_frontfall",
+      "take": 1,
+      "kind": "fall",
+      "frames": 1799,
+      "group": "zxs"
+    },
+    "normal_fzz_people1_fast_move_bend_001": {
+      "subject": "fzz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_bend",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1455,
+      "group": "fzz"
+    },
+    "normal_fzz_people1_fast_move_boxing_001": {
+      "subject": "fzz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_boxing",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1075,
+      "group": "fzz"
+    },
+    "normal_fzz_people1_fast_move_drink_001": {
+      "subject": "fzz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_drink",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1109,
+      "group": "fzz"
+    },
+    "normal_fzz_people1_fast_move_jogging_001": {
+      "subject": "fzz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_jogging",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1315,
+      "group": "fzz"
+    },
+    "normal_fzz_people1_fast_move_jumpjack_001": {
+      "subject": "fzz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_jumpjack",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1246,
+      "group": "fzz"
+    },
+    "normal_fzz_people1_fast_move_lie_001": {
+      "subject": "fzz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_lie",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1725,
+      "group": "fzz"
+    },
+    "normal_fzz_people1_fast_move_sit_001": {
+      "subject": "fzz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sit",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1260,
+      "group": "fzz"
+    },
+    "normal_fzz_people1_fast_move_squart_001": {
+      "subject": "fzz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_squart",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1359,
+      "group": "fzz"
+    },
+    "normal_fzz_people1_fast_move_sweeping_001": {
+      "subject": "fzz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sweeping",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1255,
+      "group": "fzz"
+    },
+    "normal_fzz_people1_fast_move_walking_001": {
+      "subject": "fzz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_walking",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1213,
+      "group": "fzz"
+    },
+    "normal_jcq_people1_fast_move_drink_001": {
+      "subject": "jcq",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_drink",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1836,
+      "group": "jcq"
+    },
+    "normal_jcq_people1_fast_move_sit_001": {
+      "subject": "jcq",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sit",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1312,
+      "group": "jcq"
+    },
+    "normal_jcq_people1_fast_move_walking_001": {
+      "subject": "jcq",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_walking",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1256,
+      "group": "jcq"
+    },
+    "normal_jcq_people1_fast_move_waving_001": {
+      "subject": "jcq",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_waving",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1695,
+      "group": "jcq"
+    },
+    "normal_ljz_people1_fast_move_sit_001": {
+      "subject": "ljz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sit",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1257,
+      "group": "ljz"
+    },
+    "normal_lzh_people1_fast_move_bend_001": {
+      "subject": "lzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_bend",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1469,
+      "group": "lzh"
+    },
+    "normal_lzh_people1_fast_move_boxing_001": {
+      "subject": "lzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_boxing",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1469,
+      "group": "lzh"
+    },
+    "normal_lzh_people1_fast_move_drink_001": {
+      "subject": "lzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_drink",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1361,
+      "group": "lzh"
+    },
+    "normal_lzh_people1_fast_move_gym_001": {
+      "subject": "lzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_gym",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1427,
+      "group": "lzh"
+    },
+    "normal_lzh_people1_fast_move_jogging_001": {
+      "subject": "lzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_jogging",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1320,
+      "group": "lzh"
+    },
+    "normal_lzh_people1_fast_move_jumpjack_001": {
+      "subject": "lzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_jumpjack",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1351,
+      "group": "lzh"
+    },
+    "normal_lzh_people1_fast_move_sit_001": {
+      "subject": "lzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sit",
+      "take": 1,
+      "kind": "normal",
+      "frames": 930,
+      "group": "lzh"
+    },
+    "normal_lzh_people1_fast_move_situp_001": {
+      "subject": "lzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_situp",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1459,
+      "group": "lzh"
+    },
+    "normal_lzh_people1_fast_move_squart_001": {
+      "subject": "lzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_squart",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1394,
+      "group": "lzh"
+    },
+    "normal_lzh_people1_fast_move_sweeping_001": {
+      "subject": "lzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sweeping",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1376,
+      "group": "lzh"
+    },
+    "normal_lzh_people1_fast_move_walking_001": {
+      "subject": "lzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_walking",
+      "take": 1,
+      "kind": "normal",
+      "frames": 859,
+      "group": "lzh"
+    },
+    "normal_lzh_people1_fast_move_waving_001": {
+      "subject": "lzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_waving",
+      "take": 1,
+      "kind": "normal",
+      "frames": 917,
+      "group": "lzh"
+    },
+    "normal_lzy_people1_fast_move_backwalk_001": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_backwalk",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1539,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_backwalk_003": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_backwalk",
+      "take": 3,
+      "kind": "normal",
+      "frames": 3823,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_bend_001": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_bend",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1540,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_bend_002": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_bend",
+      "take": 2,
+      "kind": "normal",
+      "frames": 2112,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_boxing_001": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_boxing",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1526,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_boxing_002": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_boxing",
+      "take": 2,
+      "kind": "normal",
+      "frames": 2091,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_drink_001": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_drink",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1561,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_drink_002": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_drink",
+      "take": 2,
+      "kind": "normal",
+      "frames": 2175,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_front-leg-stretch_001": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_front-leg-stretch",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1529,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_goose-step_001": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_goose-step",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1543,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_goose-step_002": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_goose-step",
+      "take": 2,
+      "kind": "normal",
+      "frames": 2080,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_goose-step_003": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_goose-step",
+      "take": 3,
+      "kind": "normal",
+      "frames": 3715,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_gym_001": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_gym",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1528,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_jogging_001": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_jogging",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1533,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_jogging_002": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_jogging",
+      "take": 2,
+      "kind": "normal",
+      "frames": 2123,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_jumpjack_001": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_jumpjack",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1531,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_jumpjack_002": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_jumpjack",
+      "take": 2,
+      "kind": "normal",
+      "frames": 2081,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_lie_001": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_lie",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1536,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_lie_002": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_lie",
+      "take": 2,
+      "kind": "normal",
+      "frames": 2199,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_side-leg-stretch_001": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_side-leg-stretch",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1545,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_sidebend_001": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sidebend",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1526,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_sidebend_002": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sidebend",
+      "take": 2,
+      "kind": "normal",
+      "frames": 2174,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_sidewalk_001": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sidewalk",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1556,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_sit_002": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sit",
+      "take": 2,
+      "kind": "normal",
+      "frames": 2050,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_sit_004": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sit",
+      "take": 4,
+      "kind": "normal",
+      "frames": 1540,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_situp_001": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_situp",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1534,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_situp_002": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_situp",
+      "take": 2,
+      "kind": "normal",
+      "frames": 2200,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_squart_001": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_squart",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1261,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_squart_002": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_squart",
+      "take": 2,
+      "kind": "normal",
+      "frames": 2160,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_sweeping_001": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sweeping",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1556,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_sweeping_002": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sweeping",
+      "take": 2,
+      "kind": "normal",
+      "frames": 2143,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_walking_001": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_walking",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1537,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_walking_002": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_walking",
+      "take": 2,
+      "kind": "normal",
+      "frames": 2159,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_waving_001": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_waving",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1550,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_waving_002": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_waving",
+      "take": 2,
+      "kind": "normal",
+      "frames": 2502,
+      "group": "lzy"
+    },
+    "normal_lzy_people1_fast_move_waving_003": {
+      "subject": "lzy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_waving",
+      "take": 3,
+      "kind": "normal",
+      "frames": 2377,
+      "group": "lzy"
+    },
+    "normal_qm_people1_fast_move_backwalk_001": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_backwalk",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1559,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_backwalk_003": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_backwalk",
+      "take": 3,
+      "kind": "normal",
+      "frames": 2812,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_bend_001": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_bend",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1503,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_bend_002": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_bend",
+      "take": 2,
+      "kind": "normal",
+      "frames": 2115,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_bend_003": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_bend",
+      "take": 3,
+      "kind": "normal",
+      "frames": 2362,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_boxing_001": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_boxing",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1518,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_boxing_002": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_boxing",
+      "take": 2,
+      "kind": "normal",
+      "frames": 1749,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_drink_001": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_drink",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1600,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_drink_002": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_drink",
+      "take": 2,
+      "kind": "normal",
+      "frames": 2113,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_front-leg-stretch_001": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_front-leg-stretch",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1563,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_front-leg-stretch_002": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_front-leg-stretch",
+      "take": 2,
+      "kind": "normal",
+      "frames": 1935,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_front-leg-stretch_003": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_front-leg-stretch",
+      "take": 3,
+      "kind": "normal",
+      "frames": 1993,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_goose-step_001": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_goose-step",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1971,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_goose-step_002": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_goose-step",
+      "take": 2,
+      "kind": "normal",
+      "frames": 3147,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_goose-step_003": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_goose-step",
+      "take": 3,
+      "kind": "normal",
+      "frames": 3060,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_gym_001": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_gym",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1541,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_jogging_001": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_jogging",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1522,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_jogging_002": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_jogging",
+      "take": 2,
+      "kind": "normal",
+      "frames": 2144,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_jumping-rope_001": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_jumping-rope",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1378,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_jumpjack_001": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_jumpjack",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1312,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_jumpjack_002": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_jumpjack",
+      "take": 2,
+      "kind": "normal",
+      "frames": 2043,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_lie_001": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_lie",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1756,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_lie_002": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_lie",
+      "take": 2,
+      "kind": "normal",
+      "frames": 2426,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_lie_003": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_lie",
+      "take": 3,
+      "kind": "normal",
+      "frames": 2419,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_side-leg-stretch_001": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_side-leg-stretch",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1889,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_sidebend_001": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sidebend",
+      "take": 1,
+      "kind": "normal",
+      "frames": 2022,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_sidebend_002": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sidebend",
+      "take": 2,
+      "kind": "normal",
+      "frames": 2065,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_sidebend_003": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sidebend",
+      "take": 3,
+      "kind": "normal",
+      "frames": 2188,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_sidewalk_001": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sidewalk",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1206,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_sit_001": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sit",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1690,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_sit_002": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sit",
+      "take": 2,
+      "kind": "normal",
+      "frames": 2120,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_sit_003": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sit",
+      "take": 3,
+      "kind": "normal",
+      "frames": 2041,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_situp_001": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_situp",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1558,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_situp_002": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_situp",
+      "take": 2,
+      "kind": "normal",
+      "frames": 2160,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_situp_003": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_situp",
+      "take": 3,
+      "kind": "normal",
+      "frames": 2363,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_squart_001": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_squart",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1568,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_squart_002": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_squart",
+      "take": 2,
+      "kind": "normal",
+      "frames": 2224,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_sweeping_001": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sweeping",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1506,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_sweeping_002": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sweeping",
+      "take": 2,
+      "kind": "normal",
+      "frames": 1827,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_waving_001": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_waving",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1482,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_waving_002": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_waving",
+      "take": 2,
+      "kind": "normal",
+      "frames": 2136,
+      "group": "qm"
+    },
+    "normal_qm_people1_fast_move_waving_003": {
+      "subject": "qm",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_waving",
+      "take": 3,
+      "kind": "normal",
+      "frames": 2587,
+      "group": "qm"
+    },
+    "normal_qqx_people1_fast_move_drink_001": {
+      "subject": "qqx",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_drink",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1875,
+      "group": "qqx"
+    },
+    "normal_qqx_people1_fast_move_goose-step_001": {
+      "subject": "qqx",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_goose-step",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1559,
+      "group": "qqx"
+    },
+    "normal_qqx_people1_fast_move_sit_001": {
+      "subject": "qqx",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sit",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1705,
+      "group": "qqx"
+    },
+    "normal_qqx_people1_fast_move_walking_001": {
+      "subject": "qqx",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_walking",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1841,
+      "group": "qqx"
+    },
+    "normal_qqx_people1_fast_move_waving_001": {
+      "subject": "qqx",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_waving",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1921,
+      "group": "qqx"
+    },
+    "normal_sjy_people1_fast_move_backwalk_001": {
+      "subject": "sjy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_backwalk",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1991,
+      "group": "sjy"
+    },
+    "normal_sjy_people1_fast_move_bend_001": {
+      "subject": "sjy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_bend",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1949,
+      "group": "sjy"
+    },
+    "normal_sjy_people1_fast_move_boxing_001": {
+      "subject": "sjy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_boxing",
+      "take": 1,
+      "kind": "normal",
+      "frames": 2047,
+      "group": "sjy"
+    },
+    "normal_sjy_people1_fast_move_drink_001": {
+      "subject": "sjy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_drink",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1956,
+      "group": "sjy"
+    },
+    "normal_sjy_people1_fast_move_front-leg-stretch_001": {
+      "subject": "sjy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_front-leg-stretch",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1909,
+      "group": "sjy"
+    },
+    "normal_sjy_people1_fast_move_goose-step_001": {
+      "subject": "sjy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_goose-step",
+      "take": 1,
+      "kind": "normal",
+      "frames": 2090,
+      "group": "sjy"
+    },
+    "normal_sjy_people1_fast_move_jogging_001": {
+      "subject": "sjy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_jogging",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1957,
+      "group": "sjy"
+    },
+    "normal_sjy_people1_fast_move_jumpjack_001": {
+      "subject": "sjy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_jumpjack",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1612,
+      "group": "sjy"
+    },
+    "normal_sjy_people1_fast_move_lie_001": {
+      "subject": "sjy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_lie",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1935,
+      "group": "sjy"
+    },
+    "normal_sjy_people1_fast_move_side-leg-stretch_001": {
+      "subject": "sjy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_side-leg-stretch",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1838,
+      "group": "sjy"
+    },
+    "normal_sjy_people1_fast_move_sidebend_001": {
+      "subject": "sjy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sidebend",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1774,
+      "group": "sjy"
+    },
+    "normal_sjy_people1_fast_move_sit_001": {
+      "subject": "sjy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sit",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1688,
+      "group": "sjy"
+    },
+    "normal_sjy_people1_fast_move_situp_001": {
+      "subject": "sjy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_situp",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1857,
+      "group": "sjy"
+    },
+    "normal_sjy_people1_fast_move_squart_001": {
+      "subject": "sjy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_squart",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1859,
+      "group": "sjy"
+    },
+    "normal_sjy_people1_fast_move_sweeping_001": {
+      "subject": "sjy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sweeping",
+      "take": 1,
+      "kind": "normal",
+      "frames": 2038,
+      "group": "sjy"
+    },
+    "normal_sjy_people1_fast_move_walking_001": {
+      "subject": "sjy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_walking",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1931,
+      "group": "sjy"
+    },
+    "normal_sjy_people1_fast_move_waving_001": {
+      "subject": "sjy",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_waving",
+      "take": 1,
+      "kind": "normal",
+      "frames": 2313,
+      "group": "sjy"
+    },
+    "normal_wjz_people1_fast_move_bend_001": {
+      "subject": "wjz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_bend",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1195,
+      "group": "wjz"
+    },
+    "normal_wjz_people1_fast_move_drink_001": {
+      "subject": "wjz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_drink",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1021,
+      "group": "wjz"
+    },
+    "normal_wjz_people1_fast_move_jogging_001": {
+      "subject": "wjz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_jogging",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1283,
+      "group": "wjz"
+    },
+    "normal_wjz_people1_fast_move_jumpjack_001": {
+      "subject": "wjz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_jumpjack",
+      "take": 1,
+      "kind": "normal",
+      "frames": 819,
+      "group": "wjz"
+    },
+    "normal_wjz_people1_fast_move_lie_001": {
+      "subject": "wjz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_lie",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1418,
+      "group": "wjz"
+    },
+    "normal_wjz_people1_fast_move_sit_001": {
+      "subject": "wjz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sit",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1109,
+      "group": "wjz"
+    },
+    "normal_wjz_people1_fast_move_situp_001": {
+      "subject": "wjz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_situp",
+      "take": 1,
+      "kind": "normal",
+      "frames": 924,
+      "group": "wjz"
+    },
+    "normal_wjz_people1_fast_move_squart_001": {
+      "subject": "wjz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_squart",
+      "take": 1,
+      "kind": "normal",
+      "frames": 969,
+      "group": "wjz"
+    },
+    "normal_wjz_people1_fast_move_sweeping_001": {
+      "subject": "wjz",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sweeping",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1387,
+      "group": "wjz"
+    },
+    "normal_yhl_people1_fast_move_backwalk_001": {
+      "subject": "yhl",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_backwalk",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1282,
+      "group": "yhl"
+    },
+    "normal_yhl_people1_fast_move_bend_001": {
+      "subject": "yhl",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_bend",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1664,
+      "group": "yhl"
+    },
+    "normal_yhl_people1_fast_move_drink_001": {
+      "subject": "yhl",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_drink",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1842,
+      "group": "yhl"
+    },
+    "normal_yhl_people1_fast_move_front-leg-stretch_001": {
+      "subject": "yhl",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_front-leg-stretch",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1550,
+      "group": "yhl"
+    },
+    "normal_yhl_people1_fast_move_goose-step_001": {
+      "subject": "yhl",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_goose-step",
+      "take": 1,
+      "kind": "normal",
+      "frames": 2085,
+      "group": "yhl"
+    },
+    "normal_yhl_people1_fast_move_side-leg-stretch_001": {
+      "subject": "yhl",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_side-leg-stretch",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1829,
+      "group": "yhl"
+    },
+    "normal_yhl_people1_fast_move_sidebend_001": {
+      "subject": "yhl",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sidebend",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1706,
+      "group": "yhl"
+    },
+    "normal_yhl_people1_fast_move_sidewalk_001": {
+      "subject": "yhl",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sidewalk",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1370,
+      "group": "yhl"
+    },
+    "normal_yhl_people1_fast_move_sit_001": {
+      "subject": "yhl",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sit",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1824,
+      "group": "yhl"
+    },
+    "normal_yhl_people1_fast_move_squart_001": {
+      "subject": "yhl",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_squart",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1451,
+      "group": "yhl"
+    },
+    "normal_yhl_people1_fast_move_walking_001": {
+      "subject": "yhl",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_walking",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1520,
+      "group": "yhl"
+    },
+    "normal_yhl_people1_fast_move_waving_001": {
+      "subject": "yhl",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_waving",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1474,
+      "group": "yhl"
+    },
+    "normal_yzh_people1_fast_move_bend_001": {
+      "subject": "yzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_bend",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1266,
+      "group": "yzh"
+    },
+    "normal_yzh_people1_fast_move_boxing_001": {
+      "subject": "yzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_boxing",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1149,
+      "group": "yzh"
+    },
+    "normal_yzh_people1_fast_move_drink_001": {
+      "subject": "yzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_drink",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1038,
+      "group": "yzh"
+    },
+    "normal_yzh_people1_fast_move_jogging_001": {
+      "subject": "yzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_jogging",
+      "take": 1,
+      "kind": "normal",
+      "frames": 990,
+      "group": "yzh"
+    },
+    "normal_yzh_people1_fast_move_jumping-rope_001": {
+      "subject": "yzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_jumping-rope",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1339,
+      "group": "yzh"
+    },
+    "normal_yzh_people1_fast_move_jumpjack_001": {
+      "subject": "yzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_jumpjack",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1542,
+      "group": "yzh"
+    },
+    "normal_yzh_people1_fast_move_lie_001": {
+      "subject": "yzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_lie",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1555,
+      "group": "yzh"
+    },
+    "normal_yzh_people1_fast_move_sit_001": {
+      "subject": "yzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sit",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1211,
+      "group": "yzh"
+    },
+    "normal_yzh_people1_fast_move_situp_001": {
+      "subject": "yzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_situp",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1565,
+      "group": "yzh"
+    },
+    "normal_yzh_people1_fast_move_squart_001": {
+      "subject": "yzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_squart",
+      "take": 1,
+      "kind": "normal",
+      "frames": 824,
+      "group": "yzh"
+    },
+    "normal_yzh_people1_fast_move_sweeping_001": {
+      "subject": "yzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sweeping",
+      "take": 1,
+      "kind": "normal",
+      "frames": 708,
+      "group": "yzh"
+    },
+    "normal_yzh_people1_fast_move_walking_001": {
+      "subject": "yzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_walking",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1185,
+      "group": "yzh"
+    },
+    "normal_yzh_people1_fast_move_waving_001": {
+      "subject": "yzh",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_waving",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1061,
+      "group": "yzh"
+    },
+    "normal_zjr_people1_fast_move_bend_001": {
+      "subject": "zjr",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_bend",
+      "take": 1,
+      "kind": "normal",
+      "frames": 904,
+      "group": "zjr"
+    },
+    "normal_zjr_people1_fast_move_drink_001": {
+      "subject": "zjr",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_drink",
+      "take": 1,
+      "kind": "normal",
+      "frames": 984,
+      "group": "zjr"
+    },
+    "normal_zjr_people1_fast_move_lie_001": {
+      "subject": "zjr",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_lie",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1047,
+      "group": "zjr"
+    },
+    "normal_zjr_people1_fast_move_sit_001": {
+      "subject": "zjr",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sit",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1344,
+      "group": "zjr"
+    },
+    "normal_zjr_people1_fast_move_situp_001": {
+      "subject": "zjr",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_situp",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1014,
+      "group": "zjr"
+    },
+    "normal_zxs_people1_fast_move_jumpjack_001": {
+      "subject": "zxs",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_jumpjack",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1129,
+      "group": "zxs"
+    },
+    "normal_zxs_people1_fast_move_sit_001": {
+      "subject": "zxs",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_sit",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1594,
+      "group": "zxs"
+    },
+    "normal_zxs_people1_fast_move_walking_001": {
+      "subject": "zxs",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_walking",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1731,
+      "group": "zxs"
+    },
+    "normal_zxs_people1_fast_move_waving_001": {
+      "subject": "zxs",
+      "people": 1,
+      "speed": "fast",
+      "action": "move_waving",
+      "take": 1,
+      "kind": "normal",
+      "frames": 1570,
+      "group": "zxs"
+    }
+  },
+  "excluded": [
+    {
+      "sequence": "fall_lzh-qm_people2_fast_move_sit-and-fall_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_fzz-qqx_people2_fast_move_walking_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_jcq-qqx_people2_fast_move_handing-sth-to-sb_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_jcq-qqx_people2_fast_move_jumpjack-and-squart_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_jcq-qqx_people2_fast_move_sit_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_jcq-qqx_people2_fast_move_walk-and-drink_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_jcq-qqx_people2_fast_move_walk-and-sit_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_jcq-qqx_people2_fast_move_walk-in-shoulder_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_jcq-qqx_people2_fast_move_walking_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_ljz-lzy-qm_people3_fast_move_circle-walking_001",
+      "people": 3,
+      "reason": "people=3; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_ljz-lzy_people2_fast_move_handing-sth-to-sb_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_ljz-lzy_people2_fast_move_hugging_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_ljz-lzy_people2_fast_move_shaking-hands_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_ljz-lzy_people2_fast_move_walking_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_ljzyzh_people2_fast_move_shaking-hands_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_lzh-qm-yzh_people3_fast_move_carry-sth-together_001",
+      "people": 3,
+      "reason": "people=3; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_lzh-qm-yzh_people3_fast_move_walk-and-wave_001",
+      "people": 3,
+      "reason": "people=3; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_lzh-qm_people2_fast_move_handing-sth-to-sb_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_lzh-qm_people2_fast_move_hugging_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_lzh-qm_people2_fast_move_pushing-sb_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_lzh-qm_people2_fast_move_shaking-hands_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_lzh-qm_people2_fast_move_walk-and-drink_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_lzh-qm_people2_fast_move_walking_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_lzy-qm_people2_fast_move_shaking-hands_003",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_lzy-qm_people2_fast_move_walk-in-shoulder_003",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_lzy-sjy_people2_fast_move_pushing-sb_002",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_lzy-yhl_people2_fast_move_handing-sth-to-sb_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_lzy-yhl_people2_fast_move_sit_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_lzy-yhl_people2_fast_move_walk-in-shoulder_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_lzy-yhl_people2_fast_move_walking_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_lzy-yzh_people2_fast_move_pushing-sb_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_qm-sjy_people2_fast_move_shaking-hands_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_qm-sjy_people2_fast_move_walking_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_qm-yzh-zjr_people3_fast_move_circle-walking_001",
+      "people": 3,
+      "reason": "people=3; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_qm-yzh_people2_fast_move_shaking-hands_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_qm-zjr_people2_fast_move_handing-sth-to-sb_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_qm-zjr_people2_fast_move_hugging_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_qm-zjr_people2_fast_move_mixed_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_qm-zjr_people2_fast_move_pushing-sb_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_qm-zjr_people2_fast_move_shaking-hands_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_qm-zjr_people2_fast_move_walk-and-sit_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_qm-zjr_people2_fast_move_walking_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_yzh-zd-zxs_people3_fast_move_circle-walking_001",
+      "people": 3,
+      "reason": "people=3; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_zd-zxs_people2_fast_move_jumpjack-and-squart_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_zd-zxs_people2_fast_move_shaking-hands_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_zd-zxs_people2_fast_move_sit_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_zd-zxs_people2_fast_move_walk-and-sit_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_zd-zxs_people2_fast_move_walking-desk_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_zd-zxs_people2_fast_move_walking_001",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    },
+    {
+      "sequence": "normal_zd-zxs_people2_fast_move_walking_002",
+      "people": 2,
+      "reason": "people=2; multi-person label excluded"
+    }
+  ]
+}

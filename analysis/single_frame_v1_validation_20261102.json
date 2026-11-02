@@ -1,0 +1,55 @@
+{
+  "date": "2026-11-02",
+  "implementation": "single_person_single_radar_single_frame_xyz_v1",
+  "tests": {
+    "command": "python -m pytest tests -q",
+    "passed": 22
+  },
+  "real_data_integration": {
+    "scope": "one real sequence per fixed split; pipeline smoke only, not quality evaluation",
+    "cache_partial": true,
+    "summary": {
+      "train": {
+        "sequences": 1,
+        "samples": 1574,
+        "max_points": 367,
+        "out_of_support_samples": 0
+      },
+      "val": {
+        "sequences": 1,
+        "samples": 1541,
+        "max_points": 431,
+        "out_of_support_samples": 10
+      },
+      "test": {
+        "sequences": 1,
+        "samples": 1456,
+        "max_points": 391,
+        "out_of_support_samples": 3
+      }
+    },
+    "radar_file": "pointcloud\\pcdata_aligned.csv",
+    "csv_layout": "timestamp followed by X block, Y block, Z block, V block",
+    "alignment_status": "row_order_pending_confirmation",
+    "initial_optimizer_steps": 3,
+    "resume_target_step": 4,
+    "sample_checkpoint_step": 3,
+    "autonomous_sample_counts": [
+      269,
+      41,
+      169
+    ],
+    "generated_valid_points_finite": true,
+    "generated_mask_matches_count": true,
+    "smpl_only_condition": true,
+    "validation_scope": "one held-out validation sequence; not test-set evaluation",
+    "full_cache_completed": false
+  },
+  "limitations": [
+    "No converged training or physical radar generation quality claim.",
+    "V preserved in data cache but only XYZ generated.",
+    "Parameter conditioning with root geometry; no SMPL joint reconstruction.",
+    "CSV/SMPL row-order pairing still pending confirmation.",
+    "Target server PPU backend not exercised."
+  ]
+}
