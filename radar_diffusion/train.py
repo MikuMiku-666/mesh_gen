@@ -24,13 +24,21 @@ from radar_diffusion.data import RadarFrameDataset, collate_frames
 
 
 def resolve_device(spec: str) -> torch.device:
-    """Resolve auto/cpu/cuda/mps and fail early for unavailable accelerators."""
+    """Resolve auto/cpu/cuda/mps or a registered vendor accelerator."""
     if spec == "auto":
         if torch.cuda.is_available():
             return torch.device("cuda")
         mps = getattr(getattr(torch.backends, "mps", None), "is_available", None)
         if callable(mps) and mps():
             return torch.device("mps")
+        try:
+            private_name = torch._C._get_privateuse1_backend_name()
+        except (AttributeError, RuntimeError):
+            private_name = None
+        private_backend = getattr(torch.backends, private_name, None) if private_name else None
+        available = getattr(private_backend, "is_available", None)
+        if private_name and private_name != "privateuseone" and callable(available) and available():
+            return torch.device(private_name)
         return torch.device("cpu")
     try:
         device = torch.device(spec)
@@ -268,7 +276,9 @@ def validation_metrics(model, loader: DataLoader, max_points: int,
         return None
     previous_mode = model.training
     totals: dict[str, float] = {}
-    examples = overflow = batches = nonempty_examples = 0
+    examples = overflow = batches = nonempty_examples = seen = 0
+    capped_count_loss_sum = 0.0
+    diffusion_generator = make_generator(device, seed)
     model.eval()
     try:
         with _fixed_torch_rng(seed), torch.no_grad(), tqdm(
@@ -278,6 +288,12 @@ def validation_metrics(model, loader: DataLoader, max_points: int,
                 batch = _to_device(raw, device)
                 counts = batch["counts"]
                 logits = model.count_logits(batch["features"])
+                bsz_all = int(len(counts))
+                capped_count_loss = torch.nn.functional.cross_entropy(
+                    logits, counts.clamp_max(max_points)
+                )
+                capped_count_loss_sum += float(capped_count_loss.detach().float().item()) * bsz_all
+                seen += bsz_all
                 valid = (counts <= max_points) & (counts < logits.shape[-1])
                 overflow += int((~valid).sum().item())
                 if not bool(valid.any()):
@@ -286,7 +302,7 @@ def validation_metrics(model, loader: DataLoader, max_points: int,
                 points = batch["points"].index_select(0, idx)[:, :max_points]
                 mask = batch["mask"].index_select(0, idx)[:, :max_points]
                 result = model.loss(batch["features"].index_select(0, idx), points, mask,
-                                    counts.index_select(0, idx))
+                                    counts.index_select(0, idx), generator=diffusion_generator)
                 bsz = int(len(idx))
                 nonempty = int((counts.index_select(0, idx) > 0).sum().item())
                 for key in ("count_loss", "diffusion_loss"):
@@ -301,16 +317,20 @@ def validation_metrics(model, loader: DataLoader, max_points: int,
     finally:
         model.train(previous_mode)
     if not examples:
-        return {"examples": 0, "overflow_examples": overflow, "batches": batches,
-                "loss": None, "count_loss": None, "diffusion_loss": None}
+        return {"examples": 0, "examples_seen": seen, "overflow_examples": overflow,
+                "overflow_rate": overflow / seen if seen else 0., "batches": batches,
+                "loss": None, "count_loss": None, "count_loss_capped": None,
+                "diffusion_loss": None, "selection_score": None}
     answer: dict[str, Any] = {
         'count_loss': totals['count_loss']/examples,
+        'count_loss_capped': capped_count_loss_sum/seen,
         'diffusion_loss': totals['diffusion_loss']/nonempty_examples if nonempty_examples else 0.,
     }
     answer['loss'] = answer['count_loss'] + answer['diffusion_loss']
-    answer.update(examples=examples, nonempty_examples=nonempty_examples,
-                  overflow_examples=overflow, batches=batches)
-    answer["selection_score"] = answer["count_loss"] + answer["diffusion_loss"]
+    answer.update(examples=examples, examples_seen=seen, nonempty_examples=nonempty_examples,
+                  overflow_examples=overflow, overflow_rate=overflow/seen, batches=batches)
+    answer["selection_score"] = answer["count_loss_capped"] + answer["diffusion_loss"]
+    answer["selection_scope"] = "capped count NLL on all frames; diffusion loss on in-support frames"
     return answer
 
 
@@ -329,7 +349,8 @@ def _parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Train the variable-count radar diffusion model")
     parser.add_argument("--cache", required=True, help="Prepared local cache directory")
     parser.add_argument("--output", required=True, help="Training artifact directory")
-    parser.add_argument("--device", default="auto", help="auto, cpu, cuda[:index], or mps")
+    parser.add_argument("--device", default="auto",
+                        help="auto, cpu, cuda[:index], mps, or a registered vendor backend")
     parser.add_argument("--steps", type=int, default=20000, help="Target total optimizer steps")
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--lr", type=float, default=2e-4)
@@ -481,8 +502,11 @@ def main(argv=None) -> int:
         # model; let its next validation establish a best checkpoint there.
         best_score = math.inf
     sampler_generator = train_loader._radar_sampler_generator
+    diffusion_generator = make_generator(device, args.seed + 9001)
     if args.resume and checkpoint.get("sampler_rng_state") is not None:
         sampler_generator.set_state(checkpoint["sampler_rng_state"].cpu())
+    if args.resume and checkpoint.get("diffusion_generator_rng_state") is not None:
+        diffusion_generator.set_state(checkpoint["diffusion_generator_rng_state"].cpu())
 
     def make_checkpoint(step: int) -> dict[str, Any]:
         try:
@@ -490,7 +514,7 @@ def main(argv=None) -> int:
         except TypeError:
             model_config = dict(config_values)
         return {
-            "format_version": 1,
+            "format_version": 2,
             "model_state_dict": model.state_dict(),
             "model_config": model_config,
             "normalization": normalization,
@@ -506,11 +530,12 @@ def main(argv=None) -> int:
             "feature_version": config_record["feature_version"],
             "radar_position_m": config_record["radar_position_m"],
             "resume_reproducibility": (
-                "model, optimizer, and global RNG states are restored; weighted sampler position "
-                "is not cursor-exact, so the post-resume sample sequence can differ"
+                "model, optimizer, global RNG, and explicit diffusion generator states are restored; "
+                "weighted sampler position is not cursor-exact, so the post-resume sample sequence can differ"
             ),
             "rng_state": _rng_snapshot(),
             "sampler_rng_state": sampler_generator.get_state(),
+            "diffusion_generator_rng_state": diffusion_generator.get_state(),
         }
 
     step = start_step
@@ -531,7 +556,8 @@ def main(argv=None) -> int:
             batch = _to_device(raw, device)
             optimizer.zero_grad(set_to_none=True)
             losses = model.loss(batch["features"], batch["points"][:, :max_points],
-                                batch["mask"][:, :max_points], batch["counts"])
+                                batch["mask"][:, :max_points], batch["counts"],
+                                generator=diffusion_generator)
             loss = losses["loss"]
             if loss.ndim != 0 or not bool(torch.isfinite(loss).item()):
                 raise FloatingPointError(f"Nonfinite or nonscalar training loss at step {step}")

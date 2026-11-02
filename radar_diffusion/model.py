@@ -271,7 +271,8 @@ class SingleFrameGenerator(nn.Module):
         return self._predict_noise_from_condition(noisy, diffusion_t, condition, counts, mask)
 
     def loss(
-        self, features: Tensor, points: Tensor, mask: Tensor, counts: Tensor
+        self, features: Tensor, points: Tensor, mask: Tensor, counts: Tensor, *,
+        generator: Optional[torch.Generator] = None,
     ) -> dict[str, Tensor]:
         """Compute count cross entropy plus per-nonempty-sample epsilon MSE."""
         self._validate_features(features)
@@ -294,10 +295,10 @@ class SingleFrameGenerator(nn.Module):
         if points.shape[1] == 0 or not bool(nonempty.any()):
             diffusion_loss = logits.sum() * 0.0
         else:
-            diffusion_t = torch.randint(
-                self.config.diffusion_steps, (batch,), device=points.device
+            diffusion_t = self._randint(
+                self.config.diffusion_steps, (batch,), points.device, generator
             )
-            epsilon = torch.randn_like(points)
+            epsilon = self._randn(tuple(points.shape), points.device, points.dtype, generator)
             alpha_bar = self.alpha_bars[diffusion_t].to(dtype=points.dtype).view(batch, 1, 1)
             noisy = alpha_bar.sqrt() * points + (1.0 - alpha_bar).sqrt() * epsilon
             noisy = noisy.masked_fill(~mask.unsqueeze(-1), 0.0)
@@ -315,6 +316,19 @@ class SingleFrameGenerator(nn.Module):
             "count_loss": count_loss,
             "diffusion_loss": diffusion_loss,
         }
+
+    @staticmethod
+    def _randint(
+        high: int,
+        shape: tuple[int, ...],
+        device: torch.device,
+        generator: Optional[torch.Generator],
+    ) -> Tensor:
+        if generator is None or torch.device(generator.device) == device:
+            return torch.randint(high, shape, device=device, generator=generator)
+        return torch.randint(
+            high, shape, device=torch.device(generator.device), generator=generator
+        ).to(device)
 
     @staticmethod
     def _randn(

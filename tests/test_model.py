@@ -27,6 +27,16 @@ def test_condition_and_count_shapes() -> None:
     assert model.count_logits(features).shape == (3, 13)
 
 
+def test_chamfer_distance_is_symmetric_and_handles_empty_sets() -> None:
+    from radar_diffusion.evaluate import chamfer_distance
+
+    generated = torch.tensor([[0., 0., 0.], [2., 0., 0.]])
+    reference = torch.tensor([[0., 0., 0.], [1., 0., 0.]])
+    assert chamfer_distance(generated, reference) == pytest.approx(.5)
+    assert chamfer_distance(reference, generated) == pytest.approx(.5)
+    assert chamfer_distance(generated[:0], reference) is None
+
+
 def test_padding_values_do_not_change_valid_predictions() -> None:
     model = make_model().eval()
     features = torch.randn(2, 4, 6)
@@ -144,6 +154,28 @@ def test_loss_backpropagates_for_mixed_and_all_empty_batches() -> None:
     empty["loss"].backward()
     assert model.count_head[-1].weight.grad is not None
     assert torch.isfinite(model.count_head[-1].weight.grad).all()
+
+
+def test_loss_is_reproducible_with_explicit_generators() -> None:
+    model = make_model()
+    features = torch.randn(2, 4, 6)
+    points = torch.randn(2, 4, 3)
+    mask = torch.tensor(
+        [[True, True, False, False], [True, True, True, True]]
+    )
+    counts = torch.tensor([2, 4])
+
+    first = model.loss(
+        features, points, mask, counts,
+        generator=torch.Generator().manual_seed(1234),
+    )
+    second = model.loss(
+        features, points, mask, counts,
+        generator=torch.Generator().manual_seed(1234),
+    )
+
+    for key in first:
+        torch.testing.assert_close(first[key], second[key], atol=0, rtol=0)
 
 
 def test_ddim_shape_finite_and_one_step_boundary() -> None:

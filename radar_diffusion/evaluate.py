@@ -46,17 +46,31 @@ def empirical_count_w1(reference: Counter, generated: Counter) -> float | None:
     return float(distance)
 
 
+def chamfer_distance(generated: torch.Tensor, reference: torch.Tensor) -> float | None:
+    if generated.ndim != 2 or reference.ndim != 2 or generated.shape[-1] != 3 or reference.shape[-1] != 3:
+        raise ValueError("Chamfer inputs must have shape [N, 3] and [M, 3]")
+    if len(generated) == 0 or len(reference) == 0:
+        return None
+    squared_distances = (
+        generated.unsqueeze(1) - reference.unsqueeze(0)
+    ).square().sum(dim=-1)
+    distances = squared_distances.sqrt()
+    forward = distances.amin(dim=1).mean()
+    backward = distances.amin(dim=0).mean()
+    return float((0.5 * (forward + backward)).detach().float().item())
+
+
 def _parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Evaluate a radar diffusion checkpoint")
     parser.add_argument("--cache", required=True, help="Prepared local cache directory")
     parser.add_argument("--checkpoint", required=True, help="Trusted local checkpoint")
     parser.add_argument("--split", choices=("val", "test"), default="val")
-    parser.add_argument("--max-batches", type=int, default=10,
+    parser.add_argument("--max-batches", type=int, default=0,
                         help="Maximum batches; 0 evaluates the entire split")
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--sample-steps", type=int, default=0,
-                        help="Also sample autonomously for count diagnostics; 0 disables sampling")
+                        help="Also sample autonomously for count/spatial diagnostics; 0 disables sampling")
     parser.add_argument("--seed", type=int, default=1234)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--output", help="Optional JSON report path")
@@ -98,22 +112,28 @@ def main(argv=None) -> int:
     cap = int(model.config.max_points)
 
     model.eval()
-    count_loss_sum = noise_loss_sum = 0.0
+    count_loss_sum = capped_count_loss_sum = noise_loss_sum = 0.0
     nonempty_scored = 0
     scored = overflow = seen = batches = 0
     overflow_examples: list[dict[str, Any]] = []
     reference_counts: Counter = Counter()
     generated_counts: Counter = Counter()
     absolute_error_sum = exact_count = empty_count = sampled_examples = 0
+    chamfer_sum = 0.0
+    chamfer_examples = chamfer_skipped_empty = 0
     generator = make_generator(device, args.seed) if args.sample_steps else None
+    diffusion_generator = make_generator(device, args.seed + 7001)
     with torch.no_grad(), _fixed_torch_rng(args.seed + 7001):
         for batch_index, raw in enumerate(loader):
             if args.max_batches and batch_index >= args.max_batches:
                 break
             batch = _to_device(raw, device)
             features, counts = batch["features"], batch["counts"]
-            seen += int(len(counts))
+            batch_size = int(len(counts))
+            seen += batch_size
             logits = model.count_logits(features)
+            capped_count_loss = torch.nn.functional.cross_entropy(logits, counts.clamp_max(cap))
+            capped_count_loss_sum += float(capped_count_loss.detach().float().item()) * batch_size
             valid = (counts <= cap) & (counts < logits.shape[-1])
             invalid_indices = (~valid).nonzero(as_tuple=False).flatten().tolist()
             overflow += len(invalid_indices)
@@ -132,7 +152,7 @@ def main(argv=None) -> int:
                 points = batch["points"].index_select(0, indices)[:, :cap]
                 mask = batch["mask"].index_select(0, indices)[:, :cap]
                 loss_result = model.loss(features.index_select(0, indices), points, mask,
-                                         counts.index_select(0, indices))
+                                         counts.index_select(0, indices), generator=diffusion_generator)
                 for key in ("count_loss", "diffusion_loss", "loss"):
                     if key not in loss_result:
                         raise ValueError(f"model.loss did not return required {key!r}")
@@ -157,6 +177,14 @@ def main(argv=None) -> int:
                     exact_count += int(prediction == truth)
                     empty_count += int(prediction == 0)
                     sampled_examples += 1
+                    generated_points = sample_result["points"][i][sample_result["mask"][i]]
+                    reference_points = batch["points"][i][batch["mask"][i]]
+                    distance = chamfer_distance(generated_points, reference_points)
+                    if distance is None:
+                        chamfer_skipped_empty += 1
+                    else:
+                        chamfer_sum += distance
+                        chamfer_examples += 1
             batches += 1
 
     count_nll_in_support = count_loss_sum / scored if scored else None
@@ -171,6 +199,8 @@ def main(argv=None) -> int:
         "overflow_details_first_25": overflow_examples,
         "countNLL": (count_nll_in_support if overflow == 0 else None),
         "countNLL_in_support": count_nll_in_support,
+        "countNLL_capped": capped_count_loss_sum / seen if seen else None,
+        "countNLL_capped_scope": "all examples; out-of-support targets use the maximum count class",
         "countNLL_scope": "all_examples" if overflow == 0 else "outside_support",
         "noiseLoss": noise_loss_in_support,
         "noiseLoss_scope": "in_support",
@@ -187,6 +217,11 @@ def main(argv=None) -> int:
         "generatedEmptyRate": empty_count / sampled_examples if sampled_examples else None,
         "countW1": empirical_count_w1(reference_counts, generated_counts) if sampled_examples else None,
         "count_diagnostic_scope": "all examples; autonomous model counts" if args.sample_steps else None,
+        "chamferMean": chamfer_sum / chamfer_examples if chamfer_examples else None,
+        "chamferExamples": chamfer_examples,
+        "chamferSkippedEmpty": chamfer_skipped_empty,
+        "chamferScope": ("auxiliary paired-frame Euclidean Chamfer in normalized SMPL-relative XYZ; "
+                         "nonempty generated/reference pairs only") if args.sample_steps else None,
         "true_count_histogram": {str(k): reference_counts[k] for k in sorted(reference_counts)},
         "generated_count_histogram": {str(k): generated_counts[k] for k in sorted(generated_counts)},
         "model_cap": cap,

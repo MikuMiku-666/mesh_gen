@@ -41,7 +41,7 @@ class _TinyGenerator(torch.nn.Module):
     def count_logits(self, features):
         return self.count_head(self._pooled(features))
 
-    def loss(self, features, points, mask, counts):
+    def loss(self, features, points, mask, counts, *, generator=None):
         logits = self.count_logits(features)
         count_loss = F.cross_entropy(logits, counts)
         prediction = self.point_head(self._pooled(features)).view(-1, self.config.max_points, 3)
@@ -146,6 +146,8 @@ class CliRoundTripTests(unittest.TestCase):
                 ]), 0)
                 resumed = torch.load(output / "last.pt", map_location="cpu", weights_only=False)
                 self.assertEqual(resumed["step"], 3)
+                self.assertEqual(resumed["format_version"], 2)
+                self.assertIn("diffusion_generator_rng_state", resumed)
 
                 val_report_path = base / "val.json"
                 self.assertEqual(evaluate.main([
@@ -156,7 +158,9 @@ class CliRoundTripTests(unittest.TestCase):
                 val_report = json.loads(val_report_path.read_text(encoding="utf-8"))
                 self.assertEqual(val_report["scored_examples"], 1)
                 self.assertIsNotNone(val_report["countNLL"])
+                self.assertIsNotNone(val_report["countNLL_capped"])
                 self.assertIsNotNone(val_report["countW1"])
+                self.assertIn("chamferMean", val_report)
 
                 test_report_path = base / "test.json"
                 evaluate.main([

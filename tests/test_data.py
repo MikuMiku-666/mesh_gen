@@ -17,7 +17,7 @@ def test_validation_noise_average_excludes_empty_samples():
         def count_logits(self, features):
             return torch.zeros(len(features), 3)
 
-        def loss(self, features, points, mask, counts):
+        def loss(self, features, points, mask, counts, *, generator=None):
             count = torch.tensor(1.)
             noise = torch.tensor(2. if (counts > 0).any() else 0.)
             return dict(loss=count+noise, count_loss=count, diffusion_loss=noise)
@@ -28,6 +28,34 @@ def test_validation_noise_average_excludes_empty_samples():
     assert result['count_loss'] == 1.
     assert result['diffusion_loss'] == 2.
     assert result['loss'] == 3.
+
+
+def test_validation_selection_includes_overflow_with_capped_count_loss():
+    from radar_diffusion.train import validation_metrics
+
+    class OverflowLoss(torch.nn.Module):
+        def count_logits(self, features):
+            return torch.zeros(len(features), 2)
+
+        def loss(self, features, points, mask, counts, *, generator=None):
+            count = torch.tensor(1.)
+            noise = torch.tensor(2.)
+            return dict(loss=count+noise, count_loss=count, diffusion_loss=noise)
+
+    batch = dict(
+        features=torch.zeros(2, 1, 1),
+        points=torch.zeros(2, 2, 3),
+        counts=torch.tensor([1, 3]),
+        mask=torch.tensor([[True, False], [True, True]]),
+    )
+    result = validation_metrics(OverflowLoss(), [batch], 1, torch.device('cpu'), 1)
+
+    assert result['examples_seen'] == 2
+    assert result['examples'] == 1
+    assert result['overflow_examples'] == 1
+    assert result['overflow_rate'] == .5
+    assert result['count_loss_capped'] == pytest.approx(np.log(2))
+    assert result['selection_score'] == pytest.approx(np.log(2) + 2)
 
 
 def frames(n=9):
