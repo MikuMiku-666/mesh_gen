@@ -17,6 +17,7 @@ from typing import Any
 
 import numpy as np
 import torch
+from tqdm import tqdm
 from torch.utils.data import DataLoader, WeightedRandomSampler
 
 from radar_diffusion.data import RadarFrameDataset, collate_frames
@@ -261,7 +262,8 @@ def _to_device(batch: dict[str, Any], device: torch.device) -> dict[str, Any]:
 
 
 def validation_metrics(model, loader: DataLoader, max_points: int,
-                       device: torch.device, seed: int) -> dict[str, Any] | None:
+                       device: torch.device, seed: int, *,
+                       show_progress: bool = False) -> dict[str, Any] | None:
     if loader is None:
         return None
     previous_mode = model.training
@@ -269,8 +271,10 @@ def validation_metrics(model, loader: DataLoader, max_points: int,
     examples = overflow = batches = nonempty_examples = 0
     model.eval()
     try:
-        with _fixed_torch_rng(seed), torch.no_grad():
-            for raw in loader:
+        with _fixed_torch_rng(seed), torch.no_grad(), tqdm(
+                loader, desc="Validation", unit="batch", dynamic_ncols=True,
+                leave=False, position=1, disable=not show_progress) as progress:
+            for raw in progress:
                 batch = _to_device(raw, device)
                 counts = batch["counts"]
                 logits = model.count_logits(batch["features"])
@@ -336,6 +340,8 @@ def _parse_args(argv=None):
     parser.add_argument("--inducing", "--inducing-points", dest="inducing", type=int)
     parser.add_argument("--diffusion-steps", type=int)
     parser.add_argument("--num-workers", type=int, default=0)
+    parser.add_argument("--no-progress", action="store_true",
+                        help="Disable terminal training/validation progress bars")
     parser.add_argument("--eval-every", type=int, default=1000,
                         help="Validation interval; 0 disables validation")
     parser.add_argument("--save-every", type=int, default=1000)
@@ -354,6 +360,7 @@ def main(argv=None) -> int:
         raise ValueError("num-workers/eval-every must be nonnegative and save-every positive")
     seed_everything(args.seed)
     device = resolve_device(args.device)
+    print(f"Training device: {device}", flush=True)
     root = Path(args.cache)
     index_path = root / "index.json"
     if not index_path.is_file():
@@ -374,6 +381,7 @@ def main(argv=None) -> int:
     )
     if str(normalization_source).lower() != "train" and str(normalization_source).lower() != "unspecified cache index":
         raise ValueError("Feature/XYZ normalization must be fit using the train split only")
+    print("Reading training-cache statistics...", flush=True)
     stats = train_count_stats(root, index)
     max_points = max(1, stats["max_points"])
     manifest = cache_manifest(root, index)
@@ -508,7 +516,10 @@ def main(argv=None) -> int:
     step = start_step
     last_eval_step = start_step
     stream_mode = "a" if args.resume and metrics_path.exists() else "w"
-    with metrics_path.open(stream_mode, encoding="utf-8") as stream:
+    with metrics_path.open(stream_mode, encoding="utf-8") as stream, tqdm(
+            total=max(start_step, args.steps), initial=start_step,
+            desc=f"Train [{device}]", unit="step", dynamic_ncols=True,
+            mininterval=0.5, disable=args.no_progress) as progress:
         iterator = iter(train_loader)
         model.train()
         for step in range(start_step + 1, args.steps + 1):
@@ -535,9 +546,15 @@ def main(argv=None) -> int:
                     train_event[key] = float(value.detach().float().item())
             train_event["grad_norm"] = float(torch.as_tensor(grad_norm).detach().cpu().item())
             _write_json_line(stream, train_event)
+            progress.set_postfix(
+                loss=f"{train_event['loss']:.4f}",
+                count=f"{train_event['count_loss']:.4f}",
+                noise=f"{train_event['diffusion_loss']:.4f}", refresh=False)
+            progress.update(1)
 
             if val_loader is not None and step % args.eval_every == 0:
-                measured = validation_metrics(model, val_loader, max_points, device, args.seed + 7001)
+                measured = validation_metrics(model, val_loader, max_points, device,
+                                              args.seed + 7001, show_progress=not args.no_progress)
                 event = {"step": step, "split": "val",
                          "validation_scope": "partial" if partial else "full",
                          **(measured or {})}
@@ -548,8 +565,8 @@ def main(argv=None) -> int:
                             best_score = measured["selection_score"]
                             _atomic_torch_save(make_checkpoint(step), output / "best.pt")
                 last_eval_step = step
-                print(f"step {step}: train loss={train_event.get('loss', float('nan')):.6g}; "
-                      f"val={measured}")
+                tqdm.write(f"step {step}: train loss={train_event.get('loss', float('nan')):.6g}; "
+                           f"val={measured}")
 
             if step % args.save_every == 0:
                 _atomic_torch_save(make_checkpoint(step), output / "last.pt")
@@ -557,7 +574,8 @@ def main(argv=None) -> int:
         final_step = max(start_step, args.steps)
         if (val_loader is not None and final_step > start_step
                 and last_eval_step != final_step):
-            measured = validation_metrics(model, val_loader, max_points, device, args.seed + 7001)
+            measured = validation_metrics(model, val_loader, max_points, device,
+                                          args.seed + 7001, show_progress=not args.no_progress)
             _write_json_line(stream, {
                 "step": final_step, "split": "val",
                 "validation_scope": "partial" if partial else "full",
@@ -568,7 +586,7 @@ def main(argv=None) -> int:
                     and measured["selection_score"] < best_score):
                 best_score = measured["selection_score"]
                 _atomic_torch_save(make_checkpoint(final_step), output / "best.pt")
-            print(f"step {final_step}: final val={measured}")
+            tqdm.write(f"step {final_step}: final val={measured}")
         _atomic_torch_save(make_checkpoint(final_step), output / "last.pt")
     print(f"Training stopped at step {max(start_step, args.steps)}; artifacts: {output}")
     return 0

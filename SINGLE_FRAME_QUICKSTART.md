@@ -33,7 +33,7 @@
 
 ## 环境
 
-使用 Python 3.10+、NumPy 和 PyTorch。测试另需 pytest。本地已使用现有环境验证，不需要重新安装 CUDA 或人体模型包。
+使用 Python 3.10+、NumPy、PyTorch 和 tqdm。测试另需 pytest。本地已使用现有环境验证，不需要重新安装 CUDA 或人体模型包。已有环境仅缺进度条依赖时运行 `python -m pip install tqdm`，不要为此替换厂商 PyTorch。
 
 服务器若使用厂商 PPU PyTorch，保留厂商环境，不要用普通 PyPI torch 覆盖。`--device auto` 优先 CUDA/MPS，否则 CPU；其他已注册设备后端需显式指定 `--device`，并按厂商说明初始化运行环境。当前没有验证服务器 PPU 吞吐或算子兼容性。
 
@@ -72,6 +72,8 @@ python -m radar_diffusion.train --cache data_cache/single_person_v1 --output run
 默认宽度 128、4 块集合交互、4 头、16 个诱导 token；GRU 编码 15 帧参数条件。点数头预测 `0..训练最大点数` 的分类概率；去噪器显式读取条件与 N。
 
 训练按源序列均衡采样，随机选择其中窗口。损失为点数交叉熵加噪声 MSE，坐标项按非空样本的有效元素归一化。默认扩散 1000 步；采样使用 DDIM。所有零点 batch 仍能训练点数头。
+
+默认显示实时训练进度条，包括已完成／总步数、耗时、预计剩余时间、每秒步数，以及当前总损失（loss）、点数损失（count）和去噪损失（noise）。验证时单独显示批次进度，恢复训练时从已保存步数继续显示。启动时也会打印实际使用的设备。需要关闭终端进度条时加 `--no-progress`，文件日志仍会正常保存。
 
 产物包括 `config.json`、`metrics.jsonl`、`last.pt`，完整验证有可用指标时保存 `best.pt`。本版没有实现 EMA，使用实际模型参数选 best；后续若增加 EMA 应独立记录。每次实验使用新的输出目录，避免覆盖旧结果。
 
