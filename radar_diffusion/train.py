@@ -19,9 +19,10 @@ from typing import Any
 import numpy as np
 import torch
 from tqdm import tqdm
-from torch.utils.data import DataLoader, WeightedRandomSampler
+from torch.utils.data import DataLoader
 
 from radar_diffusion.data import RadarFrameDataset, collate_frames
+from radar_diffusion.sampling import FullEpochBatchSampler
 
 
 def resolve_device(spec: str) -> torch.device:
@@ -216,28 +217,15 @@ def train_count_stats(root: str | Path, index: dict[str, Any]) -> dict[str, Any]
 
 
 def _loader(dataset, batch_size: int, workers: int, device: torch.device,
-            *, balanced: bool = False, seed: int = 0) -> DataLoader:
+            *, batch_sampler=None, seed: int = 0) -> DataLoader:
     kwargs = dict(batch_size=batch_size, num_workers=workers,
                   collate_fn=collate_frames, pin_memory=(device.type == "cuda"),
                   persistent_workers=(workers > 0))
-    if balanced:
-        if len(dataset) == 0:
-            raise ValueError("Training split contains no samples")
-        weights = torch.empty(len(dataset), dtype=torch.double)
-        start = 0
-        for end, name in zip(dataset.cumulative, dataset.names):
-            sequence_samples = end - start
-            if sequence_samples == 0:
-                continue
-            weights[start:end] = 1.0 / sequence_samples
-            start = end
-        generator = torch.Generator().manual_seed(seed)
-        sampler = WeightedRandomSampler(weights, num_samples=len(dataset), replacement=True,
-                                        generator=generator)
-        kwargs["sampler"] = sampler
-        loader = DataLoader(dataset, **kwargs)
-        loader._radar_sampler_generator = generator  # checkpointable sampler RNG
-        return loader
+    if batch_sampler is not None:
+        kwargs.pop('batch_size')
+        # Worker base-seed allocation must not consume the model's global RNG.
+        return DataLoader(dataset, batch_sampler=batch_sampler,
+                          generator=torch.Generator().manual_seed(seed), **kwargs)
     return DataLoader(dataset, shuffle=False, **kwargs)
 
 
@@ -379,7 +367,11 @@ def _parse_args(argv=None):
     parser.add_argument("--output", required=True, help="Training artifact directory")
     parser.add_argument("--device", default="auto",
                         help="auto, cpu, cuda[:index], mps, or a registered vendor backend")
-    parser.add_argument("--steps", type=int, default=20000, help="Target total optimizer steps")
+    duration = parser.add_mutually_exclusive_group()
+    duration.add_argument("--epochs", type=int,
+                          help="Target total complete training-set passes (default: 1)")
+    duration.add_argument("--steps", type=int,
+                          help="Explicit total step limit for short checks; may stop mid-epoch")
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--lr", type=float, default=2e-4)
     parser.add_argument("--seed", type=int, default=1234)
@@ -403,16 +395,19 @@ def _parse_args(argv=None):
                         help="Validation interval; 0 disables validation")
     parser.add_argument("--save-every", type=int, default=1000)
     parser.add_argument("--resume", help=(
-        "Resume from a trusted local checkpoint; restores model/optimizer/RNG, but the "
-        "weighted-sampler position is not cursor-exact"
+        "Resume model/optimizer/EMA/RNG and full-epoch sampler cursor from a trusted checkpoint"
     ))
     return parser.parse_args(argv)
 
 
 def main(argv=None) -> int:
     args = _parse_args(argv)
-    if args.steps < 0 or args.batch_size < 1 or args.lr <= 0:
-        raise ValueError("steps must be nonnegative; batch-size and lr must be positive")
+    if args.epochs is None and args.steps is None:
+        args.epochs = 1
+    if ((args.steps is not None and args.steps < 0)
+            or (args.epochs is not None and args.epochs < 1)
+            or args.batch_size < 1 or args.lr <= 0):
+        raise ValueError("steps must be nonnegative; epochs, batch-size and lr must be positive")
     if args.num_workers < 0 or args.eval_every < 0 or args.save_every < 1:
         raise ValueError("num-workers/eval-every must be nonnegative and save-every positive")
     seed_everything(args.seed)
@@ -539,8 +534,31 @@ def main(argv=None) -> int:
     train_data = RadarFrameDataset(root, split="train")
     if len(train_data) == 0:
         raise ValueError("Training split contains no usable frames")
+    train_sampler = FullEpochBatchSampler(len(train_data), args.batch_size, args.seed)
+    if args.resume:
+        if checkpoint.get('train_sampler_state') is not None:
+            train_sampler.load_state_dict(checkpoint['train_sampler_state'])
+        else:
+            print('Checkpoint has no full-epoch cursor: starting a complete new pass over train; '
+                  'existing optimizer step count is retained.', flush=True)
+    if args.epochs is not None:
+        remaining_steps = max(0, (args.epochs - train_sampler.epoch)
+                              * train_sampler.batches_per_epoch - train_sampler.batch_in_epoch)
+        target_step = start_step + remaining_steps
+    else:
+        target_step = max(start_step, args.steps)
+    training_plan = dict(sampling='shuffle_without_replacement', train_samples=len(train_data),
+        batches_per_epoch=train_sampler.batches_per_epoch, target_epochs=args.epochs,
+        target_step=target_step, start_step=start_step, drop_last=False,
+        sampling_scope='global_across_all_train_sequences',
+        temporal_order='chronological_within_each_condition_window')
+    print(f'Global shuffle: mixing windows across all {len(train_data.names)} train sequences; '
+          'temporal order within each window is preserved.', flush=True)
+    print(f"Full training set: {len(train_data)} samples, {train_sampler.batches_per_epoch} "
+          f"batches/epoch; target={str(args.epochs)+' epochs' if args.epochs is not None else str(target_step)+' steps'}; "
+          f"{target_step-start_step} optimizer steps remaining.", flush=True)
     train_loader = _loader(train_data, args.batch_size, args.num_workers, device,
-                           balanced=True, seed=args.seed)
+                           batch_sampler=train_sampler, seed=args.seed)
     val_loader, val_data = None, None
     if (args.eval_every or generation_every) and index.get("splits", {}).get("val"):
         val_data = RadarFrameDataset(root, split="val")
@@ -563,6 +581,7 @@ def main(argv=None) -> int:
         "partial": partial,
         "alignment_status": alignment_status,
         "arguments": vars(args),
+        "training_plan": training_plan,
     }
     (output / "config.json").write_text(
         json.dumps(config_record, indent=2, sort_keys=True, allow_nan=False) + "\n",
@@ -577,10 +596,7 @@ def main(argv=None) -> int:
     best_generation_score = float(checkpoint.get('best_generation_score',-math.inf)) if args.resume else -math.inf
     if not (output/'best_generated.pt').exists():
         best_generation_score = -math.inf
-    sampler_generator = train_loader._radar_sampler_generator
     diffusion_generator = make_generator(device, args.seed + 9001)
-    if args.resume and checkpoint.get("sampler_rng_state") is not None:
-        sampler_generator.set_state(checkpoint["sampler_rng_state"].cpu())
     if args.resume and checkpoint.get("diffusion_generator_rng_state") is not None:
         diffusion_generator.set_state(checkpoint["diffusion_generator_rng_state"].cpu())
 
@@ -599,6 +615,8 @@ def main(argv=None) -> int:
             "normalization": normalization,
             "optimizer_state_dict": optimizer.state_dict(),
             "step": step,
+            "train_sampler_state": train_sampler.state_dict(),
+            "training_plan": training_plan,
             "best_score": best_score,
             'best_generation_score': best_generation_score,
             "arguments": vars(args),
@@ -611,11 +629,10 @@ def main(argv=None) -> int:
             "radar_position_m": config_record["radar_position_m"],
             'geometry': config_record['geometry'],
             "resume_reproducibility": (
-                "model, optimizer, global RNG, and explicit diffusion generator states are restored; "
-                "weighted sampler position is not cursor-exact, so the post-resume sample sequence can differ"
+                "model, optimizer, EMA, global RNG, explicit diffusion RNG, and consumed-batch "
+                "epoch cursor are restored; worker prefetch does not advance the saved cursor"
             ),
             "rng_state": _rng_snapshot(),
-            "sampler_rng_state": sampler_generator.get_state(),
             "diffusion_generator_rng_state": diffusion_generator.get_state(),
         }
 
@@ -624,12 +641,15 @@ def main(argv=None) -> int:
     last_generation_step = start_step
     stream_mode = "a" if args.resume and metrics_path.exists() else "w"
     with metrics_path.open(stream_mode, encoding="utf-8") as stream, tqdm(
-            total=max(start_step, args.steps), initial=start_step,
+            total=target_step, initial=start_step,
             desc=f"Train [{device}]", unit="step", dynamic_ncols=True,
             mininterval=0.5, disable=args.no_progress) as progress:
         iterator = iter(train_loader)
         model.train()
-        for step in range(start_step + 1, args.steps + 1):
+        for step in range(start_step + 1, target_step + 1):
+            epoch, batch_number = train_sampler.epoch, train_sampler.batch_in_epoch
+            epoch_label = f'{epoch+1}/{args.epochs}' if args.epochs is not None else str(epoch+1)
+            progress.set_description(f'Train [{device}] epoch {epoch_label}', refresh=False)
             try:
                 raw = next(iterator)
             except StopIteration:
@@ -648,13 +668,18 @@ def main(argv=None) -> int:
             if not bool(torch.isfinite(torch.as_tensor(grad_norm)).item()):
                 raise FloatingPointError(f"Nonfinite gradient norm at step {step}")
             optimizer.step()
+            train_sampler.advance()
             if ema_model is not None:
                 with torch.no_grad():
                     for target,source in zip(ema_model.parameters(),model.parameters()):
                         target.mul_(ema_decay).add_(source,alpha=1-ema_decay)
                     for target,source in zip(ema_model.buffers(),model.buffers()):
                         target.copy_(source)
-            train_event = {"step": step, "split": "train"}
+            train_event = {"step": step, "split": "train", "epoch": epoch+1,
+                           "batch_in_epoch": batch_number+1,
+                           "batches_per_epoch": train_sampler.batches_per_epoch,
+                           "samples_in_batch": len(batch['counts']),
+                           "epoch_complete": train_sampler.batch_in_epoch == 0}
             for key, value in losses.items():
                 if isinstance(value, torch.Tensor) and value.numel() == 1:
                     train_event[key] = float(value.detach().float().item())
@@ -694,10 +719,10 @@ def main(argv=None) -> int:
                 last_generation_step=step
                 tqdm.write(f"step {step}: generated validation F1@10cm={quality['selection_score'] if quality else None}")
 
-            if step % args.save_every == 0:
+            if step % args.save_every == 0 or train_sampler.batch_in_epoch == 0:
                 _atomic_torch_save(make_checkpoint(step), output / "last.pt")
 
-        final_step = max(start_step, args.steps)
+        final_step = target_step
         if (val_loader is not None and args.eval_every and final_step > start_step
                 and last_eval_step != final_step):
             measured = validation_metrics(validation_model, val_loader, max_points, device,
@@ -722,7 +747,8 @@ def main(argv=None) -> int:
                 best_generation_score=quality['selection_score']
                 _atomic_torch_save(make_checkpoint(final_step),output/'best_generated.pt')
         _atomic_torch_save(make_checkpoint(final_step), output / "last.pt")
-    print(f"Training stopped at step {max(start_step, args.steps)}; artifacts: {output}")
+    print(f"Training stopped at step {target_step}; complete epochs={train_sampler.epoch}, "
+          f"batches into next epoch={train_sampler.batch_in_epoch}; artifacts: {output}")
     return 0
 
 

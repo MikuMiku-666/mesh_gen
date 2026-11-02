@@ -83,14 +83,22 @@ python -u -m radar_diffusion.train \
   --architecture v2 \
   --output runs/single_person_v2 \
   --device cuda \
-  --steps 20000 \
+  --epochs 1 \
   --batch-size 8 \
   --num-workers 4 \
-  --eval-every 1000 \
+  --eval-every 5000 \
   --generation-eval-every 1000 \
   --generation-eval-samples 32 \
   --generation-eval-steps 50
 ```
+
+默认按 epoch 全量训练：每轮打乱全部有效训练样本，无放回、无遗漏，最后不足一个 batch 也训练；不再进行有放回的序列均衡抽样。验证／测试保持原划分。当前训练集 218930 个样本，batch=8 时一轮 27367 步，最后一批 2 个样本。上面的命令先完成 1 轮；需要多轮时把 `--epochs 1` 改为目标总轮数，例如 `--epochs 10`。不指定时也默认 1 轮。
+
+这里采用与服务器 `mm-smpl` 标准 V3/V6 训练分支一致的全局窗口混合原则：先将全部训练序列的有效窗口放入同一个索引池，再对整个池执行随机排列，最后组成 batch。同一 batch 可以包含不同人员、动作和序列，不先按序列各自训练或仅在单个文件内打乱。15 帧条件窗口内部始终保持时间顺序，中心帧点云及 N 随对应窗口一起取出。新 epoch 使用新的排列；随机混合不强制每批具有固定的人员／动作配额。
+
+实现参考为 `mm-smpl/train_smpl_ddp.py` 的 `SequentialFPSAugSampler.__iter__` 和 `train_smpl_ddpv3.py` 的 `assert_global_window_shuffle`。这里仅参考采样组织原则，不引入其 FPS、yaw 增强或多人轨迹配比。启动时打印 `Global shuffle: mixing windows across all ... train sequences`，`config.json`／检查点中的 `training_plan.sampling_scope` 为 `global_across_all_train_sequences`。
+
+进度条显示当前 epoch 和总训练步数，日志记录每批所属 epoch、实际样本数及是否完成整轮。每轮结束都会保存 last.pt。显式 `--steps` 仅保留用于限定步数的检查，它可能在一轮中途停止，不能与 `--epochs` 同时传入。
 
 使用当前能正常运行的 cuda／PPU 兼容环境。自动架构模式也会根据几何缓存选择 V2；这里显式指定防止误读旧缓存。默认 EMA 已启用，`--ema-decay 0` 可关闭。原 V1 权重保留用于比较，**不能作为 V2 的 resume**。新架构、条件和训练目标需要新任务。
 
@@ -101,10 +109,15 @@ python -u -m radar_diffusion.train \
   --cache data_cache/single_person_v2 \
   --output runs/single_person_v2 \
   --resume runs/single_person_v2/last.pt \
-  --device cuda --steps 40000 --batch-size 8 --num-workers 4
+  --device cuda --epochs 10 --batch-size 8 --num-workers 4 \
+  --eval-every 5000 --generation-eval-every 1000
 ```
 
-恢复时有模型／优化器／EMA／随机数状态，采样器一轮内游标仍非逐步完全复现。V2 的 `denoise` 是 v-MSE，与 V1 的 epsilon-MSE 数值不可直接比较；评测另提供同定义的 epsilonMSE，但生成质量仍以实际采样指标和图像为准。
+`--epochs 10` 表示目标总共完成 10 轮，不是额外增加 10 轮。新检查点保存模型／优化器／EMA／随机数及当前 epoch、已完成 batch 的游标；多进程预读取不会推进这个游标，因此中途恢复可继续本轮剩余样本。一轮中途恢复须保持原 batch-size，完成整轮后可调整。
+
+之前有放回抽样的 V2 检查点仍可恢复；因为无法知道历史上每个样本的覆盖情况，会从一个新的完整轮次开始计数，保留历史权重、优化器和 step，并明确打印提示。已经启动的旧训练进程需要停止、同步代码后用 `--resume` 重启才能切换。
+
+V2 的 `denoise` 是 v-MSE，与 V1 的 epsilon-MSE 数值不可直接比较；评测另提供同定义的 epsilonMSE，但生成质量仍以实际采样指标和图像为准。
 
 ### 检查点的含义
 

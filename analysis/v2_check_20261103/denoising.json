@@ -1,0 +1,117 @@
+{
+  "scope": "30 fixed nonempty validation frames across 10 sequences; controlled noise reconstruction uses true N and point correspondence; condition permutation is an OOD diagnostic",
+  "conditions": [
+    "fall_fzz_people1_fast_move_backfall_001/315",
+    "fall_fzz_people1_fast_move_backfall_001/777",
+    "fall_fzz_people1_fast_move_backfall_001/1239",
+    "fall_sjy_people1_fast_move_frontfall_001/469",
+    "fall_sjy_people1_fast_move_frontfall_001/1163",
+    "fall_sjy_people1_fast_move_frontfall_001/1856",
+    "normal_fzz_people1_fast_move_drink_001/226",
+    "normal_fzz_people1_fast_move_drink_001/554",
+    "normal_fzz_people1_fast_move_drink_001/882",
+    "normal_fzz_people1_fast_move_sit_001/256",
+    "normal_fzz_people1_fast_move_sit_001/629",
+    "normal_fzz_people1_fast_move_sit_001/1003",
+    "normal_fzz_people1_fast_move_walking_001/247",
+    "normal_fzz_people1_fast_move_walking_001/606",
+    "normal_fzz_people1_fast_move_walking_001/965",
+    "normal_sjy_people1_fast_move_boxing_001/413",
+    "normal_sjy_people1_fast_move_boxing_001/1023",
+    "normal_sjy_people1_fast_move_boxing_001/1633",
+    "normal_sjy_people1_fast_move_jogging_001/395",
+    "normal_sjy_people1_fast_move_jogging_001/978",
+    "normal_sjy_people1_fast_move_jogging_001/1561",
+    "normal_sjy_people1_fast_move_side-leg-stretch_001/372",
+    "normal_sjy_people1_fast_move_side-leg-stretch_001/919",
+    "normal_sjy_people1_fast_move_side-leg-stretch_001/1465",
+    "normal_sjy_people1_fast_move_situp_001/375",
+    "normal_sjy_people1_fast_move_situp_001/928",
+    "normal_sjy_people1_fast_move_situp_001/1481",
+    "normal_sjy_people1_fast_move_waving_001/467",
+    "normal_sjy_people1_fast_move_waving_001/1156",
+    "normal_sjy_people1_fast_move_waving_001/1845"
+  ],
+  "rows": [
+    {
+      "checkpoint": "last",
+      "checkpoint_step": 20000,
+      "diffusion_step": 100,
+      "x0_coordinate_rmse_m": 0.08063391038419207,
+      "shuffled_condition_coordinate_rmse_m": 0.08337255126878183,
+      "gaussian_prior_coordinate_rmse_m": 0.10654229608844
+    },
+    {
+      "checkpoint": "last",
+      "checkpoint_step": 20000,
+      "diffusion_step": 250,
+      "x0_coordinate_rmse_m": 0.16610521222667687,
+      "shuffled_condition_coordinate_rmse_m": 0.18191693113497528,
+      "gaussian_prior_coordinate_rmse_m": 0.23702268418910125
+    },
+    {
+      "checkpoint": "last",
+      "checkpoint_step": 20000,
+      "diffusion_step": 500,
+      "x0_coordinate_rmse_m": 0.2705132111262666,
+      "shuffled_condition_coordinate_rmse_m": 0.2944028533932426,
+      "gaussian_prior_coordinate_rmse_m": 0.32263696800466823
+    },
+    {
+      "checkpoint": "last",
+      "checkpoint_step": 20000,
+      "diffusion_step": 750,
+      "x0_coordinate_rmse_m": 0.29153944604061455,
+      "shuffled_condition_coordinate_rmse_m": 0.32547544701569614,
+      "gaussian_prior_coordinate_rmse_m": 0.3368684100190793
+    },
+    {
+      "checkpoint": "last",
+      "checkpoint_step": 20000,
+      "diffusion_step": 999,
+      "x0_coordinate_rmse_m": 0.2940264511302046,
+      "shuffled_condition_coordinate_rmse_m": 0.32825543966904364,
+      "gaussian_prior_coordinate_rmse_m": 0.3375616001881895
+    },
+    {
+      "checkpoint": "best_generated",
+      "checkpoint_step": 4000,
+      "diffusion_step": 100,
+      "x0_coordinate_rmse_m": 0.08467452195121272,
+      "shuffled_condition_coordinate_rmse_m": 0.08817314418214194,
+      "gaussian_prior_coordinate_rmse_m": 0.10654229608844
+    },
+    {
+      "checkpoint": "best_generated",
+      "checkpoint_step": 4000,
+      "diffusion_step": 250,
+      "x0_coordinate_rmse_m": 0.17028927841195432,
+      "shuffled_condition_coordinate_rmse_m": 0.18546182018838378,
+      "gaussian_prior_coordinate_rmse_m": 0.23702268418910125
+    },
+    {
+      "checkpoint": "best_generated",
+      "checkpoint_step": 4000,
+      "diffusion_step": 500,
+      "x0_coordinate_rmse_m": 0.2709857483570153,
+      "shuffled_condition_coordinate_rmse_m": 0.29535888066533633,
+      "gaussian_prior_coordinate_rmse_m": 0.32263696800466823
+    },
+    {
+      "checkpoint": "best_generated",
+      "checkpoint_step": 4000,
+      "diffusion_step": 750,
+      "x0_coordinate_rmse_m": 0.290210128092011,
+      "shuffled_condition_coordinate_rmse_m": 0.32217237633217216,
+      "gaussian_prior_coordinate_rmse_m": 0.3368684100190793
+    },
+    {
+      "checkpoint": "best_generated",
+      "checkpoint_step": 4000,
+      "diffusion_step": 999,
+      "x0_coordinate_rmse_m": 0.2935563914719549,
+      "shuffled_condition_coordinate_rmse_m": 0.3257323130597822,
+      "gaussian_prior_coordinate_rmse_m": 0.3375616001881895
+    }
+  ]
+}

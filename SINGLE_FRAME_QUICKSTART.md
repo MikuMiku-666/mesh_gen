@@ -68,22 +68,22 @@ python -m radar_diffusion.prepare cache --root dataset_compact --output data_cac
 ## 训练和恢复
 
 ```bash
-python -m radar_diffusion.train --cache data_cache/single_person_v1 --output runs/single_frame_v1 --device auto --steps 20000 --batch-size 8
+python -m radar_diffusion.train --cache data_cache/single_person_v1 --output runs/single_frame_v1 --device auto --epochs 1 --batch-size 8
 ```
 
 默认宽度 128、4 块集合交互、4 头、16 个诱导 token；GRU 编码 15 帧参数条件。点数头预测 `0..训练最大点数` 的分类概率；去噪器显式读取条件与 N。
 
-训练按源序列均衡采样，随机选择其中窗口。损失为点数交叉熵加噪声 MSE，坐标项按非空样本的有效元素归一化。默认扩散 1000 步；采样使用 DDIM。所有零点 batch 仍能训练点数头。
+训练按 epoch 全量遍历：每轮打乱训练窗口，无放回地各使用一次，保留最后不足一批的样本；默认 1 轮，使用 `--epochs N` 设置目标总轮数。损失为点数交叉熵加噪声 MSE，坐标项按非空样本的有效元素归一化。默认扩散 1000 步；采样使用 DDIM。所有零点 batch 仍能训练点数头。
 
 默认显示实时训练进度条，包括已完成／总步数、耗时、预计剩余时间、每秒步数，以及当前总损失（loss）、点数损失（count）和去噪损失（noise）。验证时单独显示批次进度，恢复训练时从已保存步数继续显示。启动时也会打印实际使用的设备。需要关闭终端进度条时加 `--no-progress`，文件日志仍会正常保存。
 
 产物包括 `config.json`、`metrics.jsonl`、`last.pt`，完整验证有可用指标时保存 `best.pt`。本版没有实现 EMA，使用实际模型参数选 best；后续若增加 EMA 应独立记录。每次实验使用新的输出目录，避免覆盖旧结果。
 
 ```bash
-python -m radar_diffusion.train --cache data_cache/single_person_v1 --output runs/single_frame_v1 --resume runs/single_frame_v1/last.pt --device auto --steps 40000
+python -m radar_diffusion.train --cache data_cache/single_person_v1 --output runs/single_frame_v1 --resume runs/single_frame_v1/last.pt --device auto --epochs 10 --batch-size 8
 ```
 
-`--steps` 是目标总步数。恢复权重、优化器及随机数状态，并核对缓存指纹；当前不保存采样器在一轮内的精确游标，因此不保证与不中断运行逐步完全一致。只加载本项目生成、来源可信的检查点。
+`--epochs` 是目标总轮数。恢复权重、优化器、随机数及轮内已消费 batch 的游标，并核对缓存指纹；多进程预读取不影响保存的消费位置，一轮中途恢复须保持 batch-size。旧有放回采样的检查点从一个新的完整轮次开始计数。显式 `--steps` 仍表示目标总步数，可能中途停止一轮，仅用于限定步数的运行，与 `--epochs` 互斥。只加载本项目生成、来源可信的检查点。
 
 ## 验证
 
