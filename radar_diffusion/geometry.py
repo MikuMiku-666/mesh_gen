@@ -341,6 +341,16 @@ class SMPLGeometry:
         body_root_rotation = rh_rotation @ pose_rotations[0]
         return vertices_world, joints_world, body_root_rotation
 
+    def world_mesh(self, frame: Mapping[str, Any]) -> dict[str, np.ndarray]:
+        """Reconstruct the complete posed mesh in annotation world meters.
+
+        This uses the same EasyMocap LBS/Rh/Th convention as cached geometry;
+        it does not center the mesh on either radar or point-cloud centroids.
+        """
+        poses, rh, shapes, th, _, _ = self._parse_frame(frame)
+        vertices, joints, _ = self._forward(poses,rh,shapes,th)
+        return dict(vertices=vertices,joints=joints,faces=self._asset['faces'].copy())
+
     def encode(
         self,
         frames: Sequence[Mapping[str, Any]],

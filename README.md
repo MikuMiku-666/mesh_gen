@@ -12,6 +12,7 @@ SMPL 运动条件下的雷达点云生成。已实现单人、单雷达、单帧
 - [点数波动与固定 GT 点数的两个诊断实验](COUNT_DIAGNOSTICS.md)
 - [表面速度 V2：独立缓存、训练与评测](SURFACE_VELOCITY_V2_QUICKSTART.md)
 - [生成评测协议：抽样、主指标、checkpoint 与比较](EVALUATION_PROTOCOL_20261103.md)
+- [连续序列三维视频：GT / 生成 A / 生成 B，均叠加 SMPL](SEQUENCE_VIDEO_QUICKSTART.md)
 
 - [实现使用说明：数据划分、训练、验证、生成](SINGLE_FRAME_QUICKSTART.md)
 - [固定单人划分报告](splits/single_person_v1_report.md)

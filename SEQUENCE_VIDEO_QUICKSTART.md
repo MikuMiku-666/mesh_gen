@@ -1,0 +1,62 @@
+# 连续序列三维视频
+
+`tools/render_sequence_video.py` 将一段连续序列渲染成 MP4。画面从左到右是 **GT + SMPL、生成 A + SMPL、生成 B + SMPL**，全部为三维视图，没有单独的 XY 投影。
+
+三个视图使用同一世界坐标、相机角度和整段固定的坐标范围。SMPL 使用原始标注的姿态、旋转和绝对位置；GT 与生成点云按训练缓存的尺度还原到世界坐标，单位为米。不根据 GT 移动生成点云，也不删除聚团或孤立回波。每个视图显示当前点数。
+
+## 服务器运行
+
+在项目根目录运行。以下示例使用 v3 的 22D 表面速度缓存与生成评测最佳权重；也可以把 checkpoint 换成 `last.pt`，或换成 v2 对应的缓存和权重。
+
+```bash
+python tools/render_sequence_video.py \
+  --cache data_cache/single_person_v2_surface_velocity \
+  --checkpoint runs/single_person_v3/best_generated.pt \
+  --data-root dataset_compact \
+  --smpl-model assets/smpl/SMPL_NEUTRAL.pkl \
+  --sequence normal_fzz_people1_fast_move_walking_001 \
+  --split val \
+  --start-frame 100 --frames 150 \
+  --steps 50 --device cuda \
+  --output runs/single_person_v3/videos/walking_100_249.mp4
+```
+
+`--sequence` 是序列目录名，必须属于指定的 `--split`。`--start-frame` 指原始标注的 `frame_index`，不是划分后的样本序号。省略时从该序列第一个有效条件窗口中心开始；`--frames 0` 读取从起点到序列结束的全部有效中心帧。模型需要前后文，因此序列首尾的一部分原始帧不会成为有效中心帧。
+
+请求的区间必须连续、完整、时间戳递增且没有超过缓存阈值的时间断点。脚本不会跳过缺帧后拼接动作；遇到这种情况应选择另一段连续区间。
+
+默认分辨率是 1920×720，帧率根据缓存时间戳的中位间隔计算。可用 `--fps 15` 指定播放帧率；这会改变播放速度。单帧预览需要显式指定 `--fps`。
+
+需要 FFmpeg。已安装的 `ffmpeg` 可直接使用；也可以安装提供编码器的可选依赖：
+
+```bash
+python -m pip install imageio-ffmpeg
+```
+
+或者用 `--ffmpeg /absolute/path/to/ffmpeg` 指定已有程序。渲染无需桌面窗口，采样与渲染各自有进度条。
+
+## 输出和多样性
+
+相同文件名前缀下保存四个文件：
+
+- `.mp4`：三维并排视频。
+- `.preview.png`：首帧预览。
+- `.npz`：逐帧 GT、两次生成点云、完整 SMPL 网格、时间戳及随机种子。
+- `.json`：权重步数、坐标约定、相机、帧率、点云数据路径等运行信息。
+
+默认输出示例位于被 Git 忽略的 `runs/` 内；图片、视频和 NPZ 本身也已在 `.gitignore` 中。脚本不会覆盖已有视频或同名产物。
+
+A、B 在每一帧使用不同种子独立采样，点数由模型自行预测，生成过程不提供 GT 点数。用 `--seed` 改变整组结果；相同设置可复现相同采样条件。当前模型仍是单帧生成：相邻帧也独立采样，没有额外的时间平滑，因此视频可以直接观察逐帧波动。
+
+## 换角度，无需重新生成
+
+```bash
+python tools/render_sequence_video.py \
+  --render-only runs/single_person_v3/videos/walking_100_249.npz \
+  --camera-elev 25 --camera-azim 35 \
+  --output runs/single_person_v3/videos/walking_100_249_other_view.mp4
+```
+
+此模式不加载模型、缓存或 SMPL 资源。`--camera-elev` 控制俯仰角，`--camera-azim` 控制水平观察方向；默认分别为 20、-65 度。加 `--rotate-camera` 可让三个视图的相机同步绕场景旋转一周；默认相机固定，便于比较动作与点云变化。
+
+`--mesh-alpha 0.10` 控制网格透明度，`--point-size 10` 控制点的显示大小；二者只影响渲染。`--width`、`--height` 必须为正偶数。
