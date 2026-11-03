@@ -6,7 +6,8 @@ from collections import Counter, defaultdict
 import numpy as np
 import torch
 from .data import RadarFrameDataset
-from .metrics import evaluate_cloud_pair, summarize_metric_rows
+from .metrics import (evaluate_cloud_pair, summarize_metric_rows,
+                      REFERENCE_DENSITY_KEYS, reference_distribution_standard)
 
 PROTOCOL_VERSION = "generation_v2_condition_seed_sequence_macro"
 DEFAULT_SEED = 20261103
@@ -113,11 +114,11 @@ def generation_summary(rows, steps, seed, cohort_seed, split='val', radar=None, 
         counts[row['generated_point_count']] += 1
         cohort[row['condition_id']] = row['reference_digest']
     summaries = {k:summarize_metric_rows(v, metric_keys=('selection_f1_10cm','chamfer_m',
-        'centroid_l2_m','f1_5cm','f1_10cm','f1_20cm','voxel_iou_10cm','count_absolute_error'))
+        'centroid_l2_m','f1_5cm','f1_10cm','f1_20cm','voxel_iou_10cm','count_absolute_error',*REFERENCE_DENSITY_KEYS))
         for k,v in sorted(by_sequence.items())}
     macro = {}
     for key in ('selection_f1_10cm','chamfer_m','centroid_l2_m','f1_5cm','f1_10cm',
-                'f1_20cm','voxel_iou_10cm','count_absolute_error'):
+                'f1_20cm','voxel_iou_10cm','count_absolute_error',*REFERENCE_DENSITY_KEYS):
         values = [v[key]['mean'] for v in summaries.values() if v[key]['mean'] is not None]
         macro[key] = dict(mean=float(np.mean(values)) if values else None,sequences=len(values))
     repeat_scores = []
@@ -144,6 +145,8 @@ def generation_summary(rows, steps, seed, cohort_seed, split='val', radar=None, 
                            sum(n for k,n in counts.items() if k<=i)/nr)
                        for i in range(max(max(references),max(counts)))))
     return dict(protocol=definition,protocol_fingerprint=fingerprint,
+        reference_distribution_standard=reference_distribution_standard(),
+        selection_interpretation='F1 is a coverage-based candidate selector, not a complete measure of conditional radar distribution quality; inspect GT-matched density, position and count metrics together.',
         conditions=len(cohort),generated_samples=len(rows),sequences=len(by_sequence),
         cohort=list(sorted(cohort)),samples_per_condition=repeats,seed=seed,cohort_seed=cohort_seed,
         sampling_steps=steps,selection_metric='sequence macro empty-aware F1@10cm',

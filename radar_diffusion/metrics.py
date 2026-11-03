@@ -20,6 +20,26 @@ QUANTILE_LOW = 0.05
 QUANTILE_HIGH = 0.95
 KNN_K = 8
 KNN_MAX_POINTS = 512
+REFERENCE_DISTRIBUTION_VERSION = 'reference_matched_density_v1'
+REFERENCE_RADII_M = (0.05, 0.10, 0.20)
+REFERENCE_SCALE_LABELS = ('5cm', '10cm', '20cm')
+REFERENCE_DENSITY_KEYS = tuple(
+    f'{prefix}_{label}' for prefix in ('voxel_mass_tv', 'neighbor_fraction_w1')
+    for label in REFERENCE_SCALE_LABELS)
+
+
+def reference_distribution_standard():
+    """Machine-readable interpretation; no uniform-density ideal is imposed."""
+    return dict(version=REFERENCE_DISTRIBUTION_VERSION,
+        target='Match the conditional nonuniform distribution of real radar returns.',
+        clustering='Local concentration, sparse areas and isolated returns are not errors by themselves.',
+        interpretation='Assess differences from GT in location, scale, relative mass and coverage; never minimize raw clustering or maximize uniformity.',
+        alignment='Original world coordinates; no cloud-centroid alignment or ICP.',
+        voxel_mass_tv='TV=0.5*sum(abs(generated voxel probability - GT voxel probability)); fixed world-origin floor grid; each cloud normalized by its own N; all points retained.',
+        neighbor_fraction_w1='W1 between per-query fractions of other points within a physical radius; normalize by N-1; query at most 512 deterministic points, search neighbors among all points.',
+        scales_m=list(REFERENCE_RADII_M),
+        count='Total count is evaluated separately; normalized spatial mass does not penalize N alone.',
+        limits='Single observed GT is not the full conditional distribution. These are reference discrepancies, not proof of unique physical scatterer correspondence.')
 
 SPATIAL_METRIC_KEYS = (
     "centroid_dx_m", "centroid_dy_m", "centroid_dz_m", "centroid_l2_m",
@@ -34,6 +54,7 @@ SPATIAL_METRIC_KEYS = (
     "radar_range_w1_m", "radar_offaxis_w1_rad", "radar_azimuth_w1_rad",
     "radar_height_w1_m", "knn8_mean_distance_w1_m",
     "empty_match",
+    *REFERENCE_DENSITY_KEYS,
 )
 
 
@@ -157,6 +178,29 @@ def _knn_mean_distances(points: torch.Tensor, k: int, limit: int = KNN_MAX_POINT
     return np.concatenate(means).astype(np.float64, copy=False)
 
 
+def _voxel_mass_tv(generated: torch.Tensor, reference: torch.Tensor, size: float) -> float:
+    def distribution(points):
+        keys, counts = np.unique(torch.floor(points/size).to(torch.int64).numpy(),
+                                 axis=0, return_counts=True)
+        return {tuple(key): float(count)/len(points) for key,count in zip(keys,counts)}
+    left, right = distribution(generated), distribution(reference)
+    return min(1., .5*sum(abs(left.get(k,0.)-right.get(k,0.)) for k in left.keys() | right.keys()))
+
+
+def _neighbor_fractions(points: torch.Tensor) -> list[np.ndarray]:
+    """Describe observed concentration; low or high fractions are not scores."""
+    query, indices = _deterministic_sample(points,KNN_MAX_POINTS)
+    chunks = [[] for _ in REFERENCE_RADII_M]
+    for start in range(0,len(query),DISTANCE_CHUNK_SIZE):
+        stop = min(start+DISTANCE_CHUNK_SIZE,len(query))
+        distances = torch.cdist(query[start:stop],points)
+        # Exclude only the actual query row, preserving distinct coincident returns.
+        distances[torch.arange(stop-start),torch.as_tensor(indices[start:stop])] = float('inf')
+        for rows, radius in zip(chunks,REFERENCE_RADII_M):
+            rows.append(((distances <= radius).sum(1).double()/(len(points)-1)).numpy())
+    return [np.concatenate(rows) for rows in chunks]
+
+
 def _signed_vector_metrics(prefix: str, generated: np.ndarray,
                            reference: np.ndarray) -> dict[str, float]:
     delta = generated - reference
@@ -183,6 +227,8 @@ def _empty_metric_result(generated_count: int, reference_count: int) -> dict[str
             result[f"recall_{threshold}"] = 0.0
             result[f"f1_{threshold}"] = 0.0
         result["voxel_iou_10cm"] = 0.0
+        for label in REFERENCE_SCALE_LABELS:
+            result[f'voxel_mass_tv_{label}'] = 1.0
     return result
 
 
@@ -259,6 +305,11 @@ def evaluate_cloud_pair(
         gen_knn = _knn_mean_distances(generated, shared_k)
         ref_knn = _knn_mean_distances(reference, shared_k)
         result["knn8_mean_distance_w1_m"] = _wasserstein_1d(gen_knn, ref_knn)
+        gen_fraction, ref_fraction = _neighbor_fractions(generated), _neighbor_fractions(reference)
+        for label,left,right in zip(REFERENCE_SCALE_LABELS,gen_fraction,ref_fraction):
+            result[f'neighbor_fraction_w1_{label}'] = _wasserstein_1d(left,right)
+    for label,size in zip(REFERENCE_SCALE_LABELS,REFERENCE_RADII_M):
+        result[f'voxel_mass_tv_{label}'] = _voxel_mass_tv(generated,reference,size)
     return result
 
 

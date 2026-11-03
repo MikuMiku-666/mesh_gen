@@ -3,6 +3,9 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from radar_diffusion.metrics import REFERENCE_DENSITY_KEYS
 
 
 def compare_reports(reports, labels=None):
@@ -18,6 +21,8 @@ def compare_reports(reports, labels=None):
     if any(r.get('cache_partial') or r.get('checkpoint_partial') for r in reports):
         raise ValueError('Partial caches/checkpoints are not eligible for model selection')
     candidates = []
+    versions=[g.get('reference_distribution_standard',{}).get('version') for g in evaluations]
+    density_comparable=all(versions) and len(set(versions))==1
     for label, r, g in zip(labels,reports,evaluations):
         if g['selection_score'] is None:
             raise ValueError('Missing selection score')
@@ -27,6 +32,8 @@ def compare_reports(reports, labels=None):
             sequence_macro_chamfer_m=macro['chamfer_m']['mean'],
             sequence_macro_centroid_l2_m=macro['centroid_l2_m']['mean'],
             count_mae=g['count_mae'],count_w1=g['count_w1'],
+            reference_density_sequence_macro=({k:macro.get(k,{}).get('mean') for k in REFERENCE_DENSITY_KEYS}
+                                               if density_comparable else None),
             repeat_selection_scores=g['repeat_selection_scores']))
     baseline = evaluations[0]
     paired = []
@@ -41,6 +48,10 @@ def compare_reports(reports, labels=None):
             sequences_improved=sum(v>0 for v in deltas.values()),
             sequences_degraded=sum(v<0 for v in deltas.values())))
     return dict(protocol_fingerprint=next(iter(fingerprints)),
+        ranking_scope='F1 coverage candidate ranking only; assess GT-referenced density, count and position tradeoffs separately. No uniformity reward.',
+        reference_density_version=versions[0] if density_comparable else None,
+        reference_density_comparison=('matched GT-referenced density version; concentration itself is not an error'
+            if density_comparable else 'unavailable: re-evaluate all candidates with the same reference-density metric version; missing metrics are not zero'),
         conditions=baseline['conditions'],sequences=baseline['sequences'],
         candidates=candidates,numerical_ranking=sorted(candidates,key=lambda x:x['sequence_macro_f1_10cm'],reverse=True),
         paired_vs_first=paired,

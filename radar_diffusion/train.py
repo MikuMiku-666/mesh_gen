@@ -11,6 +11,7 @@ import json
 import math
 import os
 import random
+import shutil
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -416,6 +417,8 @@ def _parse_args(argv=None):
     parser.add_argument('--validation-batch-size', type=int, default=8)
     parser.add_argument('--validation-seed', type=int, default=DEFAULT_SEED)
     parser.add_argument('--generation-eval-steps', type=int, default=50)
+    parser.add_argument('--generation-keep-best', type=int, default=3,
+                        help='Retain top K generation candidates for larger-cohort reranking')
     parser.add_argument("--blocks", type=int)
     parser.add_argument("--heads", type=int)
     parser.add_argument("--inducing", "--inducing-points", dest="inducing", type=int)
@@ -577,7 +580,7 @@ def main(argv=None) -> int:
     validation_model = ema_model if ema_model is not None else model
     generation_every = (args.generation_eval_every if args.generation_eval_every is not None
                          else args.eval_every if is_v2 else 0)
-    if generation_every < 0 or args.generation_eval_samples < 1 or args.generation_eval_steps < 1 or args.generation_eval_repeats < 1:
+    if generation_every < 0 or args.generation_eval_samples < 1 or args.generation_eval_steps < 1 or args.generation_eval_repeats < 1 or args.generation_keep_best < 1:
         raise ValueError('Invalid generation validation settings')
     if generation_every and args.generation_eval_steps > model.config.diffusion_steps:
         raise ValueError('Generation sampling steps exceed diffusion schedule')
@@ -628,7 +631,8 @@ def main(argv=None) -> int:
     config_record = {
         'loss_validation_protocol': loss_validation_protocol,
         'generation_evaluation_settings': generation_settings,
-        'checkpoint_meanings': {'best.pt':'legacy alias of best_loss.pt: minimum loss proxy',
+        'checkpoint_meanings': {'best.pt':('generation champion; same weights as best_generated.pt' if generation_every
+                                         else 'loss proxy fallback because generation validation is disabled'),
             'best_loss.pt':'minimum full-validation loss proxy, not generation champion',
             'best_generated.pt':'maximum fixed generation protocol sequence macro empty-aware F1@10cm',
             'last.pt':'latest resumable state; participates in final generation selection'},
@@ -653,7 +657,7 @@ def main(argv=None) -> int:
 
     metrics_path = output / "metrics.jsonl"
     best_score = float(checkpoint.get("best_score", math.inf)) if args.resume else math.inf
-    if args.resume and not (output / "best.pt").exists():
+    if args.resume and not (output / "best_loss.pt").exists():
         # A resumed run may target a new artifact directory with no saved best
         # model; let its next validation establish a best checkpoint there.
         best_score = math.inf
@@ -661,6 +665,15 @@ def main(argv=None) -> int:
     if not (output/'best_generated.pt').exists():
         best_generation_score = -math.inf
     best_generation_protocol = checkpoint.get('best_generation_protocol') if args.resume else None
+    if args.resume and (output/'best_generated.pt').exists():
+        # The champion file is authoritative; last.pt can predate its save.
+        champion = load_checkpoint_file(output/'best_generated.pt')
+        if (champion.get('cache_manifest',{}).get('fingerprint') != manifest['fingerprint']
+                or champion.get('model_config') != checkpoint.get('model_config')):
+            raise ValueError('Existing generation champion belongs to another model/cache')
+        best_generation_score = float(champion.get('best_generation_score', -math.inf))
+        best_generation_protocol = champion.get('best_generation_protocol')
+        del champion
     best_loss_protocol = (checkpoint.get('best_loss_protocol',checkpoint.get('loss_validation_protocol'))
                           if args.resume else None)
     loss_protocol_changed = bool(args.resume and best_loss_protocol != loss_validation_protocol)
@@ -724,30 +737,73 @@ def main(argv=None) -> int:
     def save_loss_best(step):
         nonlocal loss_protocol_changed, best_loss_protocol
         if loss_protocol_changed:
-            for name in ('best.pt','best_loss.pt'):
+            for name in (('best_loss.pt',) if generation_every else ('best.pt','best_loss.pt')):
                 archive_champion(output/name,step)
             loss_protocol_changed = False
         best_loss_protocol = loss_validation_protocol
         payload = make_checkpoint(step)
         _atomic_torch_save(payload,output/'best_loss.pt')
-        _atomic_torch_save(payload,output/'best.pt')
+        if not generation_every:
+            _atomic_torch_save(payload,output/'best.pt')
 
     def consider_generation(step, quality, stream):
         nonlocal best_generation_protocol, best_generation_score
         if not quality or quality['selection_score'] is None or partial:
             return
+        if not math.isfinite(quality['selection_score']):
+            return
         fingerprint = quality['protocol_fingerprint']
         if best_generation_protocol != fingerprint:
             previous = best_generation_protocol
             archive_champion(output/'best_generated.pt',step)
+            archive_champion(output/'best.pt',step)
             best_generation_protocol = fingerprint
             best_generation_score = -math.inf
             _write_json_line(stream,dict(split='selection_protocol_changed',step=step,
                 previous_protocol=previous,new_protocol=fingerprint,
                 note='Old scores are not comparable; champion archived and selection restarted.'))
-        if math.isfinite(quality['selection_score']) and quality['selection_score'] > best_generation_score:
+        evaluation = dict(step=step, score=quality['selection_score'],
+                          protocol_fingerprint=fingerprint, weight_source=config_record['inference_weight_source'])
+        payload = None
+        if quality['selection_score'] > best_generation_score:
             best_generation_score = quality['selection_score']
-            _atomic_torch_save(make_checkpoint(step),output/'best_generated.pt')
+            payload = make_checkpoint(step)
+            payload['generation_evaluation'] = evaluation
+            _atomic_torch_save(payload,output/'best_generated.pt')
+            _atomic_torch_save(payload,output/'best.pt')
+        from .selection import rank_candidates, read_events, training_status
+        manifest_path = output/'selection_candidates.json'
+        candidates = json.loads(manifest_path.read_text()) if manifest_path.exists() else []
+        candidates = [r for r in candidates if r['protocol_fingerprint'] == fingerprint
+                      and (output/r['path']).is_file() and r['step'] != step]
+        relative = f'candidates/generation_{fingerprint[:12]}_step_{step:09}.pt'
+        current = dict(evaluation, path=relative)
+        ranking = rank_candidates(candidates+[current])
+        retained = ranking[:args.generation_keep_best]
+        if current in retained:
+            if payload is None:
+                payload = make_checkpoint(step)
+                payload['generation_evaluation'] = evaluation
+            (output/'candidates').mkdir(exist_ok=True)
+            _atomic_torch_save(payload,output/relative)
+        for row in ranking[args.generation_keep_best:]:
+            path = output/row['path']
+            if path.parent.resolve() != (output/'candidates').resolve():
+                raise ValueError('Candidate manifest path escapes candidate directory')
+            path.unlink(missing_ok=True)
+        manifest_path.write_text(json.dumps(retained,indent=2)+'\n')
+        report = training_status(read_events(metrics_path))
+        report.update(best_checkpoint='best_generated.pt', best_generation_score=best_generation_score,
+                      candidate_checkpoints=retained,
+                      selection_scope='highest fixed-protocol generation F1 among evaluated steps; confirm top candidates and last together')
+        (output/'training_status.json').write_text(json.dumps(report,indent=2)+'\n')
+
+    if generation_every and args.resume and (output/'best.pt').exists():
+        old_meaning = checkpoint.get('checkpoint_meanings',{}).get('best.pt','')
+        if old_meaning != config_record['checkpoint_meanings']['best.pt']:
+            archive_champion(output/'best.pt',start_step)
+    if generation_every and (output/'best_generated.pt').exists() and not (output/'best.pt').exists():
+        shutil.copy2(output/'best_generated.pt',output/'best.pt')
 
     step = start_step
     last_eval_step = start_step

@@ -95,6 +95,11 @@ def test_online_offline_match_and_changed_protocol_archives_previous_champion(tm
     assert champion['step']==next(r['step'] for r in generation
         if r['selection_score']==max(v['selection_score'] for v in generation))
     assert champion['best_generation_score']>=generation[-1]['selection_score']
+    alias=torch.load(run/'best.pt',map_location='cpu',weights_only=False)
+    assert alias['step']==champion['step']
+    assert alias['generation_evaluation']['score']==champion['best_generation_score']
+    assert (run/'training_status.json').is_file()
+    assert (run/'selection_candidates.json').is_file()
     model,_,_=load_model_checkpoint(run/'last.pt',torch.device('cpu'))
     online=generation_validation(model,RadarFrameDataset(cache,'val'),torch.device('cpu'),
                                  samples=2,steps=2)
@@ -125,13 +130,14 @@ def test_online_offline_match_and_changed_protocol_archives_previous_champion(tm
     assert new['step']==3
 
 
-@pytest.mark.parametrize('interval,expected_step',[(1,1),(3,2)])
-def test_final_checkpoint_participates_but_never_overwrites_better_champion(tmp_path,monkeypatch,interval,expected_step):
+@pytest.mark.parametrize('interval,scores,expected_step',[(1,[.8,.2],1),(3,[.8],2),(1,[.2,.8],2)])
+def test_final_checkpoint_participates_but_never_overwrites_better_champion(tmp_path,monkeypatch,interval,scores,expected_step):
     from test_cli import _write_cache,_TinyConfig,_TinyGenerator
     from radar_diffusion import model as module, quality
     monkeypatch.setattr(module,'ModelConfig',_TinyConfig)
     monkeypatch.setattr(module,'SingleFrameGenerator',_TinyGenerator)
-    scores=iter([.8,.2])
+    best_score=max(scores)
+    scores=iter(scores)
     monkeypatch.setattr(quality,'generation_validation',lambda *a,**k:
         dict(selection_score=next(scores),protocol_fingerprint='fixed_test_protocol'))
     cache=tmp_path/'cache';_write_cache(cache)
@@ -143,5 +149,7 @@ def test_final_checkpoint_participates_but_never_overwrites_better_champion(tmp_
     best=torch.load(run/'best_generated.pt',map_location='cpu',weights_only=False)
     last=torch.load(run/'last.pt',map_location='cpu',weights_only=False)
     assert best['step']==expected_step
-    assert best['best_generation_score']==.8
+    assert best['best_generation_score']==best_score
     assert last['step']==2
+    alias=torch.load(run/'best.pt',map_location='cpu',weights_only=False)
+    assert alias['step']==best['step']

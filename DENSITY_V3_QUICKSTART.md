@@ -14,6 +14,8 @@ V3 保留 V2 的可变点数 XYZ 扩散、全局点数分布和几何条件，�
 
 局部统计使用真实点云作为**训练/teacher-forced 目标**；推理只读取 SMPL、雷达和运动条件，不将真实点云或局部目标计数作为输入。
 
+密度评测遵循 [真实雷达分布标准](EVALUATION_STANDARD.md)：GT本身的非均匀聚团是需要学习的目标，不能默认视为错误。新增多尺度区域质量TV和邻域比例W1均对照GT，不使用均匀性或排斥目标。已有V3训练损失对照GT区域统计，本次不修改训练目标或权重。
+
 ## 缓存
 
 先检查服务器已有缓存：`data_cache/single_person_v2_surface_velocity/index.json` 中 `geometry.surface_dim` 应为 `22`，表面点数应为 `48`。满足时直接训练，不重新生成缓存。
@@ -55,7 +57,7 @@ python -u -m radar_diffusion.train \
   --generation-eval-cohort-seed 20261103
 ```
 
-训练默认全局打乱训练窗口、无放回遍历，保留最后不足一批的样本；`--epochs 10` 是总目标轮数。`last.pt` 用于恢复，`best.pt` 按损失代理选择，`best_generated.pt` 按训练时固定验证生成协议选择；这些名称都不代表 V3 已经收敛或测试集胜出。EMA 默认启用，推理优先使用 EMA 权重。
+训练默认全局打乱训练窗口、无放回遍历，保留最后不足一批的样本；`--epochs 10` 是总目标轮数。`last.pt` 用于恢复；启用生成验证时 `best.pt` 和 `best_generated.pt` 都指向固定协议生成冠军，`best_loss.pt` 单独保存损失代理最优。默认额外保留生成前 3 名候选供统一复评，输出 `training_status.json` 描述近期生成趋势。这些名称都不代表 V3 已经收敛或测试集胜出。EMA 默认启用，推理优先使用 EMA 权重。
 
 V3 从头开始训练，不能用 V1 或 V2 checkpoint 初始化或 resume。中断后可用同一 V3 缓存、checkpoint、训练配置和输出目录恢复，例如：
 
@@ -96,7 +98,7 @@ python -u -m radar_diffusion.train \
 python -m radar_diffusion.evaluate \
   --cache data_cache/single_person_v2_surface_velocity \
   --checkpoint runs/single_person_v3/best_generated.pt \
-  --split val --max-examples 256 \
+  --split val --max-examples 128 \
   --sample-steps 50 --samples-per-condition 2 \
   --seed 20261103 --cohort-seed 20261103 \
   --device cuda:1 \
@@ -104,6 +106,8 @@ python -m radar_diffusion.evaluate \
 ```
 
 `max-examples` 按序列和固定种子抽样；设为 0 可用完整 split。评估要同时看全局点数 NLL、MAE、分布 W1 和空帧率，以及世界坐标空间误差、Precision/Recall/F1、覆盖和点密度分布；点数 MAE 或单一几何指标都不足以评价条件生成。确定方案后再在 test 上作一次报告，不用 test 选择模型或超参数。
+
+训练时用 128 条件选模，直接使用上面相同的 128 条件可重现其排序；扩大条件组时必须对所有候选一起重评。推荐在训练完成后使用 `tools/select_checkpoint.py` 做 512 条件、每条件 4 次的统一复评，并运行 `tools/check_training.py --run runs/single_person_v3` 检查轮数趋势。具体命令与边界见 [统一评测协议](EVALUATION_PROTOCOL_20261103.md)。
 
 评测 JSON 的 `local_density_diagnostics` 是 teacher-forced 局部头诊断（占据 Brier、正区域计数 MAE、unmatched 比例及附加损失），不是生成点的自主区域计数质量：这些目标由真实点云构造。自主生成质量请看 `sample-steps` 打开的生成指标与固定协议报告。单独评测时 `--sample-steps 0` 会关闭自主生成。
 

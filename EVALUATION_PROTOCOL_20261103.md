@@ -27,12 +27,35 @@
 ## Checkpoint 选择和旧结果解释
 
 - `best_generated.pt`：按上述主指标选择的生成评测最优 checkpoint。
-- `best.pt`：为旧流程兼容保留的名称，表示 loss 代理最优；`best_loss.pt` 与其权重相同并显式标注 loss 语义。
+- `best.pt`：启用生成验证时，与 `best_generated.pt` 保存同一生成冠军；`best_loss.pt` 单独保存损失代理最优。显式关闭生成验证时，`best.pt` 才回退为 loss 代理，配置中明确标记。
 - `last.pt`：最新训练恢复点。最终训练 step 也要参加与中途评测相同的 checkpoint 选择。
 
 旧版 `best.pt` 与 `last.pt` 的排序不能说明生成质量排序，因为 `best.pt` 原本按 validation loss 选择，并非按生成主指标。旧 `best_generated` 若来自31条件、每条件1次，其条件组、聚合方式、随机数流及 batch 行为都与新协议不同；与128条件、每条件2次的新结果直接比较会混淆 cohort 差异、随机波动和选择指标变化。旧版全局 RNG 还会受 batch 分组及先前条件预测点数影响。不能据此断言新 `best_generated` 必然胜过 `last`，也不能期待任意更换条件或 seed 后最优排序不变。
 
 恢复训练时如果评测参数或协议指纹变化，对应 best 分数重置；新口径首次评测并替换冠军时，旧 best 权重归档为 `previous_protocol_before_step_*`。保留模型权重、优化器和训练进度。已经运行中的进程不会自动载入新代码或切换协议，需停止后以 resume 方式启动新进程。恢复时保持原任务的缓存、输出目录及轮内 batch-size，仅增加新的评测参数即可。原报告没有新协议指纹时，需要统一重新评测候选权重，不能把旧分数套入新主指标。
+
+本次修正后，旧 `best.pt` 的 loss 含义在恢复时会先归档，再改为生成冠军；损失验证不会覆盖生成冠军。恢复时直接核对 `best_generated.pt` 中的冠军记录，避免 `last.pt` 较旧的 best 分数覆盖较新的冠军信息。每个新生成候选保存其本身的 step、score、协议及权重来源。启用生成验证时默认保留前 3 名（`--generation-keep-best 3`），清单为 `selection_candidates.json`，最后一步始终正常参与选择。
+
+## 候选统一复评与轮数诊断
+
+训练完成后，用同一个较大验证协议同时复评所有保留候选、损失最优和 last。工具读取时先保存不可变快照，输出到新的目录，不覆盖原始训练权重；按相同主指标选择其中最高者。旧训练未保存的中间权重无法恢复，所以这里只能声称“现存候选中最优”。
+
+```bash
+python tools/select_checkpoint.py \
+  --run runs/single_person_v3 \
+  --cache data_cache/single_person_v2_surface_velocity \
+  --output runs/single_person_v3_confirmation \
+  --conditions 512 --repeats 4 --steps 50 \
+  --cohort-seed 20261104 --seed 20261105 --device cuda:1
+```
+
+输出 `selection.json`、各候选完整评测报告及新 `best.pt`。确认协议内，所选权重的主分数不低于同次复评的 last；这不保证在其他 seed/cohort 或所有辅助指标上也占优。大验证组可能与训练时选模组重叠，不能称为严格独立确认集。运行中的原训练进程不采用该输出目录继续训练。
+
+`training_status.json` 在训练中每次生成验证后更新，比较同一协议最近 3 次与此前 3 次的平均主分数，默认以 0.002（0.2 个百分点）作为描述性变化阈值，报告 improving/plateau/degrading/insufficient_evidence，另列点数 NLL 的变化。不自动停止训练，不将该阈值作为统计显著性或收敛证明。只读检查已有日志：
+
+```bash
+python tools/check_training.py --run runs/single_person_v3
+```
 
 ## 比较候选与确认评测
 
@@ -47,3 +70,9 @@ python tools/compare_evaluations.py \
 反复在同一小验证组上挑最优会产生 winner's curse（选择偏差）：被选中的分数往往包含有利的随机波动。最终确认时应对所有候选 checkpoint 使用同一较大验证组重新评估，例如512个条件、每条件4次，固定 `--cohort-seed 20261104 --seed 20261105`；不能只重评 `last`。该确认 cohort 目前可能与用于选择的 cohort 少量重叠，因此不得称为独立或不相交确认集。当前工具尚未实现剔除重复条件；需要严格独立确认时，应准备不重叠的条件集后再评估。
 
 不使用 test split 挑 checkpoint 或实验设置。模型与实验方案确定后，才可将 test 用作最终一次报告。
+
+## GT非均匀分布评测补充
+
+遵循 [雷达分布评测标准](EVALUATION_STANDARD.md)：聚团本身不是错误，也不以均匀性加分。保留F1/Chamfer/kNN，新增5/10/20cm的GT参照网格质量TV与邻域密度比例W1，比较聚集位置、尺度和点数占比。
+
+自动best仍是主协议F1候选冠军，整体质量须结合点数、位置、覆盖和GT参照密度。新增指标单独标记 `reference_distribution_standard.version`；旧报告缺项不当作0。新密度结果比较须版本相同，主选择协议指纹保持原定义。

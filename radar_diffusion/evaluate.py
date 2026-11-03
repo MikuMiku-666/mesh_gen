@@ -24,6 +24,7 @@ from radar_diffusion.metrics import (
     VOXEL_SIZE_M,
     chamfer_distance,
     evaluate_cloud_pair,
+    reference_distribution_standard,
     summarize_metric_rows,
 )
 from radar_diffusion.splits import parse_sequence_name
@@ -98,6 +99,7 @@ def _group_summaries(rows: list[dict[str, Any]], field: str) -> dict[str, Any]:
 def _metric_report(rows: list[dict[str, Any]], conditions: int,
                    double_empty: int, one_empty: int) -> dict[str, Any]:
     return {
+        "reference_distribution_standard": reference_distribution_standard(),
         "coordinate_space": (
             "world meters: normalized point XYZ * normalization.xyz_scale + the paired SMPL Th center; "
             "no ICP, cloud-centroid, or other point-cloud alignment is applied"
@@ -143,6 +145,8 @@ def _metric_report(rows: list[dict[str, Any]], conditions: int,
             "radar_distributions": "empirical 1D Wasserstein-1: range in meters, off-axis and circular azimuth in radians, and world Z height in meters",
             "radar_direction": "from radar toward the scene; default is world down (0,0,-1); azimuth uses world XY from +X toward +Y",
             "local_density": f"W1 of per-point mean shared-k nearest-neighbor distances in meters, where shared-k=min({KNN_K}, generated_count-1, reference_count-1); each cloud is lexicographically ordered and evenly subsampled to at most {KNN_MAX_POINTS} points; actual k and sampled counts are recorded above",
+            "voxel_mass_tv": "Normalized per-cloud mass discrepancy against GT at 5/10/20cm; compares where dense/sparse regions occur, not uniformity. Total N is scored separately.",
+            "neighbor_fraction_w1": "W1 against GT of radius-neighbor fractions at 5/10/20cm; a dense GT matched by dense generation has zero discrepancy. This is not a raw crowding penalty.",
             "empty_match": "1 when both clouds agree on empty/nonempty status, otherwise 0; double-empty geometric metrics are None",
             "aggregation": "seed samples are averaged within each real condition before condition-macro mean/std; sample_mean/std are pooled across condition-seed pairs",
             "distance_memory": "nearest-neighbor calculations use chunks of at most 512 points",
@@ -151,7 +155,7 @@ def _metric_report(rows: list[dict[str, Any]], conditions: int,
             "meters": [key for key in SPATIAL_METRIC_KEYS if key.endswith("_m") or "_m_" in key],
             "radians": [key for key in SPATIAL_METRIC_KEYS if key.endswith("_rad")],
             "unit_interval": [key for key in SPATIAL_METRIC_KEYS
-                              if key.startswith(("precision_", "recall_", "f1_"))
+                              if key.startswith(("precision_", "recall_", "f1_", "voxel_mass_tv_", "neighbor_fraction_w1_"))
                               or key in {"voxel_iou_10cm", "empty_match"}],
         },
     }
@@ -429,6 +433,7 @@ def main(argv=None) -> int:
             scope='autonomous generation with sampled N; unique surface regions plus unmatched; repeated GT per draw',
             caveat='geometric region proxies, not scatterer identity; pooled descriptive statistics, no independent-anchor significance claim')
     report: dict[str, Any] = {
+        "reference_distribution_standard": reference_distribution_standard(),
         "local_density_generation": local_generation_report,
         "local_density_diagnostics": local_report,
         "generation_validation": generated_protocol,
