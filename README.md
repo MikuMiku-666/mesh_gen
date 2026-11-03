@@ -36,7 +36,9 @@ python tools/audit_diffusion_data.py --root Z:/workspace/mesh_gen/dataset_compac
 
 双击 `push.bat`，自动暂存未忽略的全部改动（含新增、修改和删除），有变化时以 `Update mesh_gen` 为提交说明创建提交，再把当前分支推送到已配置的 `origin`。当前仓库为 `git@github.com:MikuMiku-666/mesh_gen.git`。
 
-遵循 `.gitignore`，排除数据集、缓存、模型权重和生成结果。不直接复制至 Z 盘，不强制推送。即使没有新改动，也会推送已有的本地提交。推送失败时保留本地提交，修复 Git 身份、SSH 认证或分支冲突后可重新运行。
+遵循 `.gitignore`，排除数据集、缓存、模型权重，以及生成的图片、视频、PDF 和压缩包。`analysis/` 中的图册、逐次 JSON/CSV 日志等运行产物也不上传；保留分析脚本、Markdown 说明、顶层小型验证记录及 README 引用的基线审计 JSON。已跟踪的产物移出 Git 索引后，本地文件仍保留。
+
+不直接复制至 Z 盘，不强制推送。即使没有新改动，也会推送已有的本地提交。推送失败时保留本地提交，修复 Git 身份、SSH 认证或分支冲突后可重新运行。
 
 ```bat
 push.bat /dry-run /no-pause

@@ -13,3 +13,34 @@ generated/
 *.ckpt
 *.pkl
 /assets/
+
+# Generated figures, videos, and packaged results.
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+*.bmp
+*.tif
+*.tiff
+*.pdf
+*.mp4
+*.avi
+*.mov
+*.webm
+*.zip
+*.7z
+*.rar
+*.tar
+*.tar.gz
+*.tgz
+
+# Analysis runs produce HTML galleries, JSON/CSV logs, arrays and figures.
+# Keep reusable scripts, written reports, small top-level validation records,
+# and the baseline audit referenced by README.
+/analysis/**
+!/analysis/**/
+!/analysis/**/*.py
+!/analysis/**/*.md
+!/analysis/*.json
+!/analysis/diffusion_audit_20261102/audit.json
