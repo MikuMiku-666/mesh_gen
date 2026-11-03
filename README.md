@@ -6,6 +6,8 @@ SMPL 运动条件下的雷达点云生成。已实现单人、单雷达、单帧
 
 - [密度条件 V3：22D 缓存、运动先验、局部密度训练与评测](DENSITY_V3_QUICKSTART.md)
 - [几何条件 V2：新版缓存、训练、评测、可视化](GEOMETRY_V2_QUICKSTART.md)
+- [表面速度 V2：独立缓存、训练与评测](SURFACE_VELOCITY_V2_QUICKSTART.md)
+- [生成评测协议：抽样、主指标、checkpoint 与比较](EVALUATION_PROTOCOL_20261103.md)
 
 - [实现使用说明：数据划分、训练、验证、生成](SINGLE_FRAME_QUICKSTART.md)
 - [固定单人划分报告](splits/single_person_v1_report.md)
@@ -13,6 +15,7 @@ SMPL 运动条件下的雷达点云生成。已实现单人、单雷达、单帧
 - [原始条件扩散讨论](SMPL_CONDITIONAL_RADAR_DIFFUSION_PLAN_20261102.md)
 - [可行性评审与建议实施顺序](DIFFUSION_FEASIBILITY_REVIEW_20261102.md)
 - [可变点数生成的推荐方案与论文依据](SMPL_RADAR_VARIABLE_COUNT_DESIGN_20261102.md)
+- [速度条件生成设计：物理依据、审计与实施顺序](VELOCITY_CONDITIONED_GENERATION_DESIGN_20261103.md)
 - [2026-11-02 数据审计结果](analysis/diffusion_audit_20261102/audit.json)
 
 ## 只读数据审计
