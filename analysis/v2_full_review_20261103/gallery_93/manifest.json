@@ -1,0 +1,1777 @@
+{
+  "checkpoint": "E:\\Project\\mesh_gen\\analysis\\v2_full_review_20261103\\checkpoints\\last.pt",
+  "step": 136840,
+  "weights": "EMA",
+  "split": "val",
+  "sampling_steps": 50,
+  "coordinates": "absolute world meters; no alignment",
+  "cases": [
+    {
+      "id": "001",
+      "sequence": "fall_fzz_people1_fast_move_backfall_001",
+      "action": "move_backfall",
+      "subject": "fzz",
+      "frame_index": 315,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        56,
+        15,
+        59
+      ],
+      "seeds": [
+        2304821720,
+        2304821721
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "002",
+      "sequence": "fall_fzz_people1_fast_move_backfall_001",
+      "action": "move_backfall",
+      "subject": "fzz",
+      "frame_index": 777,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        14,
+        72,
+        65
+      ],
+      "seeds": [
+        1211344492,
+        1211344493
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "003",
+      "sequence": "fall_fzz_people1_fast_move_backfall_001",
+      "action": "move_backfall",
+      "subject": "fzz",
+      "frame_index": 1239,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        116,
+        58,
+        75
+      ],
+      "seeds": [
+        695452947,
+        695452948
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "004",
+      "sequence": "fall_fzz_people1_fast_move_frontfall_001",
+      "action": "move_frontfall",
+      "subject": "fzz",
+      "frame_index": 248,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        68,
+        67,
+        137
+      ],
+      "seeds": [
+        3989573430,
+        3989573431
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "005",
+      "sequence": "fall_fzz_people1_fast_move_frontfall_001",
+      "action": "move_frontfall",
+      "subject": "fzz",
+      "frame_index": 609,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        86,
+        94,
+        82
+      ],
+      "seeds": [
+        543855704,
+        543855705
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "006",
+      "sequence": "fall_fzz_people1_fast_move_frontfall_001",
+      "action": "move_frontfall",
+      "subject": "fzz",
+      "frame_index": 971,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        93,
+        72,
+        81
+      ],
+      "seeds": [
+        3605482097,
+        3605482098
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "007",
+      "sequence": "fall_fzz_people1_fast_move_sidefall_001",
+      "action": "move_sidefall",
+      "subject": "fzz",
+      "frame_index": 264,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        126,
+        58,
+        42
+      ],
+      "seeds": [
+        3638987430,
+        3638987431
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "008",
+      "sequence": "fall_fzz_people1_fast_move_sidefall_001",
+      "action": "move_sidefall",
+      "subject": "fzz",
+      "frame_index": 651,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        113,
+        124,
+        129
+      ],
+      "seeds": [
+        4246523392,
+        4246523393
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "009",
+      "sequence": "fall_fzz_people1_fast_move_sidefall_001",
+      "action": "move_sidefall",
+      "subject": "fzz",
+      "frame_index": 1037,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        153,
+        94,
+        122
+      ],
+      "seeds": [
+        792274625,
+        792274626
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "010",
+      "sequence": "fall_sjy_people1_fast_move_frontfall_001",
+      "action": "move_frontfall",
+      "subject": "sjy",
+      "frame_index": 469,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        130,
+        136,
+        97
+      ],
+      "seeds": [
+        3201883741,
+        3201883742
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "011",
+      "sequence": "fall_sjy_people1_fast_move_frontfall_001",
+      "action": "move_frontfall",
+      "subject": "sjy",
+      "frame_index": 1163,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        10,
+        53,
+        179
+      ],
+      "seeds": [
+        778555245,
+        778555246
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "012",
+      "sequence": "fall_sjy_people1_fast_move_frontfall_001",
+      "action": "move_frontfall",
+      "subject": "sjy",
+      "frame_index": 1856,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        7,
+        122,
+        89
+      ],
+      "seeds": [
+        114984407,
+        114984408
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "013",
+      "sequence": "normal_fzz_people1_fast_move_bend_001",
+      "action": "move_bend",
+      "subject": "fzz",
+      "frame_index": 295,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        190,
+        94,
+        204
+      ],
+      "seeds": [
+        1545423899,
+        1545423900
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "014",
+      "sequence": "normal_fzz_people1_fast_move_bend_001",
+      "action": "move_bend",
+      "subject": "fzz",
+      "frame_index": 727,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        176,
+        189,
+        108
+      ],
+      "seeds": [
+        3928753034,
+        3928753035
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "015",
+      "sequence": "normal_fzz_people1_fast_move_bend_001",
+      "action": "move_bend",
+      "subject": "fzz",
+      "frame_index": 1159,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        136,
+        132,
+        112
+      ],
+      "seeds": [
+        314578541,
+        314578542
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "016",
+      "sequence": "normal_fzz_people1_fast_move_boxing_001",
+      "action": "move_boxing",
+      "subject": "fzz",
+      "frame_index": 219,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        96,
+        178,
+        168
+      ],
+      "seeds": [
+        3703765194,
+        3703765195
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "017",
+      "sequence": "normal_fzz_people1_fast_move_boxing_001",
+      "action": "move_boxing",
+      "subject": "fzz",
+      "frame_index": 537,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        235,
+        172,
+        182
+      ],
+      "seeds": [
+        2034208451,
+        2034208452
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "018",
+      "sequence": "normal_fzz_people1_fast_move_boxing_001",
+      "action": "move_boxing",
+      "subject": "fzz",
+      "frame_index": 855,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        92,
+        83,
+        100
+      ],
+      "seeds": [
+        2788182286,
+        2788182287
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "019",
+      "sequence": "normal_fzz_people1_fast_move_drink_001",
+      "action": "move_drink",
+      "subject": "fzz",
+      "frame_index": 226,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        99,
+        177,
+        114
+      ],
+      "seeds": [
+        3741061280,
+        3741061281
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "020",
+      "sequence": "normal_fzz_people1_fast_move_drink_001",
+      "action": "move_drink",
+      "subject": "fzz",
+      "frame_index": 554,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        56,
+        61,
+        59
+      ],
+      "seeds": [
+        1812997985,
+        1812997986
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "021",
+      "sequence": "normal_fzz_people1_fast_move_drink_001",
+      "action": "move_drink",
+      "subject": "fzz",
+      "frame_index": 882,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        184,
+        95,
+        192
+      ],
+      "seeds": [
+        3294551966,
+        3294551967
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "022",
+      "sequence": "normal_fzz_people1_fast_move_jogging_001",
+      "action": "move_jogging",
+      "subject": "fzz",
+      "frame_index": 267,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        64,
+        95,
+        117
+      ],
+      "seeds": [
+        2468818016,
+        2468818017
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "023",
+      "sequence": "normal_fzz_people1_fast_move_jogging_001",
+      "action": "move_jogging",
+      "subject": "fzz",
+      "frame_index": 657,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        159,
+        160,
+        163
+      ],
+      "seeds": [
+        4040654008,
+        4040654009
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "024",
+      "sequence": "normal_fzz_people1_fast_move_jogging_001",
+      "action": "move_jogging",
+      "subject": "fzz",
+      "frame_index": 1047,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        83,
+        89,
+        79
+      ],
+      "seeds": [
+        3802497627,
+        3802497628
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "025",
+      "sequence": "normal_fzz_people1_fast_move_jumpjack_001",
+      "action": "move_jumpjack",
+      "subject": "fzz",
+      "frame_index": 253,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        163,
+        130,
+        150
+      ],
+      "seeds": [
+        297869888,
+        297869889
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "026",
+      "sequence": "normal_fzz_people1_fast_move_jumpjack_001",
+      "action": "move_jumpjack",
+      "subject": "fzz",
+      "frame_index": 623,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        475,
+        367,
+        343
+      ],
+      "seeds": [
+        95004030,
+        95004031
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "027",
+      "sequence": "normal_fzz_people1_fast_move_jumpjack_001",
+      "action": "move_jumpjack",
+      "subject": "fzz",
+      "frame_index": 992,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        80,
+        53,
+        64
+      ],
+      "seeds": [
+        1343375922,
+        1343375923
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "028",
+      "sequence": "normal_fzz_people1_fast_move_lie_001",
+      "action": "move_lie",
+      "subject": "fzz",
+      "frame_index": 349,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        46,
+        44,
+        39
+      ],
+      "seeds": [
+        2209720104,
+        2209720105
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "029",
+      "sequence": "normal_fzz_people1_fast_move_lie_001",
+      "action": "move_lie",
+      "subject": "fzz",
+      "frame_index": 862,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        29,
+        28,
+        23
+      ],
+      "seeds": [
+        4057805977,
+        4057805978
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "030",
+      "sequence": "normal_fzz_people1_fast_move_lie_001",
+      "action": "move_lie",
+      "subject": "fzz",
+      "frame_index": 1375,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        119,
+        125,
+        81
+      ],
+      "seeds": [
+        1582488993,
+        1582488994
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "031",
+      "sequence": "normal_fzz_people1_fast_move_sit_001",
+      "action": "move_sit",
+      "subject": "fzz",
+      "frame_index": 256,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        76,
+        55,
+        74
+      ],
+      "seeds": [
+        9069701,
+        9069702
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "032",
+      "sequence": "normal_fzz_people1_fast_move_sit_001",
+      "action": "move_sit",
+      "subject": "fzz",
+      "frame_index": 629,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        100,
+        129,
+        59
+      ],
+      "seeds": [
+        2066104881,
+        2066104882
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "033",
+      "sequence": "normal_fzz_people1_fast_move_sit_001",
+      "action": "move_sit",
+      "subject": "fzz",
+      "frame_index": 1003,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        28,
+        6,
+        31
+      ],
+      "seeds": [
+        614018761,
+        614018762
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "034",
+      "sequence": "normal_fzz_people1_fast_move_squart_001",
+      "action": "move_squart",
+      "subject": "fzz",
+      "frame_index": 276,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        104,
+        100,
+        118
+      ],
+      "seeds": [
+        103252681,
+        103252682
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "035",
+      "sequence": "normal_fzz_people1_fast_move_squart_001",
+      "action": "move_squart",
+      "subject": "fzz",
+      "frame_index": 679,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        119,
+        129,
+        108
+      ],
+      "seeds": [
+        2539998155,
+        2539998156
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "036",
+      "sequence": "normal_fzz_people1_fast_move_squart_001",
+      "action": "move_squart",
+      "subject": "fzz",
+      "frame_index": 1082,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        79,
+        94,
+        80
+      ],
+      "seeds": [
+        843472301,
+        843472302
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "037",
+      "sequence": "normal_fzz_people1_fast_move_sweeping_001",
+      "action": "move_sweeping",
+      "subject": "fzz",
+      "frame_index": 255,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        87,
+        33,
+        85
+      ],
+      "seeds": [
+        184972121,
+        184972122
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "038",
+      "sequence": "normal_fzz_people1_fast_move_sweeping_001",
+      "action": "move_sweeping",
+      "subject": "fzz",
+      "frame_index": 627,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        77,
+        57,
+        114
+      ],
+      "seeds": [
+        3196565213,
+        3196565214
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "039",
+      "sequence": "normal_fzz_people1_fast_move_sweeping_001",
+      "action": "move_sweeping",
+      "subject": "fzz",
+      "frame_index": 999,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        292,
+        59,
+        90
+      ],
+      "seeds": [
+        426246809,
+        426246810
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "040",
+      "sequence": "normal_fzz_people1_fast_move_walking_001",
+      "action": "move_walking",
+      "subject": "fzz",
+      "frame_index": 247,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        106,
+        155,
+        137
+      ],
+      "seeds": [
+        1694429804,
+        1694429805
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "041",
+      "sequence": "normal_fzz_people1_fast_move_walking_001",
+      "action": "move_walking",
+      "subject": "fzz",
+      "frame_index": 606,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        100,
+        177,
+        234
+      ],
+      "seeds": [
+        958654632,
+        958654633
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "042",
+      "sequence": "normal_fzz_people1_fast_move_walking_001",
+      "action": "move_walking",
+      "subject": "fzz",
+      "frame_index": 965,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        243,
+        156,
+        110
+      ],
+      "seeds": [
+        2906628458,
+        2906628459
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "043",
+      "sequence": "normal_sjy_people1_fast_move_backwalk_001",
+      "action": "move_backwalk",
+      "subject": "sjy",
+      "frame_index": 402,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        38,
+        45,
+        58
+      ],
+      "seeds": [
+        1571139298,
+        1571139299
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "044",
+      "sequence": "normal_sjy_people1_fast_move_backwalk_001",
+      "action": "move_backwalk",
+      "subject": "sjy",
+      "frame_index": 995,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        214,
+        102,
+        122
+      ],
+      "seeds": [
+        3799953726,
+        3799953727
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "045",
+      "sequence": "normal_sjy_people1_fast_move_backwalk_001",
+      "action": "move_backwalk",
+      "subject": "sjy",
+      "frame_index": 1588,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        102,
+        80,
+        49
+      ],
+      "seeds": [
+        2080163442,
+        2080163443
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "046",
+      "sequence": "normal_sjy_people1_fast_move_bend_001",
+      "action": "move_bend",
+      "subject": "sjy",
+      "frame_index": 394,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        46,
+        154,
+        102
+      ],
+      "seeds": [
+        3462665795,
+        3462665796
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "047",
+      "sequence": "normal_sjy_people1_fast_move_bend_001",
+      "action": "move_bend",
+      "subject": "sjy",
+      "frame_index": 974,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        127,
+        93,
+        78
+      ],
+      "seeds": [
+        3338111687,
+        3338111688
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "048",
+      "sequence": "normal_sjy_people1_fast_move_bend_001",
+      "action": "move_bend",
+      "subject": "sjy",
+      "frame_index": 1554,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        160,
+        150,
+        102
+      ],
+      "seeds": [
+        322402197,
+        322402198
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "049",
+      "sequence": "normal_sjy_people1_fast_move_boxing_001",
+      "action": "move_boxing",
+      "subject": "sjy",
+      "frame_index": 413,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        191,
+        110,
+        140
+      ],
+      "seeds": [
+        806010083,
+        806010084
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "050",
+      "sequence": "normal_sjy_people1_fast_move_boxing_001",
+      "action": "move_boxing",
+      "subject": "sjy",
+      "frame_index": 1023,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        209,
+        84,
+        54
+      ],
+      "seeds": [
+        3906113961,
+        3906113962
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "051",
+      "sequence": "normal_sjy_people1_fast_move_boxing_001",
+      "action": "move_boxing",
+      "subject": "sjy",
+      "frame_index": 1633,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        72,
+        65,
+        72
+      ],
+      "seeds": [
+        4061395818,
+        4061395819
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "052",
+      "sequence": "normal_sjy_people1_fast_move_drink_001",
+      "action": "move_drink",
+      "subject": "sjy",
+      "frame_index": 395,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        85,
+        68,
+        111
+      ],
+      "seeds": [
+        2194561194,
+        2194561195
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "053",
+      "sequence": "normal_sjy_people1_fast_move_drink_001",
+      "action": "move_drink",
+      "subject": "sjy",
+      "frame_index": 977,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        134,
+        138,
+        114
+      ],
+      "seeds": [
+        142273369,
+        142273370
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "054",
+      "sequence": "normal_sjy_people1_fast_move_drink_001",
+      "action": "move_drink",
+      "subject": "sjy",
+      "frame_index": 1560,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        59,
+        46,
+        76
+      ],
+      "seeds": [
+        3767192938,
+        3767192939
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "055",
+      "sequence": "normal_sjy_people1_fast_move_front-leg-stretch_001",
+      "action": "move_front-leg-stretch",
+      "subject": "sjy",
+      "frame_index": 386,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        102,
+        41,
+        82
+      ],
+      "seeds": [
+        1068519643,
+        1068519644
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "056",
+      "sequence": "normal_sjy_people1_fast_move_front-leg-stretch_001",
+      "action": "move_front-leg-stretch",
+      "subject": "sjy",
+      "frame_index": 954,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        76,
+        70,
+        180
+      ],
+      "seeds": [
+        1873579191,
+        1873579192
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "057",
+      "sequence": "normal_sjy_people1_fast_move_front-leg-stretch_001",
+      "action": "move_front-leg-stretch",
+      "subject": "sjy",
+      "frame_index": 1522,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        45,
+        60,
+        37
+      ],
+      "seeds": [
+        2811066120,
+        2811066121
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "058",
+      "sequence": "normal_sjy_people1_fast_move_goose-step_001",
+      "action": "move_goose-step",
+      "subject": "sjy",
+      "frame_index": 422,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        120,
+        250,
+        213
+      ],
+      "seeds": [
+        3340775897,
+        3340775898
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "059",
+      "sequence": "normal_sjy_people1_fast_move_goose-step_001",
+      "action": "move_goose-step",
+      "subject": "sjy",
+      "frame_index": 1045,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        179,
+        156,
+        171
+      ],
+      "seeds": [
+        570919926,
+        570919927
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "060",
+      "sequence": "normal_sjy_people1_fast_move_goose-step_001",
+      "action": "move_goose-step",
+      "subject": "sjy",
+      "frame_index": 1667,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        102,
+        130,
+        167
+      ],
+      "seeds": [
+        2239023094,
+        2239023095
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "061",
+      "sequence": "normal_sjy_people1_fast_move_jogging_001",
+      "action": "move_jogging",
+      "subject": "sjy",
+      "frame_index": 395,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        60,
+        137,
+        98
+      ],
+      "seeds": [
+        1627362321,
+        1627362322
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "062",
+      "sequence": "normal_sjy_people1_fast_move_jogging_001",
+      "action": "move_jogging",
+      "subject": "sjy",
+      "frame_index": 978,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        37,
+        107,
+        114
+      ],
+      "seeds": [
+        1596119278,
+        1596119279
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "063",
+      "sequence": "normal_sjy_people1_fast_move_jogging_001",
+      "action": "move_jogging",
+      "subject": "sjy",
+      "frame_index": 1561,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        140,
+        234,
+        234
+      ],
+      "seeds": [
+        3306624189,
+        3306624190
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "064",
+      "sequence": "normal_sjy_people1_fast_move_jumpjack_001",
+      "action": "move_jumpjack",
+      "subject": "sjy",
+      "frame_index": 326,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        298,
+        231,
+        209
+      ],
+      "seeds": [
+        3122699458,
+        3122699459
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "065",
+      "sequence": "normal_sjy_people1_fast_move_jumpjack_001",
+      "action": "move_jumpjack",
+      "subject": "sjy",
+      "frame_index": 805,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        203,
+        132,
+        152
+      ],
+      "seeds": [
+        2035750717,
+        2035750718
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "066",
+      "sequence": "normal_sjy_people1_fast_move_jumpjack_001",
+      "action": "move_jumpjack",
+      "subject": "sjy",
+      "frame_index": 1285,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        179,
+        193,
+        165
+      ],
+      "seeds": [
+        2010380207,
+        2010380208
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "067",
+      "sequence": "normal_sjy_people1_fast_move_lie_001",
+      "action": "move_lie",
+      "subject": "sjy",
+      "frame_index": 391,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        102,
+        86,
+        113
+      ],
+      "seeds": [
+        3826961144,
+        3826961145
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "068",
+      "sequence": "normal_sjy_people1_fast_move_lie_001",
+      "action": "move_lie",
+      "subject": "sjy",
+      "frame_index": 967,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        318,
+        157,
+        222
+      ],
+      "seeds": [
+        2707684318,
+        2707684319
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "069",
+      "sequence": "normal_sjy_people1_fast_move_lie_001",
+      "action": "move_lie",
+      "subject": "sjy",
+      "frame_index": 1543,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        252,
+        41,
+        134
+      ],
+      "seeds": [
+        2813843351,
+        2813843352
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "070",
+      "sequence": "normal_sjy_people1_fast_move_side-leg-stretch_001",
+      "action": "move_side-leg-stretch",
+      "subject": "sjy",
+      "frame_index": 372,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        106,
+        77,
+        80
+      ],
+      "seeds": [
+        2342158636,
+        2342158637
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "071",
+      "sequence": "normal_sjy_people1_fast_move_side-leg-stretch_001",
+      "action": "move_side-leg-stretch",
+      "subject": "sjy",
+      "frame_index": 919,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        45,
+        48,
+        69
+      ],
+      "seeds": [
+        3406844763,
+        3406844764
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "072",
+      "sequence": "normal_sjy_people1_fast_move_side-leg-stretch_001",
+      "action": "move_side-leg-stretch",
+      "subject": "sjy",
+      "frame_index": 1465,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        66,
+        44,
+        63
+      ],
+      "seeds": [
+        218500867,
+        218500868
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "073",
+      "sequence": "normal_sjy_people1_fast_move_sidebend_001",
+      "action": "move_sidebend",
+      "subject": "sjy",
+      "frame_index": 359,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        299,
+        238,
+        218
+      ],
+      "seeds": [
+        3551360904,
+        3551360905
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "074",
+      "sequence": "normal_sjy_people1_fast_move_sidebend_001",
+      "action": "move_sidebend",
+      "subject": "sjy",
+      "frame_index": 887,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        144,
+        290,
+        227
+      ],
+      "seeds": [
+        1473950926,
+        1473950927
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "075",
+      "sequence": "normal_sjy_people1_fast_move_sidebend_001",
+      "action": "move_sidebend",
+      "subject": "sjy",
+      "frame_index": 1414,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        105,
+        230,
+        145
+      ],
+      "seeds": [
+        410974270,
+        410974271
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "076",
+      "sequence": "normal_sjy_people1_fast_move_sit_001",
+      "action": "move_sit",
+      "subject": "sjy",
+      "frame_index": 373,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        152,
+        237,
+        134
+      ],
+      "seeds": [
+        1246790009,
+        1246790010
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "077",
+      "sequence": "normal_sjy_people1_fast_move_sit_001",
+      "action": "move_sit",
+      "subject": "sjy",
+      "frame_index": 863,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        129,
+        139,
+        87
+      ],
+      "seeds": [
+        3321162072,
+        3321162073
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "078",
+      "sequence": "normal_sjy_people1_fast_move_sit_001",
+      "action": "move_sit",
+      "subject": "sjy",
+      "frame_index": 1353,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        90,
+        149,
+        93
+      ],
+      "seeds": [
+        3711691731,
+        3711691732
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "079",
+      "sequence": "normal_sjy_people1_fast_move_situp_001",
+      "action": "move_situp",
+      "subject": "sjy",
+      "frame_index": 375,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        116,
+        121,
+        139
+      ],
+      "seeds": [
+        3279308660,
+        3279308661
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "080",
+      "sequence": "normal_sjy_people1_fast_move_situp_001",
+      "action": "move_situp",
+      "subject": "sjy",
+      "frame_index": 928,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        107,
+        131,
+        121
+      ],
+      "seeds": [
+        3855854151,
+        3855854152
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "081",
+      "sequence": "normal_sjy_people1_fast_move_situp_001",
+      "action": "move_situp",
+      "subject": "sjy",
+      "frame_index": 1481,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        188,
+        135,
+        202
+      ],
+      "seeds": [
+        3367295776,
+        3367295777
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "082",
+      "sequence": "normal_sjy_people1_fast_move_squart_001",
+      "action": "move_squart",
+      "subject": "sjy",
+      "frame_index": 376,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        95,
+        63,
+        96
+      ],
+      "seeds": [
+        2278852308,
+        2278852309
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "083",
+      "sequence": "normal_sjy_people1_fast_move_squart_001",
+      "action": "move_squart",
+      "subject": "sjy",
+      "frame_index": 929,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        139,
+        74,
+        80
+      ],
+      "seeds": [
+        505627147,
+        505627148
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "084",
+      "sequence": "normal_sjy_people1_fast_move_squart_001",
+      "action": "move_squart",
+      "subject": "sjy",
+      "frame_index": 1482,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        85,
+        154,
+        90
+      ],
+      "seeds": [
+        501567995,
+        501567996
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "085",
+      "sequence": "normal_sjy_people1_fast_move_sweeping_001",
+      "action": "move_sweeping",
+      "subject": "sjy",
+      "frame_index": 412,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        149,
+        67,
+        80
+      ],
+      "seeds": [
+        3897654672,
+        3897654673
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "086",
+      "sequence": "normal_sjy_people1_fast_move_sweeping_001",
+      "action": "move_sweeping",
+      "subject": "sjy",
+      "frame_index": 1019,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        121,
+        106,
+        96
+      ],
+      "seeds": [
+        748617041,
+        748617042
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "087",
+      "sequence": "normal_sjy_people1_fast_move_sweeping_001",
+      "action": "move_sweeping",
+      "subject": "sjy",
+      "frame_index": 1625,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        181,
+        96,
+        130
+      ],
+      "seeds": [
+        4184839450,
+        4184839451
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "088",
+      "sequence": "normal_sjy_people1_fast_move_walking_001",
+      "action": "move_walking",
+      "subject": "sjy",
+      "frame_index": 390,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        67,
+        81,
+        47
+      ],
+      "seeds": [
+        2966582883,
+        2966582884
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "089",
+      "sequence": "normal_sjy_people1_fast_move_walking_001",
+      "action": "move_walking",
+      "subject": "sjy",
+      "frame_index": 965,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        51,
+        63,
+        60
+      ],
+      "seeds": [
+        4187956436,
+        4187956437
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "090",
+      "sequence": "normal_sjy_people1_fast_move_walking_001",
+      "action": "move_walking",
+      "subject": "sjy",
+      "frame_index": 1540,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        74,
+        129,
+        69
+      ],
+      "seeds": [
+        2202410293,
+        2202410294
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "091",
+      "sequence": "normal_sjy_people1_fast_move_waving_001",
+      "action": "move_waving",
+      "subject": "sjy",
+      "frame_index": 467,
+      "quantile": 0.2,
+      "position": "early-20%",
+      "counts": [
+        149,
+        160,
+        113
+      ],
+      "seeds": [
+        1882048660,
+        1882048661
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "092",
+      "sequence": "normal_sjy_people1_fast_move_waving_001",
+      "action": "move_waving",
+      "subject": "sjy",
+      "frame_index": 1156,
+      "quantile": 0.5,
+      "position": "middle-50%",
+      "counts": [
+        60,
+        111,
+        72
+      ],
+      "seeds": [
+        608616388,
+        608616389
+      ],
+      "checkpoint_step": 136840
+    },
+    {
+      "id": "093",
+      "sequence": "normal_sjy_people1_fast_move_waving_001",
+      "action": "move_waving",
+      "subject": "sjy",
+      "frame_index": 1845,
+      "quantile": 0.8,
+      "position": "late-80%",
+      "counts": [
+        115,
+        139,
+        179
+      ],
+      "seeds": [
+        645767943,
+        645767944
+      ],
+      "checkpoint_step": 136840
+    }
+  ]
+}

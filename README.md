@@ -6,6 +6,8 @@ SMPL 运动条件下的雷达点云生成。已实现单人、单雷达、单帧
 
 - [密度条件 V3：22D 缓存、运动先验、局部密度训练与评测](DENSITY_V3_QUICKSTART.md)
 - [几何条件 V2：新版缓存、训练、评测、可视化](GEOMETRY_V2_QUICKSTART.md)
+
+- [点数波动与固定 GT 点数的两个诊断实验](COUNT_DIAGNOSTICS.md)
 - [表面速度 V2：独立缓存、训练与评测](SURFACE_VELOCITY_V2_QUICKSTART.md)
 - [生成评测协议：抽样、主指标、checkpoint 与比较](EVALUATION_PROTOCOL_20261103.md)
 

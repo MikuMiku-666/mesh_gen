@@ -1,0 +1,38 @@
+[
+  {
+    "sequence": "fall_fzz_people1_fast_move_frontfall_001",
+    "frame_index": 610,
+    "reference_count": 77,
+    "generated_counts": [
+      91,
+      118
+    ]
+  },
+  {
+    "sequence": "normal_fzz_people1_fast_move_bend_001",
+    "frame_index": 727,
+    "reference_count": 176,
+    "generated_counts": [
+      91,
+      118
+    ]
+  },
+  {
+    "sequence": "normal_fzz_people1_fast_move_sit_001",
+    "frame_index": 630,
+    "reference_count": 80,
+    "generated_counts": [
+      43,
+      13
+    ]
+  },
+  {
+    "sequence": "normal_fzz_people1_fast_move_walking_001",
+    "frame_index": 606,
+    "reference_count": 100,
+    "generated_counts": [
+      209,
+      218
+    ]
+  }
+]

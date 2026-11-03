@@ -1,0 +1,38 @@
+[
+  {
+    "checkpoint": "previous_20k",
+    "step": 20000,
+    "chamfer_cm": 12.939631365588866,
+    "f1_10cm_percent": 51.740412124236315,
+    "centroid_cm": 17.699592712789492,
+    "count_mae": 57.1171875,
+    "count_nll": 5.317809104919434
+  },
+  {
+    "checkpoint": "best",
+    "step": 10000,
+    "chamfer_cm": 13.520225835964084,
+    "f1_10cm_percent": 50.87012797632351,
+    "centroid_cm": 17.983775946937996,
+    "count_mae": 56.578125,
+    "count_nll": 5.317086547613144
+  },
+  {
+    "checkpoint": "best_generated",
+    "step": 54000,
+    "chamfer_cm": 12.99589173286222,
+    "f1_10cm_percent": 51.81799732431537,
+    "centroid_cm": 18.38004474881156,
+    "count_mae": 51.80859375,
+    "count_nll": 5.481860548257828
+  },
+  {
+    "checkpoint": "last",
+    "step": 136840,
+    "chamfer_cm": 12.5102895181044,
+    "f1_10cm_percent": 53.46375480966301,
+    "centroid_cm": 18.11078752187514,
+    "count_mae": 47.9375,
+    "count_nll": 5.693985193967819
+  }
+]
