@@ -144,7 +144,7 @@ def _validate_checkpoint_cache(
         raise ValueError("Radar direction must be a finite nonzero three-vector")
     direction /= np.linalg.norm(direction)
 
-    is_v2 = getattr(model.config, "architecture", None) == "radar_geometry_v2"
+    is_v2 = getattr(model.config, "architecture", None) in ("radar_geometry_v2", "radar_density_v3")
     cache_geometry = index.get("geometry")
     checkpoint_geometry = checkpoint.get("geometry")
     if is_v2:

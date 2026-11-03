@@ -98,7 +98,7 @@ def main(argv=None) -> int:
         raise ValueError("Normalized condition contains nonfinite values")
     features = torch.from_numpy(np.repeat(normalized[None, :, :], args.samples, axis=0).copy()).to(device)
     geometry_kwargs = {}
-    if getattr(config, 'architecture', None) == 'radar_geometry_v2':
+    if getattr(config, 'architecture', None) in ('radar_geometry_v2', 'radar_density_v3'):
         expected_geo = checkpoint.get('geometry') or {}
         with np.load(args.condition, allow_pickle=False) as condition:
             for field,key in [('raw_joint_features','joint_features'),
@@ -122,6 +122,9 @@ def main(argv=None) -> int:
     with torch.no_grad():
         result = model.sample(features, counts=forced_counts, steps=args.steps, generator=generator,
                               **geometry_kwargs)
+        local_diagnostics = ({key: value.cpu().numpy() for key, value in
+                              model.local_statistics(features, **geometry_kwargs).items()}
+                             if getattr(config, 'architecture', None) == 'radar_density_v3' else {})
     try:
         counts = result["counts"].detach().long().cpu().numpy()
         points = result["points"].detach().float().cpu().numpy()
@@ -166,6 +169,7 @@ def main(argv=None) -> int:
     _save_npz_atomic(output, counts=counts.astype(np.int64),
                      points=points_world, mask=mask.astype(bool),
                      center=center.astype(np.float32),
+                     **local_diagnostics,
                      metadata=np.asarray(json.dumps(metadata, sort_keys=True)))
     print(json.dumps({"output": str(output), "counts": counts.tolist(),
                       "count_mode": metadata["count_mode"], "samples": args.samples},

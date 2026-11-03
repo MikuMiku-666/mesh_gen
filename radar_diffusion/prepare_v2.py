@@ -15,8 +15,8 @@ from .prepare import _json_write, _outside_source
 
 
 def augment_cache(base_cache, root, model_path, output, surface_points=48,
-                  radar_direction=(0., 0., -1.), limit_per_split=None):
-    from .geometry import SMPLGeometry, GEOMETRY_VERSION, JOINT_FEATURE_DIM, SURFACE_FEATURE_DIM
+                  radar_direction=(0., 0., -1.), limit_per_split=None, surface_velocity=False):
+    from .geometry import SMPLGeometry, JOINT_FEATURE_DIM
     base_cache, root, output = map(Path, (base_cache, root, output))
     _outside_source(base_cache, output)
     _outside_source(root, output)
@@ -31,9 +31,9 @@ def augment_cache(base_cache, root, model_path, output, surface_points=48,
     if direction.shape != (3,) or not np.isfinite(direction).all() or np.linalg.norm(direction) < 1e-8:
         raise ValueError('Radar direction must be a finite nonzero 3-vector')
     direction = direction/np.linalg.norm(direction)
-    encoder = SMPLGeometry(model_path, surface_points=surface_points)
-    geometry = {**encoder.metadata, 'version': GEOMETRY_VERSION,
-                'joint_dim': JOINT_FEATURE_DIM, 'surface_dim': SURFACE_FEATURE_DIM,
+    encoder = SMPLGeometry(model_path, surface_points=surface_points, surface_velocity=surface_velocity)
+    geometry = {**encoder.metadata, 'version': encoder.geometry_version,
+                'joint_dim': JOINT_FEATURE_DIM, 'surface_dim': encoder.surface_dim,
                 'surface_points': surface_points,
                 'radar_direction': direction.tolist(), 'radar_position_m': radar_position,
                 'coordinate_reference': 'annotation Th; relative anchor positions stored in meters',
@@ -48,7 +48,7 @@ def augment_cache(base_cache, root, model_path, output, surface_points=48,
             raise ValueError('Output uses different geometry/source; choose a new directory')
     index = dict(base)
     index.update(version=2, base_feature_version=base['feature_version'],
-        feature_version=FEATURE_VERSION+'+'+GEOMETRY_VERSION,
+        feature_version=FEATURE_VERSION+'+'+encoder.geometry_version,
         base_cache_reference=os.path.relpath(base_cache.resolve(), output.resolve()),
         base_index_sha256=base_hash, preparation_signature=signature, geometry=geometry,
         partial=bool(base.get('partial')) or limit_per_split is not None,
@@ -79,14 +79,16 @@ def augment_cache(base_cache, root, model_path, output, surface_points=48,
                     if str(z['signature']) != signature or str(z['smpl_sha256']) != label_hash:
                         raise ValueError(f'{name}: cached geometry differs; use new output')
                     geo_valid = z['geometry_valid']
+                    velocity_valid = z['surface_velocity_valid'] if surface_velocity else None
             else:
                 encoded = encoder.encode(frames, data['timestamps'], radar_position,
                                          direction.tolist(), base['max_gap_seconds'])
                 geo_valid = encoded['geometry_valid']
                 if encoded['joint_features'].shape != (len(frames), 24, JOINT_FEATURE_DIM):
                     raise ValueError('Unexpected SMPL joint shape')
-                if encoded['surface_features'].shape != (len(frames), surface_points, SURFACE_FEATURE_DIM):
+                if encoded['surface_features'].shape != (len(frames), surface_points, encoder.surface_dim):
                     raise ValueError('Unexpected SMPL surface shape')
+                velocity_valid = encoded.get('surface_velocity_valid')
                 geo_path.parent.mkdir(parents=True, exist_ok=True)
                 temporary = geo_path.with_suffix('.npz.tmp')
                 with temporary.open('wb') as stream:
@@ -97,6 +99,8 @@ def augment_cache(base_cache, root, model_path, output, surface_points=48,
             for c in data['centers']:
                 if not geo_valid[c-half:c+half+1].all():
                     raise ValueError(f'{name}/{c}: geometry invalid in accepted v1 window')
+                if surface_velocity and not velocity_valid[c]:
+                    raise ValueError(f'{name}/{c}: surface velocity unavailable at accepted center; need continuous previous frame')
             item = dict(base['sequences'][name])
             item.update(file=os.path.relpath(base_path.resolve(), output.resolve()).replace('\\','/'),
                         geometry_file=geo_path.relative_to(output).as_posix(),
@@ -129,9 +133,11 @@ def main():
     p.add_argument('--surface-points', type=int, default=48)
     p.add_argument('--radar-direction', type=float, nargs=3, default=[0.,0.,-1.])
     p.add_argument('--limit-per-split', type=int)
+    p.add_argument('--surface-velocity', action='store_true',
+                   help='New 22D surface condition; use a separate cache and train from scratch')
     a = p.parse_args()
     augment_cache(a.base_cache, a.root, a.smpl_model, a.output, a.surface_points,
-                  a.radar_direction, a.limit_per_split)
+                  a.radar_direction, a.limit_per_split, a.surface_velocity)
 
 
 if __name__ == '__main__':

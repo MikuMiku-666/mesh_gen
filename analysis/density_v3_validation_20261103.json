@@ -1,0 +1,54 @@
+{
+  "date": "2026-11-03",
+  "architecture": "radar_density_v3",
+  "status": "implementation_and_integration_validated; no converged V3 experiment",
+  "scope": "Local synthetic-data tests including CPU and CUDA; no production training, server writes, commits or pushes",
+  "baseline_integration": {
+    "source": "Read-only server checkout Z:/workspace/mesh_gen",
+    "reason": "Local checkout lacked the existing 22D surface-velocity preparation and shared evaluation protocol used by the latest V2 run",
+    "included": [
+      "surface velocity geometry, cache preparation and SMPL-only condition export",
+      "fixed per-condition RNG streams, sequence-macro generation evaluation and protocol fingerprints",
+      "matching geometry/pipeline/evaluation tests and report comparison tool"
+    ],
+    "server_training_untouched": true
+  },
+  "tests": {
+    "command": "python -m pytest -q",
+    "environment": {"pytorch": "2.3.0+cu121", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"},
+    "passed": 84,
+    "failed": 0,
+    "warnings": 1,
+    "warning": "PyTorch build lacks flash attention; ordinary CUDA attention completed successfully",
+    "coverage": [
+      "V1/V2 regression checks and V3 architecture factory",
+      "soft speed prior symmetry, saturation, calibration gradients and simultaneous detectable regions",
+      "unique hard region targets and soft count conservation, padding, empty clouds and coordinate gradients",
+      "local density conditioning changes actual count and coordinate predictions",
+      "finite mixed/empty losses, all active parameter gradients and CUDA backward/sample",
+      "point permutation equivariance and coordinate-origin invariance",
+      "geometry cache preparation, train/validation, EMA checkpoint, resume and standalone SMPL-only generation",
+      "offline weighted V3 loss aggregation and autonomous local density/motion-stratum diagnostics",
+      "fixed generation evaluation protocol and consumed-batch epoch restoration"
+    ]
+  },
+  "defaults": {
+    "required_surface_dim": 22,
+    "surface_points": 48,
+    "radial_threshold_initial_mps": 0.1,
+    "radial_transition_initial_mps": 0.05,
+    "motion_prior_probability_floor_ceiling": [0.05, 0.95],
+    "local_radius_m": 0.15,
+    "soft_density_bandwidth_m": 0.08,
+    "occupancy_weight": 0.1,
+    "local_count_weight": 0.05,
+    "density_weight": 0.1
+  },
+  "limitations": [
+    "Local nearest-anchor regions are geometric proxies, not physical scatterer correspondences",
+    "Local marginal count estimates are auxiliary and are not forced to sum to the global count-head mean",
+    "No continuous radar sequence generation or temporal count consistency objective was added",
+    "CSV/SMPL physical time alignment remains pending; surface velocities inherit that protocol",
+    "No claim of V3 quality improvement or selection of thresholds from held-out/test performance"
+  ]
+}
