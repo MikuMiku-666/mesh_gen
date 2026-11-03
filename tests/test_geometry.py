@@ -197,3 +197,50 @@ def test_metadata_records_asset_digest_and_sampling_protocol(tmp_path):
     assert len(metadata["asset_sha256"]) == 64
     assert metadata["surface_sampling"]["method"].startswith("deterministic farthest-point")
     assert len(metadata["surface_sampling"]["face_indices"]) == 7
+
+
+def test_surface_velocity_preserves_legacy_and_uses_toward_radar_sign(tmp_path):
+    asset = tmp_path/'SMPL_NEUTRAL.pkl'
+    vertices, _ = _synthetic_smpl_asset(asset)
+    legacy = SMPLGeometry(asset, surface_points=1)
+    moving = SMPLGeometry(asset, surface_points=1, surface_velocity=True)
+    center = vertices[legacy._asset['faces'][legacy.face_indices[0]]].mean(0)
+    sensor = center + [0., 0., 2.]
+    frames = [_frame(frame_index=0), _frame(frame_index=1, th=(0., 0., .1)),
+              _frame(frame_index=2, th=(0., 0., 0.))]
+    times = [0., .1, .2]
+    old = legacy.encode(frames, times, radar_position=sensor)
+    new = moving.encode(frames, times, radar_position=sensor)
+    assert new['surface_features'].shape == (3, 1, 22)
+    np.testing.assert_array_equal(new['surface_features'][..., :18], old['surface_features'])
+    np.testing.assert_array_equal(new['joint_features'], old['joint_features'])
+    np.testing.assert_allclose(new['surface_features'][1:, 0, 18:21], [[0,0,1],[0,0,-1]], atol=1e-6)
+    np.testing.assert_allclose(new['surface_features'][1:, 0, 21], [1,-1], atol=1e-6)
+    assert new['surface_velocity_valid'].tolist() == [False, True, True]
+    assert moving.metadata['surface_feature_dim'] == 22
+    assert moving.metadata['geometry_version'] != legacy.metadata['geometry_version']
+
+
+def test_surface_velocity_captures_rotation_with_stationary_translation(tmp_path):
+    asset = tmp_path/'SMPL_NEUTRAL.pkl'
+    vertices, _ = _synthetic_smpl_asset(asset)
+    moving = SMPLGeometry(asset, surface_points=2, surface_velocity=True)
+    neutral_centers = vertices[moving._asset['faces'][moving.face_indices]].mean(1)
+    rotated = neutral_centers @ np.array([[0,1,0],[-1,0,0],[0,0,1]])
+    frames = [_frame(frame_index=0), _frame(frame_index=1, rh=(0,0,np.pi/2))]
+    result = moving.encode(frames, [0., .1])
+    np.testing.assert_allclose(result['surface_features'][1, :, 18:21],
+                               (rotated-neutral_centers)/.1, atol=1e-5)
+    assert np.linalg.norm(result['surface_features'][1, :, 18:21]) > 1
+
+
+def test_surface_unknown_velocity_is_flagged_instead_of_claiming_static(tmp_path):
+    asset = tmp_path/'SMPL_NEUTRAL.pkl'
+    _synthetic_smpl_asset(asset)
+    moving = SMPLGeometry(asset, surface_points=2, surface_velocity=True)
+    frames = [_frame(frame_index=0), _frame(frame_index=1, identity=None),
+              _frame(frame_index=2), _frame(frame_index=4), _frame(frame_index=5),
+              _frame(frame_index=6), _frame(frame_index=7)]
+    result = moving.encode(frames, [0., .1, .2, .3, .9, .9, 1.])
+    assert result['surface_velocity_valid'].tolist() == [False]*6+[True]
+    np.testing.assert_array_equal(result['surface_features'][:6, :, 18:], 0.)

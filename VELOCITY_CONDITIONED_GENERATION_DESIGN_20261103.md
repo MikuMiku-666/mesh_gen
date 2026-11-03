@@ -76,6 +76,12 @@ python -u tools/audit_velocity_density.py \
 
 ### 第 1 层：增加表面速度条件消融
 
+**实现状态（2026-11-03）：已实现并通过本机测试，尚未执行新版全量缓存准备和正式训练。** 新协议仅在 `prepare_v2` 显式传入 `--surface-velocity` 时启用；旧 V2 默认仍为 18 维。新条件在原 18 维表面特征后追加世界表面中心差分速度 xyz（m/s）和朝向固定雷达为正的 signed 径向速度，共 22 维。该径向速度由 SMPL 连续同身份帧几何计算，不是 CSV V 标签；当前没有验证 CSV V 的符号或单位。
+
+几何版本与缓存签名隔离，新实验使用独立缓存及 `runs/single_person_v2_surface_velocity_b16`，从头训练，不从旧 `last.pt` 恢复。模型动态读取 surface_dim=22，经现有 encoder 送入 count head 和 denoiser；仍用 `--architecture v2`，不另设架构名称。旧 V1 点缓存继续作为输入引用，不能删除。规范的服务器准备、训练、条件导出和评测命令见 [表面速度 V2 快速指南](SURFACE_VELOCITY_V2_QUICKSTART.md)。
+
+独立评测使用 128 个条件、2 个种子、50 步、seed 20261103、batch 8；best_generated 与 last 均评估，不用测试集挑选模型。生成点的局部速度密度审计尚未实现，不能把输入条件或现有真实数据审计称为生成行为审计。实验增加输入条件消融，属于额外运动信息，不代表完整物理信息，也不保证一定优于基线。当前审计报告 `analysis/velocity_density_review_20261103/review.md` 的三条序列均为 fzz，只支持有限结论。
+
 V2 已包含关节速度，因此候选改动是给 surface 特征增加表面锚点速度（例如三维速度与径向分量），再做 **V2 vs. V2 + surface velocity** 消融。径向方向和速度定义应与审计实现一致，并明确记录缓存版本及实验配置。surface 特征维数变化会影响旧 checkpoint 兼容性，实施时需按项目缓存/训练流程生成相应的新缓存并启动独立实验。
 
 V2 基线 `runs/single_person_v2_full_b16` 已完成 10 epochs、136840 steps。实验记录见 `analysis/v2_full_check_20261103/review.md`。无需再要求该基线续训 1 轮；使用已完成基线开展对照。新版本从头训练，保持数据划分、训练预算、batch size、学习率及评测条件一致。增加独立随机种子复验，不依据测试集选择改动。

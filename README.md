@@ -5,6 +5,7 @@ SMPL 运动条件下的雷达点云生成。已实现单人、单雷达、单帧
 训练默认完整遍历训练集 1 个 epoch，`--epochs N` 指定总轮数；每轮随机打乱、无放回抽样，保留最后不足一批的样本。验证／测试保持独立。
 
 - [几何条件 V2：新版缓存、训练、评测、可视化](GEOMETRY_V2_QUICKSTART.md)
+- [表面速度 V2：独立缓存、训练与评测](SURFACE_VELOCITY_V2_QUICKSTART.md)
 
 - [实现使用说明：数据划分、训练、验证、生成](SINGLE_FRAME_QUICKSTART.md)
 - [固定单人划分报告](splits/single_person_v1_report.md)

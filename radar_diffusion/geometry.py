@@ -20,6 +20,8 @@ import numpy as np
 GEOMETRY_VERSION = "single_person_single_radar_smpl_geometry_v2"
 JOINT_FEATURE_DIM = 17
 SURFACE_FEATURE_DIM = 18
+SURFACE_VELOCITY_FEATURE_DIM = 22
+SURFACE_VELOCITY_VERSION = "single_person_single_radar_smpl_geometry_v2_surface_velocity_v1"
 JOINT_COUNT = 24
 SHAPE_COUNT = 10
 
@@ -176,6 +178,9 @@ class SMPLGeometry:
             directory.  EasyMocap's directory convention ``SMPL_NEUTRAL.pkl``
             is supported.
         surface_points: Number of fixed, spread-out faces sampled per frame.
+        surface_velocity: Append world velocity xyz and signed radial velocity
+            (toward a fixed radar positive). Unknown temporal velocity is
+            flagged separately; legacy 18D geometry remains the default.
 
     A frame can be an EasyMocap record with exactly one entry in ``persons``;
     a direct person record with ``poses``, ``Rh``, ``Th``, and ``shapes`` is
@@ -183,7 +188,8 @@ class SMPLGeometry:
     disables temporal velocity at that frame and its adjacent transitions.
     """
 
-    def __init__(self, model_path: str | os.PathLike[str], surface_points: int = 48) -> None:
+    def __init__(self, model_path: str | os.PathLike[str], surface_points: int = 48,
+                 surface_velocity: bool = False) -> None:
         supplied_path = Path(model_path)
         if supplied_path.is_dir():
             supplied_path = supplied_path / "SMPL_NEUTRAL.pkl"
@@ -195,17 +201,20 @@ class SMPLGeometry:
         self.model_path = supplied_path
         self._asset = _load_asset(supplied_path)
         self.surface_points = int(surface_points)
+        self.surface_velocity = bool(surface_velocity)
+        self.surface_dim = SURFACE_VELOCITY_FEATURE_DIM if self.surface_velocity else SURFACE_FEATURE_DIM
+        self.geometry_version = SURFACE_VELOCITY_VERSION if self.surface_velocity else GEOMETRY_VERSION
         self.face_indices = _spread_face_indices(
             self._asset["v_template"], self._asset["faces"], self.surface_points
         )
         self.metadata = {
-            "geometry_version": GEOMETRY_VERSION,
+            "geometry_version": self.geometry_version,
             "asset": supplied_path.name,
             "asset_sha256": _digest_file(supplied_path),
             "joint_count": JOINT_COUNT,
             "joint_feature_dim": JOINT_FEATURE_DIM,
             "surface_points": self.surface_points,
-            "surface_feature_dim": SURFACE_FEATURE_DIM,
+            "surface_feature_dim": self.surface_dim,
             "coordinates": {
                 "units": "meters",
                 "world_axes": "label world axes are used unchanged; the configured sensor is at z=2.1 and points along -z",
@@ -225,6 +234,17 @@ class SMPLGeometry:
                 "surface": ["local_xyz_m[3]", "world_normal[3]", "surface_to_sensor_unit[3]", "range_m", "signed_facing_cosine", "off_axis_cosine", "radar_to_surface_unit_in_root_frame[3]", "surface_minus_sensor_m[3]"],
             },
         }
+        if self.surface_velocity:
+            self.metadata['feature_order']['surface'] += [
+                'world_surface_velocity_mps[3]', 'surface_radial_velocity_toward_radar_mps']
+            self.metadata['surface_velocity'] = {
+                'enabled': True,
+                'difference': 'backward over adjacent valid geometry, equal known identity, consecutive frame_index when present, 0 < dt <= max_gap',
+                'time_source': 'timestamps supplied by caller; cache uses radar timestamps under row-order pairing assumption',
+                'radial_sign': 'positive toward fixed radar; dot(world velocity, surface_to_sensor_unit)',
+                'validity': 'surface_velocity_valid per frame; false means unknown, not measured zero motion',
+                'source': 'SMPL deformed triangle-center trajectory; no measured CSV V used',
+            }
 
     @staticmethod
     def _parse_frame(frame: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int | None, int | None]:
@@ -347,7 +367,9 @@ class SMPLGeometry:
             raise ValueError("radar_direction must be nonzero")
 
         joint_features = np.zeros((frame_count, JOINT_COUNT, JOINT_FEATURE_DIM), dtype=np.float32)
-        surface_features = np.zeros((frame_count, self.surface_points, SURFACE_FEATURE_DIM), dtype=np.float32)
+        surface_features = np.zeros((frame_count, self.surface_points, self.surface_dim), dtype=np.float32)
+        world_surfaces = np.zeros((frame_count, self.surface_points, 3), dtype=np.float32) if self.surface_velocity else None
+        surface_velocity_valid = np.zeros(frame_count, dtype=bool)
         geometry_valid = np.zeros(frame_count, dtype=bool)
         world_joints = np.zeros((frame_count, JOINT_COUNT, 3), dtype=np.float32)
         identities = np.zeros(frame_count, dtype=np.int64)
@@ -387,6 +409,8 @@ class SMPLGeometry:
 
             tri = vertices[sampled_face_local_indices]
             centers = tri.mean(axis=1)
+            if world_surfaces is not None:
+                world_surfaces[index] = centers
             normals, _ = _unit(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]))
             to_sensor = sensor - centers
             surface_to_sensor_unit, surface_range = _unit(to_sensor)
@@ -417,6 +441,12 @@ class SMPLGeometry:
                 continue
             velocity = (world_joints[index] - world_joints[previous]) / dt
             joint_features[index, :, 14:17] = velocity
+            if world_surfaces is not None:
+                surface_velocity = (world_surfaces[index] - world_surfaces[previous]) / dt
+                surface_features[index, :, 18:21] = surface_velocity
+                surface_features[index, :, 21] = np.sum(
+                    surface_velocity * surface_features[index, :, 6:9], axis=-1)
+                surface_velocity_valid[index] = True
 
         # Protect the all-zero invalid-label contract if malformed values ever
         # pass parsing but produce nonfinite geometry.
@@ -426,11 +456,16 @@ class SMPLGeometry:
         joint_features[~geometry_valid] = 0.0
         surface_features[~geometry_valid] = 0.0
 
-        return {
+        result = {
             "joint_features": joint_features,
             "surface_features": surface_features,
             "geometry_valid": geometry_valid,
         }
+        if self.surface_velocity:
+            surface_velocity_valid &= geometry_valid
+            surface_velocity_valid[1:] &= geometry_valid[:-1]
+            result['surface_velocity_valid'] = surface_velocity_valid
+        return result
 
     def metadata_json(self, *, indent: int | None = 2) -> str:
         """Serialize the protocol metadata with stable key ordering."""

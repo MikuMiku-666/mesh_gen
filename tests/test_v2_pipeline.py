@@ -2,9 +2,10 @@ import json
 
 import numpy as np
 import torch
+import pytest
 
 from radar_diffusion.data import (RadarFrameDataset, collate_frames,
-    world_to_relative, relative_to_world)
+    world_to_relative, relative_to_world, standardize_geometry)
 from radar_diffusion.prepare import prepare_cache, export_condition
 from radar_diffusion.prepare_v2 import augment_cache
 from radar_diffusion.train import main as train_main, load_model_checkpoint
@@ -24,21 +25,41 @@ def test_coordinate_roundtrip_preserves_absolute_position():
     np.testing.assert_allclose(relative_to_world(relative,th+shift,.3),world+shift,atol=1e-6)
 
 
-def test_geometry_cache_train_resume_sample_and_world_evaluation(tmp_path):
+def test_surface_velocity_export_rejects_missing_model_or_history(tmp_path):
+    root, _, split = build_fake_dataset(tmp_path)
+    name = json.loads(split.read_text())['splits']['train'][0]
+    smpl = root/name/'smpl/smpl.json'
+    output = tmp_path/'condition.npz'
+    with pytest.raises(ValueError, match='requires --smpl-model'):
+        export_condition(smpl, output, 0, 10, window=1, surface_velocity=True)
+    asset = tmp_path/'SMPL_NEUTRAL.pkl'
+    _synthetic_smpl_asset(asset)
+    with pytest.raises(ValueError, match='continuous previous frame'):
+        export_condition(smpl, output, 0, 10, window=1, smpl_model=asset, surface_velocity=True)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize('surface_velocity', [False, True])
+def test_geometry_cache_train_resume_sample_and_world_evaluation(tmp_path, surface_velocity):
     root,base,split=build_fake_dataset(tmp_path)
     prepare_cache(root,split,base)
     asset=tmp_path/'SMPL_NEUTRAL.pkl'
     _synthetic_smpl_asset(asset)
     cache=tmp_path/'geometry_cache'
     original_index=(base/'index.json').read_bytes()
-    index=augment_cache(base,root,asset,cache,surface_points=6)
+    index=augment_cache(base,root,asset,cache,surface_points=6, surface_velocity=surface_velocity)
     assert original_index==(base/'index.json').read_bytes()
     assert index['normalization']==json.loads(original_index)['normalization']
     assert (cache/'sequences').exists() is False  # Radar arrays remain in v1.
     dataset=RadarFrameDataset(cache,'train')
     batch=collate_frames([dataset[0],dataset[1]])
     assert batch['joint_features'].shape==(2,3,24,17)
-    assert batch['surface_features'].shape==(2,6,18)
+    assert batch['surface_features'].shape==(2,6,22 if surface_velocity else 18)
+    # A completed output cannot silently switch feature protocols.
+    with pytest.raises(ValueError, match='different geometry/source'):
+        augment_cache(base,root,asset,cache,surface_points=6, surface_velocity=not surface_velocity)
+    assert augment_cache(base,root,asset,cache,surface_points=6,
+                         surface_velocity=surface_velocity)['feature_version'] == index['feature_version']
     run=tmp_path/'run'
     train_main(['--cache',str(cache),'--output',str(run),'--architecture','v2',
         '--steps','2','--batch-size','2','--width','24','--blocks','1','--heads','4',
@@ -49,6 +70,7 @@ def test_geometry_cache_train_resume_sample_and_world_evaluation(tmp_path):
     trained,checkpoint,_=load_model_checkpoint(run/'last.pt',torch.device('cpu'))
     assert checkpoint['step']==2 and checkpoint['ema_decay']==.5
     assert checkpoint['geometry']['asset_sha256']==index['geometry']['asset_sha256']
+    assert trained.config.surface_dim == (22 if surface_velocity else 18)
     for k,v in trained.state_dict().items():
         torch.testing.assert_close(v,checkpoint['ema_state_dict'][k])
     train_main(['--cache',str(cache),'--output',str(run),'--resume',str(run/'last.pt'),
@@ -57,7 +79,20 @@ def test_geometry_cache_train_resume_sample_and_world_evaluation(tmp_path):
     name=index['splits']['train'][0]
     condition=tmp_path/'condition.npz'
     export_condition(root/name/'smpl/smpl.json',condition,4,10,window=3,
-                     smpl_model=asset,surface_points=6)
+                     smpl_model=asset,surface_points=6,surface_velocity=surface_velocity)
+    with np.load(condition) as z:
+        assert str(z['feature_version']) == index['feature_version']
+        # Independent motion export and training cache encode the same condition.
+        sample = next(dataset[j] for j in range(len(dataset)) if dataset[j]['frame_index']==4)
+        np.testing.assert_allclose(standardize_geometry(z['raw_surface_features'], index['normalization']),
+                                   sample['surface_features'].numpy(), atol=1e-5)
+    if surface_velocity:
+        legacy_condition = tmp_path/'legacy_condition.npz'
+        export_condition(root/name/'smpl/smpl.json',legacy_condition,4,10,window=3,
+                         smpl_model=asset,surface_points=6)
+        with pytest.raises(ValueError, match='feature_version'):
+            sample_main(['--checkpoint',str(run/'last.pt'),'--condition',str(legacy_condition),
+                '--output',str(tmp_path/'bad.npz'),'--steps','2','--device','cpu'])
     generated=tmp_path/'generated.npz'
     sample_main(['--checkpoint',str(run/'last.pt'),'--condition',str(condition),
         '--output',str(generated),'--count','2','--steps','2','--device','cpu'])

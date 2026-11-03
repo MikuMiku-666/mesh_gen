@@ -158,7 +158,9 @@ def prepare_cache(root, split_path, output, limit_per_split=None, max_gap=.25,
 
 def export_condition(smpl_path, output, frame_index, fps, window=15,
                      radar_position=(0., 0., 2.1), smpl_model=None, surface_points=48,
-                     radar_direction=(0., 0., -1.)):
+                     radar_direction=(0., 0., -1.), surface_velocity=False):
+    if surface_velocity and smpl_model is None:
+        raise ValueError('surface_velocity requires --smpl-model')
     if not np.isfinite(fps) or fps <= 0:
         raise ValueError('fps must be positive; supply the new motion frame rate')
     if window < 1 or window % 2 != 1:
@@ -187,8 +189,8 @@ def export_condition(smpl_path, output, frame_index, fps, window=15,
                   feature_version=np.asarray(FEATURE_VERSION), frame_index=np.asarray(frame_index),
                   radar_position_m=np.asarray(radar_position), fps=np.asarray(fps))
     if smpl_model is not None:
-        from .geometry import SMPLGeometry, GEOMETRY_VERSION
-        encoder = SMPLGeometry(smpl_model, surface_points=surface_points)
+        from .geometry import SMPLGeometry
+        encoder = SMPLGeometry(smpl_model, surface_points=surface_points, surface_velocity=surface_velocity)
         # Only this motion window is required. Its first velocity uses the
         # preceding SMPL frame when available, exactly as a full cache does.
         a, b = max(0, i-half-1), i+half+1
@@ -197,12 +199,17 @@ def export_condition(smpl_path, output, frame_index, fps, window=15,
         first, center_idx = i-half-a, i-a
         if not encoded['geometry_valid'][first:].all():
             raise ValueError('Body geometry invalid in requested SMPL context')
+        if surface_velocity and not encoded['surface_velocity_valid'][center_idx]:
+            raise ValueError('Surface velocity unavailable at center; need continuous previous frame')
         arrays.update(raw_joint_features=encoded['joint_features'][first:],
             raw_surface_features=encoded['surface_features'][center_idx],
-            feature_version=np.asarray(FEATURE_VERSION+'+'+GEOMETRY_VERSION),
-            geometry_version=np.asarray(GEOMETRY_VERSION),
+            feature_version=np.asarray(FEATURE_VERSION+'+'+encoder.geometry_version),
+            geometry_version=np.asarray(encoder.geometry_version),
             body_model_sha256=np.asarray(encoder.metadata['asset_sha256']),
             radar_direction=np.asarray(radar_direction, np.float64))
+        if surface_velocity:
+            arrays.update(surface_velocity_valid=encoded['surface_velocity_valid'][center_idx],
+                          surface_velocity_convention=np.asarray(json.dumps(encoder.metadata['surface_velocity'])))
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open('wb') as stream:
         np.savez(stream, **arrays)
@@ -230,6 +237,8 @@ def main():
                            help='Add joint/surface geometry for v2 generation')
     condition.add_argument('--surface-points', type=int, default=48)
     condition.add_argument('--radar-direction', type=float, nargs=3, default=[0.,0.,-1.])
+    condition.add_argument('--surface-velocity', action='store_true',
+                           help='Export the 22D surface-velocity condition for the matching checkpoint')
     args = parser.parse_args()
     if args.command == 'cache':
         prepare_cache(args.root, args.split, args.output, args.limit_per_split,
@@ -237,7 +246,7 @@ def main():
     else:
         export_condition(args.smpl, args.output, args.frame_index, args.fps,
                          args.window, args.radar_position, args.smpl_model,
-                         args.surface_points, args.radar_direction)
+                         args.surface_points, args.radar_direction, args.surface_velocity)
 
 
 if __name__ == '__main__':

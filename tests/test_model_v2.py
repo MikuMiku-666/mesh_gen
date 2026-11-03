@@ -27,6 +27,24 @@ def make_inputs(batch: int = 2):
     )
 
 
+def test_surface_motion_channels_reach_count_and_denoising_predictions():
+    torch.manual_seed(20261103)
+    model = SingleFrameGeneratorV2(ModelConfigV2(
+        window=3, width=24, blocks=1, heads=4, inducing=4,
+        max_points=9, diffusion_steps=16, surface_dim=22)).eval()
+    features, joints, old_surface = make_inputs(2)
+    surface = torch.cat([old_surface, torch.randn(2,48,4)], dim=-1).requires_grad_()
+    geometry = dict(joint_features=joints, surface_features=surface)
+    logits = model.count_logits(features, **geometry)
+    count_gradient = torch.autograd.grad(logits.square().sum(), surface)[0][...,18:]
+    prediction = model.predict_v(torch.randn(2,3,3), torch.tensor([2,8]), features,
+        torch.tensor([3,3]), torch.ones(2,3,dtype=torch.bool), **geometry)
+    denoising_gradient = torch.autograd.grad(prediction.square().sum(), surface)[0][...,18:]
+    for gradient in (count_gradient, denoising_gradient):
+        assert torch.isfinite(gradient).all()
+        assert gradient.abs().sum() > 0
+
+
 def test_condition_and_count_shapes_and_absolute_translation_invariance() -> None:
     model = make_model().eval()
     features, joints, surface = make_inputs(3)
