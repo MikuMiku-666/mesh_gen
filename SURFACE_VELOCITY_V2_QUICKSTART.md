@@ -1,6 +1,6 @@
 # 表面速度 V2：服务器快速指南
 
-本文用于运行 opt-in 的“增加表面速度条件”消融。它沿用现有 V2 的 SMPL、点云、划分和 train-only 归一化，只给 48 个表面锚点增加运动特征。完整基线与新版须使用独立缓存、输出目录和评测；不从旧 checkpoint 恢复。
+本文用于运行 opt-in 的“增加表面速度条件”消融。它沿用现有 V2 的 SMPL、点云、划分和 train-only 归一化，只给 48 个表面锚点增加运动特征。完整基线与新版须使用独立缓存和输出目录；新建实验不从18维旧 checkpoint 恢复。同一22维任务可以从自己的检查点续训，更新评测协议无需重新训练。
 
 已通过本机几何、速度方向、缺失历史、缓存隔离、训练/恢复/生成/评测测试。真实行走序列8帧复核中，本机新旧编码器的原有特征逐值一致；与服务器旧缓存的位置差异小于微米量级，法向存在小幅浮点差异。该检查不代表已完成新版全量缓存或训练，也不提供生成效果改善结论。
 
@@ -45,13 +45,16 @@ python -u -m radar_diffusion.train \
   --seed 1234 \
   --num-workers 4 \
   --eval-every 5000 \
-  --generation-eval-every 1000 \
-  --generation-eval-samples 32 \
+  --generation-eval-every 5000 \
+  --generation-eval-samples 128 \
+  --generation-eval-repeats 2 \
+  --generation-eval-seed 20261103 \
+  --generation-eval-cohort-seed 20261103 \
   --generation-eval-steps 50 \
   --ema-decay 0.999
 ```
 
-不要从 `runs/single_person_v2_full_b16` 或任何旧 `last.pt` 恢复。保持其他模型默认值：width 192、6 blocks、6 heads、32 inducing tokens、diffusion steps 默认值。训练样本量与步数以缓存和训练日志为准。
+新建22维表面速度实验时，不要从18维的 `runs/single_person_v2_full_b16` 恢复；同一22维缓存的任务可以从自己的 `last.pt` 续训，更新评测协议不要求从头训练。保持其他模型默认值：width 192、6 blocks、6 heads、32 inducing tokens、diffusion steps 默认值。训练样本量与步数以缓存和训练日志为准。
 
 ## 导出新动作条件并采样
 
@@ -81,10 +84,10 @@ python -m radar_diffusion.sample \
 
 ## 独立生成评测
 
-与已完成 baseline 的协议对齐：验证集128 个固定条件、每个条件独立采样2次、50 个扩散步、seed 20261103、batch size 8。新版的 best_generated 和 last checkpoint 都应分别评估。选定实验设置后再使用测试集。
+生成评测的口径、主指标和结果解释见[评测协议](EVALUATION_PROTOCOL_20261103.md)。训练内验证每5000步抽取128个固定条件、每条件采样2次，50个扩散步。验证 batch size 8、生成 seed 20261103 和 cohort seed 20261103 均固定；这些设置与训练 batch、学习率和训练 seed 独立。新版的 `best_generated.pt`、`best.pt` 和 `last.pt` 都应分别评估。选定实验设置后再使用测试集。
 
 ```bash
-for checkpoint in best_generated last; do
+for checkpoint in best_generated best_loss last; do
   python -u -m radar_diffusion.evaluate \
       --cache data_cache/single_person_v2_surface_velocity \
       --checkpoint "runs/single_person_v2_surface_velocity_b16/${checkpoint}.pt" \
@@ -94,12 +97,15 @@ for checkpoint in best_generated last; do
       --sample-steps 50 \
       --samples-per-condition 2 \
       --seed 20261103 \
+      --cohort-seed 20261103 \
       --device cuda \
       --output "analysis/surface_velocity_v2_val_${checkpoint}.json"
 done
 ```
 
-`evaluate` 的 `--max-examples 128` 以固定 seed 在各序列中按比例抽取条件，`--samples-per-condition 2` 才是每个条件的两次采样。更改 base seed 也会更改选中的条件；若额外重复种子实验，应对 baseline 和新版同时复评。相同 seed 在不同模型预测点数下不保证逐点初始噪声严格相同。训练内31条件的小验证组选出的 best_generated 只是候选，以独立扩展评测共同判断。
+独立评测可用 `--split val --max-examples 128 --samples-per-condition 2 --seed 20261103 --cohort-seed 20261103 --sample-steps 50 --batch-size 8`。`--cohort-seed` 固定按序列比例分层抽取的条件组；`--seed` 控制每个条件的生成噪声。训练内验证可用 `--validation-batch-size 8 --validation-seed 20261103` 固定验证损失口径。条件级生成 seed 由 base seed、sequence:frame 和 sample id 单独哈希得到，因此不依赖 batch 分组或之前条件生成了多少点；不同模型若预测点数 N 不同，不能保证逐点初始噪声完全相同。
+
+训练中断后如需采用新协议，使用相同输出目录恢复训练以载入新代码。协议变化会重置相应的 best 分数并将旧 best 归档为 `previous_protocol_before_step_*`，权重、优化器和训练进度保留。恢复后继续训练才会让新评测生效；已在运行的进程不会热切换。`best.pt` 是兼容旧命名的 loss 代理最优权重，`best_loss.pt` 明示同一含义；`best_generated.pt` 按新主指标选择；`last.pt` 是最新恢复点。最终训练 step 也参加同一选择。
 
 ## 证据边界
 

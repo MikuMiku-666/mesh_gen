@@ -12,6 +12,7 @@ import numpy as np
 import torch
 from torch.utils.data import Subset
 
+from radar_diffusion.evaluation_protocol import (stratified_indices, sample_condition, generation_summary, DEFAULT_SEED)
 from radar_diffusion.data import RadarFrameDataset
 from radar_diffusion.metrics import (
     F1_THRESHOLDS_M,
@@ -61,55 +62,7 @@ def empirical_count_w1(reference: Counter, generated: Counter) -> float | None:
     return float(distance)
 
 
-def _stratified_indices(dataset: RadarFrameDataset, limit: int, seed: int) -> list[int]:
-    """Select a seeded sample proportionally within sequences, not a prefix."""
-    total = len(dataset)
-    if limit <= 0 or limit >= total:
-        return list(range(total))
-    strata: list[tuple[int, int]] = []
-    start = 0
-    for end in dataset.cumulative:
-        if end > start:
-            strata.append((start, end))
-        start = end
-    if not strata:
-        return []
-
-    rng = np.random.default_rng(seed)
-    if limit < len(strata):
-        sizes = np.asarray([end - start for start, end in strata], dtype=np.float64)
-        probabilities = sizes / sizes.sum()
-        chosen = rng.choice(len(strata), size=limit, replace=False, p=probabilities)
-        selections = []
-        for stratum_id in chosen:
-            start, end = strata[int(stratum_id)]
-            selections.append(int(rng.integers(start, end)))
-        return sorted(selections)
-
-    sizes = np.asarray([end - start for start, end in strata], dtype=np.int64)
-    ideal = limit * sizes / sizes.sum()
-    allocation = np.minimum(np.floor(ideal).astype(np.int64), sizes)
-    allocation = np.maximum(allocation, 1)
-    while int(allocation.sum()) < limit:
-        available = np.flatnonzero(allocation < sizes)
-        if not len(available):
-            break
-        deficits = ideal[available] - allocation[available]
-        best = available[deficits == deficits.max()]
-        allocation[int(rng.choice(best))] += 1
-    while int(allocation.sum()) > limit:
-        available = np.flatnonzero(allocation > 1)
-        if not len(available):
-            available = np.flatnonzero(allocation > 0)
-        deficits = ideal[available] - allocation[available]
-        best = available[deficits == deficits.min()]
-        allocation[int(rng.choice(best))] -= 1
-
-    selections: list[int] = []
-    for (start, end), quota in zip(strata, allocation):
-        if quota:
-            selections.extend(rng.choice(np.arange(start, end), size=int(quota), replace=False).tolist())
-    return sorted(int(index) for index in selections)
+_stratified_indices = stratified_indices
 
 
 def _action_for_sequence(sequence: str) -> str:
@@ -173,6 +126,7 @@ def _metric_report(rows: list[dict[str, Any]], conditions: int,
         "metric_summary": summarize_metric_rows(rows),
         "by_sequence": _group_summaries(rows, "sequence"),
         "by_action": _group_summaries(rows, "action"),
+        "by_reference_count_bin": _group_summaries(rows, "reference_count_bin"),
         "by_smpl_th_quadrant": _group_summaries(rows, "quadrant"),
         "by_smpl_th_radar_distance_bin": _group_summaries(rows, "range_bin"),
         "strata_definition": {
@@ -216,9 +170,10 @@ def _parse_args(argv=None):
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--sample-steps", type=int, default=0,
                         help="Also sample autonomously for count/spatial diagnostics; 0 disables sampling")
-    parser.add_argument("--samples-per-condition", type=int, default=1,
+    parser.add_argument("--samples-per-condition", type=int, default=2,
                         help="Independent generated samples for each selected frame")
-    parser.add_argument("--seed", type=int, default=1234)
+    parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="Generation seed; independent of cohort selection")
+    parser.add_argument("--cohort-seed", type=int, default=DEFAULT_SEED, help="Fixed frame selection seed")
     parser.add_argument("--device", default="auto")
     parser.add_argument("--output", help="Optional JSON report path")
     return parser.parse_args(argv)
@@ -254,7 +209,8 @@ def main(argv=None) -> int:
         cache_radar_position if cache_radar_position is not None
         else saved_radar_position if saved_radar_position is not None
         else [0.0, 0.0, 2.1], dtype=np.float64)
-    radar_direction = np.asarray(index.get("radar_direction", [0.0, 0.0, -1.0]), dtype=np.float64)
+    radar_direction = np.asarray((index.get('geometry') or {}).get('radar_direction',
+        index.get("radar_direction", [0.0, 0.0, -1.0])), dtype=np.float64)
     cache_norm = index.get("normalization")
     if not _normalization_matches(checkpoint_norm, cache_norm):
         raise ValueError("Checkpoint and cache use different feature/XYZ normalization")
@@ -263,7 +219,7 @@ def main(argv=None) -> int:
     dataset = RadarFrameDataset(root, split=args.split)
     if len(dataset) == 0:
         raise ValueError(f"Cache split {args.split!r} contains no frames")
-    selected_indices = _stratified_indices(dataset, args.max_examples, args.seed)
+    selected_indices = _stratified_indices(dataset, args.max_examples, args.cohort_seed)
     if not selected_indices:
         raise ValueError("No frames selected for evaluation")
     evaluation_data = Subset(dataset, selected_indices)
@@ -287,9 +243,6 @@ def main(argv=None) -> int:
     centroid_diversity_by_condition: list[float] = []
     generated_centroids_by_condition: dict[str, list[np.ndarray]] = defaultdict(list)
     double_empty_pairs = one_empty_pairs = 0
-    sample_generators = ([make_generator(device, args.seed + 104729 * seed_id + 17)
-                          for seed_id in range(args.samples_per_condition)]
-                         if args.sample_steps else [])
     diffusion_generator = make_generator(device, args.seed + 7001)
     model_config = checkpoint.get("model_config", checkpoint.get("config", {}))
     if not isinstance(model_config, dict):
@@ -353,66 +306,35 @@ def main(argv=None) -> int:
                 scored += size
 
             if args.sample_steps:
-                sequence_names = batch["sequence"]
-                frame_indices = batch["frame_index"].detach().cpu().tolist()
-                centers = batch["center"].detach().cpu().numpy()
-                for sample_id, generator in enumerate(sample_generators):
-                    sample_result = model.sample(
-                        features, counts=None, steps=args.sample_steps,
-                        generator=generator, **geometry_kwargs,
-                    )
-                    predicted = sample_result["counts"].detach().long().cpu().tolist()
-                    for i in range(len(counts)):
-                        truth = int(counts[i].item())
-                        prediction = int(predicted[i])
+                for i in range(len(counts)):
+                    for sample_id in range(args.samples_per_condition):
+                        generated_norm, reference_norm, generated_world, row = sample_condition(
+                            model,batch,i,args.sample_steps,args.seed,sample_id,checkpoint_norm,
+                            radar_position,radar_direction)
+                        truth, prediction = row['reference_point_count'], row['generated_point_count']
                         reference_counts[truth] += 1
                         generated_counts[prediction] += 1
-                        absolute_error_sum += abs(prediction - truth)
-                        exact_count += int(prediction == truth)
-                        empty_count += int(prediction == 0)
+                        absolute_error_sum += abs(prediction-truth)
+                        exact_count += int(prediction==truth)
+                        empty_count += int(prediction==0)
                         sampled_examples += 1
-
-                        generated_norm = sample_result["points"][i][sample_result["mask"][i]]
-                        reference_norm = batch["points"][i][batch["mask"][i]]
-                        legacy_chamfer = chamfer_distance(generated_norm, reference_norm)
+                        legacy_chamfer = chamfer_distance(generated_norm,reference_norm)
                         if legacy_chamfer is None:
                             chamfer_skipped_empty += 1
                         else:
                             chamfer_sum += legacy_chamfer
                             chamfer_examples += 1
-
-                        center = np.asarray(centers[i], dtype=np.float64)
-                        generated_world = (generated_norm.detach().cpu().numpy().astype(np.float64)
-                                           * xyz_scale + center[None, :])
-                        reference_world = (reference_norm.detach().cpu().numpy().astype(np.float64)
-                                           * xyz_scale + center[None, :])
-                        spatial = evaluate_cloud_pair(
-                            generated_world, reference_world, radar_position, radar_direction)
-                        sequence = str(sequence_names[i])
-                        frame_index = int(frame_indices[i])
-                        condition_id = f"{sequence}:{frame_index}"
-                        quadrant, range_bin, center_radar_range = _spatial_strata(
-                            center, radar_position)
-                        row: dict[str, Any] = {
-                            "condition_id": condition_id,
-                            "sequence": sequence,
-                            "action": _action_for_sequence(sequence),
-                            "quadrant": quadrant,
-                            "range_bin": range_bin,
-                            "condition_smpl_th_radar_range_m": center_radar_range,
-                            "sample_id": sample_id,
-                            "generated_point_count": int(len(generated_norm)),
-                            "reference_point_count": int(len(reference_norm)),
-                        }
-                        row.update(spatial)
+                        center = batch['center'][i].detach().cpu().numpy().astype(np.float64)
+                        quadrant, range_bin, center_radar_range = _spatial_strata(center,radar_position)
+                        row.update(action=_action_for_sequence(row['sequence']),quadrant=quadrant,
+                                   range_bin=range_bin,condition_smpl_th_radar_range_m=center_radar_range)
                         metric_rows.append(row)
-                        if spatial["empty_match"] == 1.0 and spatial["chamfer_m"] is None:
+                        if row['empty_match']==1. and row['chamfer_m'] is None:
                             double_empty_pairs += 1
-                        elif spatial["empty_match"] == 0.0:
+                        elif row['empty_match']==0.:
                             one_empty_pairs += 1
                         if len(generated_world):
-                            generated_centroids_by_condition[condition_id].append(
-                                generated_world.mean(axis=0))
+                            generated_centroids_by_condition[row['condition_id']].append(generated_world.mean(axis=0))
             batches += 1
 
     for centroids in generated_centroids_by_condition.values():
@@ -442,11 +364,19 @@ def main(argv=None) -> int:
     spatial_report["samples_per_condition"] = args.samples_per_condition if args.sample_steps else 0
     diversity = np.asarray(centroid_diversity_by_condition, dtype=np.float64)
 
+    generated_protocol = generation_summary(metric_rows,args.sample_steps,args.seed,args.cohort_seed,args.split,
+        radar=radar_position,direction=radar_direction) if args.sample_steps else None
     report: dict[str, Any] = {
+        "generation_validation": generated_protocol,
+        "generation_selection_score": generated_protocol['selection_score'] if generated_protocol else None,
+        "generation_selection_metric": generated_protocol['selection_metric'] if generated_protocol else None,
+        "generation_protocol_fingerprint": generated_protocol['protocol_fingerprint'] if generated_protocol else None,
+        "evaluation_warning": "Loss proxies, condition averages and sequence macro scores have distinct meanings. Compare only identical generation protocol fingerprints.",
+        "cohort_seed": args.cohort_seed,
         "split": args.split,
         "examples_seen": seen,
         "selected_examples": len(selected_indices),
-        "selection_strategy": ("seeded proportional sampling within each sequence"
+        "selection_strategy": ("fixed cohort seed; proportional sampling within each sequence"
                                 if 0 < args.max_examples < len(dataset)
                                 else "full split in cache order"),
         "max_examples": args.max_examples,
@@ -518,7 +448,7 @@ def main(argv=None) -> int:
     }
     console = {k: v for k, v in report.items()
                if k not in {"true_count_histogram", "generated_count_histogram",
-                            "overflow_details_first_25", "spatial_metrics"}}
+                            "overflow_details_first_25", "spatial_metrics", "generation_validation"}}
     if args.output:
         console["report_file"] = str(args.output)
     print(json.dumps(console, indent=2, sort_keys=True, allow_nan=False))

@@ -1,0 +1,147 @@
+"""Selection and reporting use identical cohorts, repeats and RNG streams."""
+import copy
+import json
+
+import numpy as np
+import pytest
+import torch
+
+from radar_diffusion.data import collate_frames
+from radar_diffusion.evaluation_protocol import (stratified_indices, sample_condition,
+    generation_summary, condition_seed, DEFAULT_SEED)
+from radar_diffusion.quality import generation_validation
+from radar_diffusion.evaluate import main as evaluate_main
+from radar_diffusion.train import main as train_main, load_model_checkpoint
+from tools.compare_evaluations import compare_reports
+
+
+class ToyDataset:
+    def __init__(self):
+        self.cumulative=[(i+1)*10 for i in range(31)]
+    def __len__(self): return self.cumulative[-1]
+
+
+def test_budget_is_exact_not_rounded_down_to_one_frame_per_sequence():
+    dataset=ToyDataset()
+    chosen=stratified_indices(dataset,32,DEFAULT_SEED)
+    assert len(chosen)==len(set(chosen))==32
+    assert len({i//10 for i in chosen})==31
+    assert chosen==stratified_indices(dataset,32,DEFAULT_SEED)
+    assert chosen!=stratified_indices(dataset,32,DEFAULT_SEED+1)
+
+
+class VariableCountModel:
+    def sample(self,features,steps,generator):
+        count=int(features[0,0,0])
+        points=torch.randn(1,count,3,generator=generator)
+        return dict(points=points,mask=torch.ones(1,count,dtype=torch.bool),counts=torch.tensor([count]))
+
+
+def item(name,count):
+    return dict(features=torch.tensor([[float(count)]]),points=torch.zeros(1,3),
+                counts=torch.tensor(1),center=torch.zeros(3),sequence=name,frame_index=7)
+
+
+def test_per_condition_rng_survives_other_conditions_count_and_order_changes():
+    model=VariableCountModel()
+    batch=collate_frames([item('a',1),item('b',3)])
+    other=collate_frames([item('b',3),item('a',5)])
+    args=(2,DEFAULT_SEED,0,dict(xyz_scale=1.),[0,0,2.1],[0,0,-1])
+    _,_,first,row=sample_condition(model,batch,1,*args)
+    _,_,second,other_row=sample_condition(model,other,0,*args)
+    np.testing.assert_array_equal(first,second)
+    assert row['generation_seed']==other_row['generation_seed']
+    assert condition_seed(DEFAULT_SEED,'b:7',0)!=condition_seed(DEFAULT_SEED,'b:7',1)
+
+
+def test_sequence_macro_is_not_condition_macro_and_keeps_empty_success():
+    rows=[]
+    for sequence, identities, score in [('a',3,1.),('b',1,0.)]:
+        for i in range(identities):
+            for seed in range(2):
+                rows.append(dict(sequence=sequence,condition_id=f'{sequence}:{i}',sample_id=seed,
+                    reference_digest=str(i),reference_point_count=1,generated_point_count=1,
+                    count_absolute_error=0,selection_f1_10cm=score,f1_10cm=score))
+    summary=generation_summary(rows,2,DEFAULT_SEED,DEFAULT_SEED)
+    assert summary['selection_score']==.5
+    assert summary['spatial']['f1_10cm']['mean']==.75
+    assert summary['conditions']==4 and summary['generated_samples']==8
+    empty=item('empty',0); empty['points']=torch.empty(0,3); empty['counts']=torch.tensor(0)
+    _,_,_,row=sample_condition(VariableCountModel(),collate_frames([empty]),0,2,DEFAULT_SEED,0,
+                             dict(xyz_scale=1.),[0,0,2.1],[0,0,-1])
+    assert row['f1_10cm'] is None
+    assert row['selection_f1_10cm']==1.
+
+
+def test_online_offline_match_and_changed_protocol_archives_previous_champion(tmp_path,monkeypatch):
+    from test_cli import _write_cache,_TinyConfig,_TinyGenerator
+    from radar_diffusion import model as module
+    from radar_diffusion.data import RadarFrameDataset
+    monkeypatch.setattr(module,'ModelConfig',_TinyConfig)
+    monkeypatch.setattr(module,'SingleFrameGenerator',_TinyGenerator)
+    cache=tmp_path/'cache'; _write_cache(cache)
+    run=tmp_path/'run'
+    common=['--cache',str(cache),'--output',str(run),'--device','cpu','--batch-size','1',
+        '--width','8','--blocks','1','--heads','2','--inducing','2','--diffusion-steps','4',
+        '--eval-every','1','--generation-eval-every','1','--generation-eval-samples','2',
+        '--generation-eval-steps','2','--save-every','1','--no-progress']
+    train_main(common+['--steps','2'])
+    assert (run/'best_loss.pt').is_file()
+    champion=torch.load(run/'best_generated.pt',map_location='cpu',weights_only=False)
+    last=torch.load(run/'last.pt',map_location='cpu',weights_only=False)
+    rows=[json.loads(line) for line in (run/'metrics.jsonl').read_text().splitlines()]
+    generation=[r for r in rows if r['split']=='val_generation']
+    assert champion['best_generation_score']==max(r['selection_score'] for r in generation)
+    assert champion['step']==next(r['step'] for r in generation
+        if r['selection_score']==max(v['selection_score'] for v in generation))
+    assert champion['best_generation_score']>=generation[-1]['selection_score']
+    model,_,_=load_model_checkpoint(run/'last.pt',torch.device('cpu'))
+    online=generation_validation(model,RadarFrameDataset(cache,'val'),torch.device('cpu'),
+                                 samples=2,steps=2)
+    paths=[]
+    for batch_size in [1,3]:
+        output=tmp_path/f'eval_{batch_size}.json';paths.append(output)
+        evaluate_main(['--cache',str(cache),'--checkpoint',str(run/'last.pt'),
+            '--max-examples','2','--batch-size',str(batch_size),'--sample-steps','2',
+            '--output',str(output),'--device','cpu'])
+    a,b=[json.loads(p.read_text()) for p in paths]
+    for offline in [a['generation_validation'],b['generation_validation']]:
+        assert offline['protocol_fingerprint']==online['protocol_fingerprint']
+        assert offline['selection_score']==online['selection_score']
+        assert [{k:r[k] for k in online['condition_samples'][0]} for r in offline['condition_samples']] == online['condition_samples']
+    assert a['generation_validation']['condition_samples']==b['generation_validation']['condition_samples']
+    assert compare_reports([a,b])['paired_vs_first'][0]['sequence_macro_difference']==0.
+    mismatch=copy.deepcopy(b);mismatch['generation_validation']['protocol_fingerprint']='wrong'
+    with pytest.raises(ValueError,match='protocols differ'): compare_reports([a,mismatch])
+    with pytest.raises(ValueError,match='Legacy'): compare_reports([{},{}])
+    old_hash=last['best_generation_protocol']
+    train_main(common+['--steps','3','--resume',str(run/'last.pt'),'--generation-eval-repeats','3'])
+    archived=list(run.glob('best_generated.previous_protocol*.pt'))
+    assert len(archived)==1
+    old=torch.load(archived[0],map_location='cpu',weights_only=False)
+    new=torch.load(run/'last.pt',map_location='cpu',weights_only=False)
+    assert old['best_generation_protocol']==old_hash
+    assert new['best_generation_protocol']!=old_hash
+    assert new['step']==3
+
+
+@pytest.mark.parametrize('interval,expected_step',[(1,1),(3,2)])
+def test_final_checkpoint_participates_but_never_overwrites_better_champion(tmp_path,monkeypatch,interval,expected_step):
+    from test_cli import _write_cache,_TinyConfig,_TinyGenerator
+    from radar_diffusion import model as module, quality
+    monkeypatch.setattr(module,'ModelConfig',_TinyConfig)
+    monkeypatch.setattr(module,'SingleFrameGenerator',_TinyGenerator)
+    scores=iter([.8,.2])
+    monkeypatch.setattr(quality,'generation_validation',lambda *a,**k:
+        dict(selection_score=next(scores),protocol_fingerprint='fixed_test_protocol'))
+    cache=tmp_path/'cache';_write_cache(cache)
+    run=tmp_path/'run'
+    train_main(['--cache',str(cache),'--output',str(run),'--device','cpu','--steps','2',
+        '--width','8','--blocks','1','--heads','2','--inducing','2','--diffusion-steps','4',
+        '--eval-every','0','--generation-eval-every',str(interval),
+        '--generation-eval-steps','2','--no-progress'])
+    best=torch.load(run/'best_generated.pt',map_location='cpu',weights_only=False)
+    last=torch.load(run/'last.pt',map_location='cpu',weights_only=False)
+    assert best['step']==expected_step
+    assert best['best_generation_score']==.8
+    assert last['step']==2

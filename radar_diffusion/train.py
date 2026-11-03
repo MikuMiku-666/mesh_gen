@@ -23,6 +23,7 @@ from torch.utils.data import DataLoader
 
 from radar_diffusion.data import RadarFrameDataset, collate_frames
 from radar_diffusion.sampling import FullEpochBatchSampler
+from radar_diffusion.evaluation_protocol import DEFAULT_SEED
 
 
 def resolve_device(spec: str) -> torch.device:
@@ -382,7 +383,12 @@ def _parse_args(argv=None):
                         help='v2 default .999, legacy default off; 0 disables EMA')
     parser.add_argument('--generation-eval-every', type=int,
                         help='v2 default follows eval-every; legacy default off; 0 disables')
-    parser.add_argument('--generation-eval-samples', type=int, default=32)
+    parser.add_argument('--generation-eval-samples', type=int, default=128)
+    parser.add_argument('--generation-eval-repeats', type=int, default=2)
+    parser.add_argument('--generation-eval-seed', type=int, default=DEFAULT_SEED)
+    parser.add_argument('--generation-eval-cohort-seed', type=int, default=DEFAULT_SEED)
+    parser.add_argument('--validation-batch-size', type=int, default=8)
+    parser.add_argument('--validation-seed', type=int, default=DEFAULT_SEED)
     parser.add_argument('--generation-eval-steps', type=int, default=50)
     parser.add_argument("--blocks", type=int)
     parser.add_argument("--heads", type=int)
@@ -408,7 +414,7 @@ def main(argv=None) -> int:
             or (args.epochs is not None and args.epochs < 1)
             or args.batch_size < 1 or args.lr <= 0):
         raise ValueError("steps must be nonnegative; epochs, batch-size and lr must be positive")
-    if args.num_workers < 0 or args.eval_every < 0 or args.save_every < 1:
+    if args.num_workers < 0 or args.eval_every < 0 or args.save_every < 1 or args.validation_batch_size < 1:
         raise ValueError("num-workers/eval-every must be nonnegative and save-every positive")
     seed_everything(args.seed)
     device = resolve_device(args.device)
@@ -526,7 +532,7 @@ def main(argv=None) -> int:
     validation_model = ema_model if ema_model is not None else model
     generation_every = (args.generation_eval_every if args.generation_eval_every is not None
                          else args.eval_every if is_v2 else 0)
-    if generation_every < 0 or args.generation_eval_samples < 1 or args.generation_eval_steps < 1:
+    if generation_every < 0 or args.generation_eval_samples < 1 or args.generation_eval_steps < 1 or args.generation_eval_repeats < 1:
         raise ValueError('Invalid generation validation settings')
     if generation_every and args.generation_eval_steps > model.config.diffusion_steps:
         raise ValueError('Generation sampling steps exceed diffusion schedule')
@@ -563,11 +569,21 @@ def main(argv=None) -> int:
     if (args.eval_every or generation_every) and index.get("splits", {}).get("val"):
         val_data = RadarFrameDataset(root, split="val")
         if len(val_data):
-            val_loader = _loader(val_data, args.batch_size, args.num_workers, device)
+            val_loader = _loader(val_data, args.validation_batch_size, args.num_workers, device)
     if not partial and val_loader is None and args.eval_every:
         print("No validation frames found; best.pt will not be produced.", file=sys.stderr)
 
+    loss_validation_protocol = dict(version='loss_proxy_v2_fixed_batch',batch_size=args.validation_batch_size,
+        seed=args.validation_seed,weight_source='ema' if ema_model is not None else 'online')
+    generation_settings = dict(conditions=args.generation_eval_samples,repeats=args.generation_eval_repeats,
+        steps=args.generation_eval_steps,seed=args.generation_eval_seed,cohort_seed=args.generation_eval_cohort_seed)
     config_record = {
+        'loss_validation_protocol': loss_validation_protocol,
+        'generation_evaluation_settings': generation_settings,
+        'checkpoint_meanings': {'best.pt':'legacy alias of best_loss.pt: minimum loss proxy',
+            'best_loss.pt':'minimum full-validation loss proxy, not generation champion',
+            'best_generated.pt':'maximum fixed generation protocol sequence macro empty-aware F1@10cm',
+            'last.pt':'latest resumable state; participates in final generation selection'},
         "model_config": asdict(model.config),
         "normalization": normalization,
         "normalization_source": normalization_source,
@@ -596,6 +612,13 @@ def main(argv=None) -> int:
     best_generation_score = float(checkpoint.get('best_generation_score',-math.inf)) if args.resume else -math.inf
     if not (output/'best_generated.pt').exists():
         best_generation_score = -math.inf
+    best_generation_protocol = checkpoint.get('best_generation_protocol') if args.resume else None
+    best_loss_protocol = (checkpoint.get('best_loss_protocol',checkpoint.get('loss_validation_protocol'))
+                          if args.resume else None)
+    loss_protocol_changed = bool(args.resume and best_loss_protocol != loss_validation_protocol)
+    if loss_protocol_changed:
+        best_score = math.inf
+        print('Loss validation protocol changed: resetting proxy best score; previous champion is archived on replacement.', flush=True)
     diffusion_generator = make_generator(device, args.seed + 9001)
     if args.resume and checkpoint.get("diffusion_generator_rng_state") is not None:
         diffusion_generator.set_state(checkpoint["diffusion_generator_rng_state"].cpu())
@@ -618,6 +641,11 @@ def main(argv=None) -> int:
             "train_sampler_state": train_sampler.state_dict(),
             "training_plan": training_plan,
             "best_score": best_score,
+            'best_generation_protocol': best_generation_protocol,
+            'loss_validation_protocol': loss_validation_protocol,
+            'best_loss_protocol': best_loss_protocol,
+            'generation_evaluation_settings': generation_settings,
+            'checkpoint_meanings': config_record['checkpoint_meanings'],
             'best_generation_score': best_generation_score,
             "arguments": vars(args),
             "cache_manifest": manifest,
@@ -635,6 +663,43 @@ def main(argv=None) -> int:
             "rng_state": _rng_snapshot(),
             "diffusion_generator_rng_state": diffusion_generator.get_state(),
         }
+
+    def archive_champion(path, step):
+        if path.exists():
+            destination = path.with_name(f'{path.stem}.previous_protocol_before_step_{step}.pt')
+            suffix = 1
+            while destination.exists():
+                destination = path.with_name(f'{path.stem}.previous_protocol_before_step_{step}_{suffix}.pt')
+                suffix += 1
+            path.replace(destination)
+
+    def save_loss_best(step):
+        nonlocal loss_protocol_changed, best_loss_protocol
+        if loss_protocol_changed:
+            for name in ('best.pt','best_loss.pt'):
+                archive_champion(output/name,step)
+            loss_protocol_changed = False
+        best_loss_protocol = loss_validation_protocol
+        payload = make_checkpoint(step)
+        _atomic_torch_save(payload,output/'best_loss.pt')
+        _atomic_torch_save(payload,output/'best.pt')
+
+    def consider_generation(step, quality, stream):
+        nonlocal best_generation_protocol, best_generation_score
+        if not quality or quality['selection_score'] is None or partial:
+            return
+        fingerprint = quality['protocol_fingerprint']
+        if best_generation_protocol != fingerprint:
+            previous = best_generation_protocol
+            archive_champion(output/'best_generated.pt',step)
+            best_generation_protocol = fingerprint
+            best_generation_score = -math.inf
+            _write_json_line(stream,dict(split='selection_protocol_changed',step=step,
+                previous_protocol=previous,new_protocol=fingerprint,
+                note='Old scores are not comparable; champion archived and selection restarted.'))
+        if math.isfinite(quality['selection_score']) and quality['selection_score'] > best_generation_score:
+            best_generation_score = quality['selection_score']
+            _atomic_torch_save(make_checkpoint(step),output/'best_generated.pt')
 
     step = start_step
     last_eval_step = start_step
@@ -693,7 +758,7 @@ def main(argv=None) -> int:
 
             if val_loader is not None and args.eval_every and step % args.eval_every == 0:
                 measured = validation_metrics(validation_model, val_loader, max_points, device,
-                                              args.seed + 7001, show_progress=not args.no_progress)
+                                              args.validation_seed, show_progress=not args.no_progress)
                 event = {"step": step, "split": "val",
                          "validation_scope": "partial" if partial else "full",
                          **(measured or {})}
@@ -702,7 +767,7 @@ def main(argv=None) -> int:
                     if not partial and math.isfinite(measured["selection_score"]):
                         if measured["selection_score"] < best_score:
                             best_score = measured["selection_score"]
-                            _atomic_torch_save(make_checkpoint(step), output / "best.pt")
+                            save_loss_best(step)
                 last_eval_step = step
                 tqdm.write(f"step {step}: train loss={train_event.get('loss', float('nan')):.6g}; "
                            f"val={measured}")
@@ -710,14 +775,12 @@ def main(argv=None) -> int:
             if generation_every and val_data is not None and step % generation_every == 0:
                 from .quality import generation_validation
                 quality = generation_validation(validation_model,val_data,device,
-                    args.generation_eval_samples,args.generation_eval_steps,args.seed+8101)
+                    args.generation_eval_samples,args.generation_eval_steps,args.generation_eval_seed,
+                    repeats=args.generation_eval_repeats,cohort_seed=args.generation_eval_cohort_seed)
                 _write_json_line(stream,dict(step=step,split='val_generation',partial=partial,**(quality or {})))
-                if quality and quality['selection_score'] is not None:
-                    if not partial and quality['selection_score'] > best_generation_score:
-                        best_generation_score=quality['selection_score']
-                        _atomic_torch_save(make_checkpoint(step),output/'best_generated.pt')
+                consider_generation(step,quality,stream)
                 last_generation_step=step
-                tqdm.write(f"step {step}: generated validation F1@10cm={quality['selection_score'] if quality else None}")
+                tqdm.write(f"step {step}: generated validation sequence-macro empty-aware F1@10cm={quality['selection_score'] if quality else None}")
 
             if step % args.save_every == 0 or train_sampler.batch_in_epoch == 0:
                 _atomic_torch_save(make_checkpoint(step), output / "last.pt")
@@ -726,7 +789,7 @@ def main(argv=None) -> int:
         if (val_loader is not None and args.eval_every and final_step > start_step
                 and last_eval_step != final_step):
             measured = validation_metrics(validation_model, val_loader, max_points, device,
-                                          args.seed + 7001, show_progress=not args.no_progress)
+                                          args.validation_seed, show_progress=not args.no_progress)
             _write_json_line(stream, {
                 "step": final_step, "split": "val",
                 "validation_scope": "partial" if partial else "full",
@@ -736,16 +799,15 @@ def main(argv=None) -> int:
                     and math.isfinite(measured["selection_score"])
                     and measured["selection_score"] < best_score):
                 best_score = measured["selection_score"]
-                _atomic_torch_save(make_checkpoint(final_step), output / "best.pt")
+                save_loss_best(final_step)
             tqdm.write(f"step {final_step}: final val={measured}")
         if generation_every and val_data is not None and final_step > start_step and last_generation_step != final_step:
             from .quality import generation_validation
             quality=generation_validation(validation_model,val_data,device,
-                args.generation_eval_samples,args.generation_eval_steps,args.seed+8101)
+                args.generation_eval_samples,args.generation_eval_steps,args.generation_eval_seed,
+                    repeats=args.generation_eval_repeats,cohort_seed=args.generation_eval_cohort_seed)
             _write_json_line(stream,dict(step=final_step,split='val_generation',partial=partial,**(quality or {})))
-            if quality and quality['selection_score'] is not None and not partial and quality['selection_score']>best_generation_score:
-                best_generation_score=quality['selection_score']
-                _atomic_torch_save(make_checkpoint(final_step),output/'best_generated.pt')
+            consider_generation(final_step,quality,stream)
         _atomic_torch_save(make_checkpoint(final_step), output / "last.pt")
     print(f"Training stopped at step {target_step}; complete epochs={train_sampler.epoch}, "
           f"batches into next epoch={train_sampler.batch_in_epoch}; artifacts: {output}")
