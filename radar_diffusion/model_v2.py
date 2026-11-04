@@ -635,15 +635,27 @@ class SingleFrameGeneratorV2(nn.Module):
         *,
         joint_features: Optional[Tensor] = None,
         surface_features: Optional[Tensor] = None,
+        count_uniform: Optional[Tensor] = None,
+        initial_noise: Optional[Tensor] = None,
     ) -> dict[str, Tensor]:
-        """Sample counts (if omitted) and points with v-parameterized DDIM."""
+        """Sample counts and points with DDIM, optionally supplying randomness."""
         condition = self._prepare_condition(features, joint_features, surface_features)
         if isinstance(steps, bool) or not isinstance(steps, int):
             raise TypeError("steps must be an integer")
         if steps < 1 or steps > self.config.diffusion_steps:
             raise ValueError(f"steps must be between 1 and {self.config.diffusion_steps}")
         batch = features.shape[0]
-        if counts is None:
+        if count_uniform is not None:
+            if counts is not None:
+                raise ValueError('count_uniform and counts are mutually exclusive')
+            if (count_uniform.shape != (batch,) or not count_uniform.is_floating_point()
+                    or not bool(((count_uniform >= 0) & (count_uniform < 1)).all())):
+                raise ValueError('count_uniform must contain one value in [0, 1) per item')
+            cdf = self.count_head(condition.count_feature).double().softmax(dim=-1).cumsum(-1)
+            cdf[:, -1] = 1.0
+            uniform = count_uniform.to(device=features.device, dtype=cdf.dtype)
+            counts = torch.searchsorted(cdf, uniform[:, None].contiguous(), right=True).squeeze(-1)
+        elif counts is None:
             probabilities = self.count_head(condition.count_feature).softmax(dim=-1)
             sampling_device = (
                 probabilities.device if generator is None else torch.device(generator.device)
@@ -655,12 +667,21 @@ class SingleFrameGeneratorV2(nn.Module):
             counts = self._validate_counts(counts, batch, features.device)
 
         max_count = int(counts.max().item())
+        if initial_noise is not None:
+            if (initial_noise.ndim != 3 or initial_noise.shape[0] != batch
+                    or initial_noise.shape[1] < max_count or initial_noise.shape[2] != 3
+                    or not initial_noise.is_floating_point()
+                    or not bool(torch.isfinite(initial_noise).all())):
+                raise ValueError('initial_noise must be finite with shape [B, at least max_count, 3]')
         mask = torch.arange(max_count, device=features.device).unsqueeze(0) < counts.unsqueeze(1)
         points = features.new_zeros((batch, max_count, 3))
         if max_count == 0:
             return {"counts": counts, "points": points, "mask": mask}
 
-        points = self._randn((batch, max_count, 3), features.device, features.dtype, generator)
+        if initial_noise is None:
+            points = self._randn((batch, max_count, 3), features.device, features.dtype, generator)
+        else:
+            points = initial_noise[:, :max_count].to(features)
         points = points.masked_fill(~mask.unsqueeze(-1), 0.0)
         if steps == 1:
             timesteps = [self.config.diffusion_steps - 1]

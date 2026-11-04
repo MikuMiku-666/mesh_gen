@@ -48,6 +48,24 @@ python -m pip install imageio-ffmpeg
 
 A、B 在每一帧使用不同种子独立采样，点数由模型自行预测，生成过程不提供 GT 点数。用 `--seed` 改变整组结果；相同设置可复现相同采样条件。当前模型仍是单帧生成：相邻帧也独立采样，没有额外的时间平滑，因此视频可以直接观察逐帧波动。
 
+本次 21 种动作、27 段测试视频的用户观察，以及验证集诊断和无需训练的相关采样对照命令，见 [V3 视频观察与时间连续性诊断记录](TEMPORAL_CONTINUITY_FINDINGS_20261103.md)。正式诊断结果待服务器运行。
+
+## 批量覆盖测试集动作
+
+`tools/render_sequence_batch.py` 对指定划分的每条序列选取一段连续片段，覆盖该划分中全部动作和受试者。默认每段 150 帧，选择 SMPL 关节旋转变化总量最大的有效连续区间（同分取最早），不根据生成效果或雷达点云密度筛选。该选择适合查看活跃动作，不代表随机抽样的测试集指标。
+
+```bash
+python tools/render_sequence_batch.py \
+  --cache data_cache/single_person_v2_surface_velocity \
+  --checkpoint runs/single_person_v3/best_generated.pt \
+  --data-root dataset_compact \
+  --smpl-model assets/smpl/SMPL_NEUTRAL.pkl \
+  --split test --frames 150 --steps 50 --device cuda \
+  --output-dir runs/single_person_v3/videos/test_actions
+```
+
+加 `--plan-only` 只保存 `manifest.json` 选段清单，不启动生成。默认串行，可按显存和 CPU 余量加 `--workers 3` 并行生成。每段视频有独立 `.log`；重复运行同一命令可跳过已完成项。编码失败但已保存 NPZ 时会使用 `--render-only` 恢复；存在其他部分产物时保留现场并标记失败，避免覆盖。输出目录和日志均在 Git 忽略的 `runs/` 下。
+
 ## 换角度，无需重新生成
 
 ```bash
