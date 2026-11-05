@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import math
 from pathlib import Path
@@ -63,6 +64,16 @@ def innovations(seed, sequence, frame, repeats, max_points):
 
 def ar_step(previous, innovation, rho):
     return innovation if previous is None else rho * previous + math.sqrt(1 - rho**2) * innovation
+
+
+def sampling_modes(args):
+    configs = {mode: dict(count=mode in ('count', 'both'),
+                          noise=mode in ('noise', 'both'), rho=args.rho)
+               for mode in dict.fromkeys(['independent', *args.modes])}
+    for rho in getattr(args, 'noise_rhos', None) or []:
+        name = 'noise_rho_' + str(float(rho)).replace('.', 'p')
+        configs[name] = dict(count=False, noise=True, rho=rho)
+    return configs
 
 
 def cloud_stats(points, anchors, radius):
@@ -204,13 +215,14 @@ def plot_clip(path, times, truth, generated, auxiliary, region_count):
 def run_clip(args, out, model, dataset, clip, indices, times, device, scale, radar, direction):
     sequence = clip['sequence']
     name = f"{sequence}_{clip['start_frame']}"
-    modes = list(dict.fromkeys(['independent', *args.modes]))
+    configs = sampling_modes(args)
+    modes = list(configs)
     clouds = {mode: [] for mode in modes}
     stats = {mode: [] for mode in modes}
     quality = {mode: [] for mode in modes}
     truth, truth_stats, auxiliary, frame_ids, surface_world = [], [], [], [], []
     translations, joint_velocities, surface_velocities = [], [], []
-    count_state = point_state = None
+    states = {mode: (None, None) for mode in modes}
     radius = model.config.local_radius_m
     for index in tqdm(indices, desc=name, unit='frame'):
         item = dataset[index]
@@ -236,12 +248,14 @@ def run_clip(args, out, model, dataset, clip, indices, times, device, scale, rad
                                condition.occupancy_logits[0].sigmoid().cpu().numpy(),
                                item['surface_features'][:, 21].numpy()])
         count_i, point_i = innovations(args.seed, sequence, fid, args.repeats, model.config.max_points)
-        count_state = ar_step(count_state, count_i, args.rho) if any(m in modes for m in ('count', 'both')) else count_i
-        point_state = ar_step(point_state, point_i, args.rho) if any(m in modes for m in ('noise', 'both')) else point_i
-        for mode in modes:
-            uniforms = ndtr(count_state if mode in ('count', 'both') else count_i)
+        for mode, config in configs.items():
+            previous_count, previous_points = states[mode]
+            count_state = ar_step(previous_count, count_i, config['rho']) if config['count'] else count_i
+            point_state = ar_step(previous_points, point_i, config['rho']) if config['noise'] else point_i
+            states[mode] = count_state, point_state
+            uniforms = ndtr(count_state)
             uniforms = torch.from_numpy(np.minimum(uniforms, np.nextafter(1., 0.)))
-            noise = torch.from_numpy(point_state if mode in ('noise', 'both') else point_i)
+            noise = torch.from_numpy(point_state)
             frame_stats = []
             for start in range(0, args.repeats, args.batch_size):
                 end = min(start+args.batch_size, args.repeats)
@@ -307,6 +321,31 @@ def macro(reports):
     return {key: summary(values) for key, values in aggregate.items()}
 
 
+def write_tradeoffs(path, reports, configs):
+    rows = []
+    for report in reports:
+        for mode, result in report['modes'].items():
+            for lag, reference in report['reference_temporal'].items():
+                errors = result['temporal_vs_gt'][lag]
+                quality = result['per_frame_vs_gt']
+                rows.append(dict(
+                    sequence=report['clip']['sequence'], start_frame=report['clip']['start_frame'],
+                    mode=mode, lag=int(lag),
+                    count_rho=configs[mode]['rho'] if configs[mode]['count'] else 0.,
+                    noise_rho=configs[mode]['rho'] if configs[mode]['noise'] else 0.,
+                    gt_centroid_step_m=reference['centroid_shift_m']['mean'],
+                    generated_centroid_step_m=result['temporal'][lag]['centroid_shift_m']['mean'],
+                    centroid_step_w1_m=errors['centroid_shift_m']['change_distribution_w1'],
+                    local_mass_step_w1=errors['region_mass_tv']['change_distribution_w1'],
+                    world_mass_10cm_step_w1=errors['world_mass_tv_10cm']['change_distribution_w1'],
+                    f1_10cm=quality['f1_10cm']['mean'], chamfer_m=quality['chamfer_m']['mean']))
+    if rows:
+        with path.open('w', newline='', encoding='utf-8-sig') as stream:
+            writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cache', required=True)
@@ -322,12 +361,16 @@ def main(argv=None):
     parser.add_argument('--cpu-threads', type=int, default=2)
     parser.add_argument('--modes', nargs='+', choices=MODES, default=['independent'])
     parser.add_argument('--rho', type=float, default=.8, help='Adjacent-frame Gaussian latent correlation')
+    parser.add_argument('--noise-rhos', type=float, nargs='+',
+                        help='Add coordinate-noise-only branches sharing one independent baseline')
     parser.add_argument('--plan-only', action='store_true')
     args = parser.parse_args(argv)
     if min(args.frames, args.repeats) < 2 or min(args.batch_size, args.steps, args.cpu_threads) < 1:
         parser.error('frames/repeats must be >= 2 and batch-size/steps/cpu-threads >= 1')
     if not 0 <= args.rho < 1:
         parser.error('rho must be in [0, 1)')
+    if any(not 0 <= rho < 1 for rho in args.noise_rhos or []):
+        parser.error('noise-rhos must all be in [0, 1)')
     torch.set_num_threads(args.cpu_threads)
     dataset = RadarFrameDataset(args.cache, 'val')
     clips = plan_clips(dataset, args.clip or DEFAULT_CLIPS, args.frames)
@@ -335,7 +378,8 @@ def main(argv=None):
     if len(set(names)) != len(names):
         parser.error('duplicate clips')
     out = Path(args.output)
-    plan = dict(arguments=vars(args), split='val', modes=list(dict.fromkeys(['independent', *args.modes])),
+    plan = dict(arguments=vars(args), split='val', modes=list(sampling_modes(args)),
+                mode_parameters=sampling_modes(args),
                 clips=[c for c, _, _ in clips], reference_distribution_standard=reference_distribution_standard(),
                 sampling='Matched independent innovations across modes; stationary Gaussian AR(1) by frame for selected streams; categorical inverse CDF and fixed-width noise prefix; state resets per clip.',
                 array_layout='clouds and offsets flattened frame-major then draw; statistics are N, centroid XYZ, local counts, local fractions; last region unmatched. Auxiliary is N mean, N variance, expected local counts, occupancy probabilities, surface radial velocity.')
@@ -355,6 +399,7 @@ def main(argv=None):
         reports = [run_clip(args, out, model, dataset, clip, indices, times, device, scale, radar, direction)
                    for clip, indices, times in clips]
         write_json(out/'summary.json', dict(plan=plan, sequence_macro=macro(reports), clips=reports))
+        write_tradeoffs(out/'tradeoffs.csv', reports, sampling_modes(args))
     print(out.resolve())
     return 0
 

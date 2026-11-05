@@ -150,6 +150,38 @@ python -u tools/diagnose_temporal_continuity.py \
 
 查看 `independent_squared_change` 可以比较独立采样方差和校正后的均值变化。`temporal_vs_gt` 按匹配帧对报告生成与 GT 的增量差及增量分布的 W1，`per_frame_vs_gt` 则保留点数误差、位置、覆盖和密度统计。用这两组结果一起判断相关采样，单独降低帧间变化幅度不足以判定改进。`sequence_macro` 对序列等权汇总，逐片段报告保留有效与跳过的统计数。
 
+### 6.1 坐标噪声关联强度对照（2026-11-05）
+
+此前 `rho=0.8` 的复核显示，局部占比及多尺度世界网格的短时变化更接近 GT，同时存在质心位移偏小的取舍。下一轮固定片段、种子、权重及采样步数，对照 0.2、0.4、0.6、0.8，观察较弱关联的局部收益与质心幅度。较弱关联是否更合适需要实测。
+
+`--noise-rhos` 已支持同一次运行中的多个坐标噪声分支。独立基线只生成一次，各噪声分支共享点数和随机创新，每个分支维护自己的时间状态。`--rho` 继续供原有 `count/noise/both` 分支使用。
+
+在服务器项目根目录运行下列命令。显式起点沿用第一轮三段验证片段，固定每段 120 帧和 8 次重复，共生成 14400 份点云。
+
+```bash
+python -u tools/diagnose_temporal_continuity.py \
+  --cache data_cache/single_person_v2_surface_velocity \
+  --checkpoint runs/single_person_v3/best_generated.pt \
+  --output runs/single_person_v3/temporal_noise_rho_sweep_v1 \
+  --clip normal_fzz_people1_fast_move_walking_001:1086 \
+  --clip normal_sjy_people1_fast_move_waving_001:1751 \
+  --clip fall_fzz_people1_fast_move_frontfall_001:224 \
+  --device cuda --frames 120 --repeats 8 --steps 50 --batch-size 4 \
+  --modes independent --noise-rhos 0.2 0.4 0.6 0.8
+```
+
+输出包含 `tradeoffs.csv`，每行对应一段片段、一个分支及一个时间间隔。重点对照 `local_mass_step_w1`、`world_mass_10cm_step_w1` 和 `centroid_step_w1_m`，并核对 GT 与生成的平均质心位移、F1 和 Chamfer。W1 表示变化分布与 GT 的距离，候选应同时保留局部分布收益和适当的质心幅度。逐片段及 1、2、5 帧结果一起看，避免序列平均掩盖某个动作或时间尺度的退化。
+
+分支名称形如 `noise_rho_0p4`，具体参数记录在 `plan.json` 的 `mode_parameters` 中。脚本保留完整逐片段 JSON、NPZ 和曲线，汇总采用序列等权方式，不自动合成为冠军分数。
+
+新增回归测试覆盖零关联强度与独立采样相同、噪声强度扫描共享点数、`rho=0.8` 与原 `noise` 分支一致，以及旧分支配置。同步代码后可先在服务器执行。
+
+```bash
+python -m pytest -q tests/test_temporal_sampling.py tests/test_model_v2.py tests/test_model_v3.py
+```
+
+本次更新仅完成实现与静态检查，测试及新的参数扫描待服务器执行。
+
 ## 7. 相关入口
 
 - [连续序列视频与批量生成说明](SEQUENCE_VIDEO_QUICKSTART.md)
