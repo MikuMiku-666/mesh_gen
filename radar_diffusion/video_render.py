@@ -141,12 +141,17 @@ def _parse_metadata(data: Mapping[str, Any]) -> dict[str, Any]:
     n_samples = metadata_integer("n_samples", minimum=0)
     if n_samples != 2:
         raise ValueError("metadata.n_samples must be 2 (generated samples A and B)")
+    generated_labels = raw.get("generated_labels", ["Generated A", "Generated B"])
+    if (not isinstance(generated_labels, (list, tuple)) or len(generated_labels) != 2
+            or any(not isinstance(label, str) or not label for label in generated_labels)):
+        raise ValueError("metadata.generated_labels must contain two nonempty strings")
     radar = _coordinate_array(raw.get("radar_position_m"), "metadata.radar_position_m", (3,))
     return {
         "sequence": sequence,
         "checkpoint_step": checkpoint_step,
         "seed": seed,
         "n_samples": n_samples,
+        "generated_labels": list(generated_labels),
         "radar_position_m": radar,
     }
 
@@ -192,8 +197,12 @@ def _validate_data(data: Mapping[str, Any]) -> dict[str, Any]:
         point_count=len(generated_points),
     )
     metadata = _parse_metadata(data)
+    bounds_raw = data.get("bounds_points")
+    bounds_points = (_coordinate_array(bounds_raw, "bounds_points", (None, 3))
+                     if bounds_raw is not None else np.empty((0, 3)))
 
-    all_bounds_parts = [vertices.reshape(-1, 3), gt_points, generated_points, metadata["radar_position_m"][None, :]]
+    all_bounds_parts = [vertices.reshape(-1, 3), gt_points, generated_points, bounds_points,
+                        metadata["radar_position_m"][None, :]]
     nonempty = [part for part in all_bounds_parts if len(part)]
     combined = np.concatenate(nonempty, axis=0)
     minimum = combined.min(axis=0)
@@ -474,10 +483,11 @@ def render_video(
             meshes[2].set_verts(frame_mesh)
             bones[2].set_segments(frame_bones)
             counts = [len(cloud) for cloud in clouds]
+            generated_labels = validated["metadata"]["generated_labels"]
             panel_labels = (
                 f"GT | N = {counts[0]}",
-                f"Generated A | N = {counts[1]}",
-                f"Generated B | N = {counts[2]}",
+                f"{generated_labels[0]} | N = {counts[1]}",
+                f"{generated_labels[1]} | N = {counts[2]}",
             )
             for panel_index, (axis, cloud, label) in enumerate(zip(axes, clouds, panel_labels)):
                 _update_scatter(cloud_artists[panel_index], cloud)
@@ -582,7 +592,7 @@ def render_video(
             "n_samples": validated["metadata"]["n_samples"],
             "radar_position_m": radar.tolist(),
             "coordinate_space": "absolute world coordinates in meters; z-up",
-            "panels": ["GT", "Generated A", "Generated B"],
+            "panels": ["GT", *validated["metadata"]["generated_labels"]],
             "fps": frame_rate,
             "fps_source": "explicit" if fps is not None else "median timestamp interval",
             "frame_count": len(timestamps),

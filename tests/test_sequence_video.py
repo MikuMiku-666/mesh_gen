@@ -44,6 +44,19 @@ def test_video_bounds_retain_isolated_returns_and_shared_world_scale():
         with pytest.raises(ValueError):_validate_data(bad)
 
 
+def test_video_labels_and_optional_shared_bounds():
+    data=tiny_video_data()
+    metadata=json.loads(str(data['metadata']))
+    metadata['generated_labels']=['Independent','AR(1) rho=0.4']
+    data['metadata']=np.asarray(json.dumps(metadata))
+    data['bounds_points']=np.array([[12.,-8.,7.]])
+    validated=_validate_data(data)
+    assert validated['metadata']['generated_labels']==['Independent','AR(1) rho=0.4']
+    assert validated['world_bounds_max'][0]==12 and validated['world_bounds_min'][1]==-8
+    bad=dict(data);bad['bounds_points']=np.array([[np.nan,0,0]])
+    with pytest.raises(ValueError,match='bounds_points'):_validate_data(bad)
+
+
 def test_encoding_failure_leaves_no_fake_video_or_preview(tmp_path):
     output=tmp_path/'failed.mp4'
     # Python is an executable but not an ffmpeg encoder: force a real child
