@@ -182,9 +182,66 @@ python -m pytest -q tests/test_temporal_sampling.py tests/test_model_v2.py tests
 
 本次更新仅完成实现与静态检查，测试及新的参数扫描待服务器执行。
 
-## 7. 相关入口
+### 6.2 坐标噪声 rho 扫描结果（2026-11-06）
+
+服务器已完成 [6.1 节](#61-坐标噪声关联强度对照2026-11-05) 的对照实验，输出目录为 `runs/single_person_v3/temporal_noise_rho_sweep_20261106_004004`。设置沿用 6.1：三段验证片段各 120 帧、8 次重复、50 步采样，`best_generated.pt` step 120000 EMA，所有分支共享点数采样与基础随机创新，只改变坐标噪声的帧间 AR(1) 相关强度。结果来自 `tradeoffs.csv` 的三段序列宏平均。
+
+三段 GT 的 lag-1 平均质心步长为 0.1309 m。下表中“质心步长”是相邻帧质心位移均值；W1 是生成变化分布与 GT 变化分布的 Wasserstein 距离，越小越接近真实时间变化。
+
+| 分支 | 生成质心步长 (m) | 质心 W1 (m) ↓ | 局部质量 W1 ↓ | 10 cm 网格 W1 ↓ | F1@10cm | Chamfer (m) |
+|---|---:|---:|---:|---:|---:|---:|
+| independent | 0.1665 | 0.0357 | 0.1494 | 0.1657 | 53.63% | 0.12046 |
+| rho=0.2 | 0.1537 | 0.0236 | 0.1443 | 0.1586 | 53.78% | 0.12029 |
+| rho=0.4 | 0.1397 | 0.0152 | 0.1312 | 0.1490 | 53.78% | 0.12030 |
+| rho=0.6 | 0.1235 | 0.0150 | 0.1135 | 0.1353 | 53.80% | 0.12026 |
+| rho=0.8 | 0.1045 | 0.0267 | 0.0803 | 0.1056 | 53.92% | 0.12026 |
+
+结论与限制：
+
+1. 坐标噪声的帧间相关性确实是时序抖动的重要来源。仅推理期加入 AR(1) 相关，不需要重训，局部质量与网格分布的短时变化就明显更接近 GT。
+2. F1 和 Chamfer 基本不变，说明该收益不是靠明显牺牲单帧质量换取。
+3. rho 不是越大越好。`rho=0.8` 的局部指标最好，但平均质心步长已被压到低于 GT，出现过度平滑；当前证据支持 `rho=0.4～0.6` 作为折中，其中 0.6 的质心变化分布最好。
+4. `independent_squared_change` 显示，在三段验证片段中，质心、局部点数和局部质量的相邻帧变化以独立采样方差为主，条件均值漂移相对较小。这支持“独立采样导致闪烁”的假设，但不证明它能解释所有突发跳变或点云穿插。
+5. 本轮刻意保持 `count_rho=0`，所有分支同帧点数完全相同，因此结果不能说明总点数跳变会被改善。点数流关联仍待单独实验。
+6. 以上是验证集统计，不是最终视觉验收；应渲染同一随机设置下的视频检查密集区外形和散点是否自然，再决定是否进入训练侧时序建模。
+
+### 6.3 测试集时序噪声对比视频画廊（2026-11-06）
+
+为便于人工检查 [6.2 节](#62-坐标噪声-rho-扫描结果2026-11-06) 的结论，新增 [tools/render_temporal_noise_batch.py](tools/render_temporal_noise_batch.py)。它从指定划分按动作选段，默认每动作 1 段连续 300 帧；每段生成 3 个 MP4，画面从左到右为 GT、独立噪声、AR(1) 相关噪声，对应 `rho=0.4/0.6/0.8`。同一帧两个生成面板共享点数采样和基础随机创新；同一动作的所有视频共用世界坐标范围，不做居中、ICP 或离群点裁剪。
+
+渲染器扩展了两个可选元数据入口：自定义生成栏标题与跨视频共享坐标范围的参考点，默认行为不变，见 [video_render.py](radar_diffusion/video_render.py)。采样数据先保存为 NPZ；视频编码失败后重跑会复用 NPZ，不会重新执行扩散。输出包含 `manifest.json` 和离线 `index.html`，网页支持按动作筛选、同步从头播放、暂停和倍速。
+
+服务器示例：
+
+```bash
+python -u tools/render_temporal_noise_batch.py \
+  --cache data_cache/single_person_v2_surface_velocity \
+  --checkpoint runs/single_person_v3/best_generated.pt \
+  --data-root dataset_compact \
+  --smpl-model assets/smpl/SMPL_NEUTRAL.pkl \
+  --output-dir runs/single_person_v3/temporal_noise_gallery_YYYYMMDD_HHMMSS \
+  --split test --frames 300 --clips-per-action 1 \
+  --noise-rhos 0.4 0.6 0.8 --steps 50 --device cuda
+```
+
+先用 `--plan-only` 查看选段清单；正式运行复用同一输出目录和参数即可。2026-11-06 的计划在当前测试划分中选出 21 个动作、每段 300 帧，共 63 个对比视频，完整清单见该输出目录的 `manifest.json`。
+
+注意事项：
+
+- 该画廊用于人工观察和展示，不是新的质量评测协议；不要根据测试集视频回调 rho 或模型选择。
+- rho 候选来自验证集诊断；测试集画廊只展示这些候选，避免用已浏览的测试结果反复调超参。
+- 本工具只关联坐标噪声，不改变点数采样，因此不能用于判断点数跳变是否缓解。
+- 产物位于 Git 忽略的 `runs/`；网页只引用本地相对路径，可直接下载整个目录后离线打开。
+
+## 8. 时序噪声对比视频与离线网页（2026-11-06）
+
+新增的批处理入口是 [tools/render_temporal_noise_batch.py](tools/render_temporal_noise_batch.py)，选段、采样、断点复用和网页生成见 [6.3 节](#63-测试集时序噪声对比视频画廊2026-11-06)。它复用连续选段、点云打包、AR(1) 创新生成和 FFmpeg 渲染逻辑；新增回归测试在 [tests/test_temporal_noise_batch.py](tests/test_temporal_noise_batch.py)，覆盖两栏抽取顺序、共享坐标范围、动作选段和网页转义。
+
+配套渲染器改动位于 [radar_diffusion/video_render.py](radar_diffusion/video_render.py)：`generated_labels` 允许三栏标题写成“Independent (rho=0)”与“AR(1) rho=...”，`bounds_points` 用于让同一片段的多个 rho 对比视频共享坐标范围。两者都是可选字段，旧视频和旧元数据不受影响。
 
 - [连续序列视频与批量生成说明](SEQUENCE_VIDEO_QUICKSTART.md)
+- [时序噪声对比视频与离线网页说明](#8-时序噪声对比视频与离线网页2026-11-06)
+- [时序噪声对比批处理脚本](tools/render_temporal_noise_batch.py)
 - [批量选段与渲染脚本](tools/render_sequence_batch.py)
 - [连续性诊断与推理对照脚本](tools/diagnose_temporal_continuity.py)
 - [现有点数分布与固定 GT 点数诊断](COUNT_DIAGNOSTICS.md)：可参考数量分布分析；固定 GT 点数只作诊断，不作为自主生成结果。

@@ -66,6 +66,23 @@ python tools/render_sequence_batch.py \
 
 加 `--plan-only` 只保存 `manifest.json` 选段清单，不启动生成。默认串行，可按显存和 CPU 余量加 `--workers 3` 并行生成。每段视频有独立 `.log`；重复运行同一命令可跳过已完成项。编码失败但已保存 NPZ 时会使用 `--render-only` 恢复；存在其他部分产物时保留现场并标记失败，避免覆盖。输出目录和日志均在 Git 忽略的 `runs/` 下。
 
+## 时序噪声对比画廊
+
+`tools/render_temporal_noise_batch.py` 用于对比独立坐标噪声与帧间 AR(1) 相关噪声。它按动作从指定划分选段，默认每动作 1 段连续 300 帧；每段输出 3 个三栏视频：GT、独立噪声、AR(1) 噪声，对应 `--noise-rhos` 中的每个值。同一帧各生成面板共享点数采样；同一片段所有视频共享世界坐标范围。采样 NPZ 先落盘，编码中断后重跑可复用。
+
+```bash
+python -u tools/render_temporal_noise_batch.py \
+  --cache data_cache/single_person_v2_surface_velocity \
+  --checkpoint runs/single_person_v3/best_generated.pt \
+  --data-root dataset_compact \
+  --smpl-model assets/smpl/SMPL_NEUTRAL.pkl \
+  --output-dir runs/single_person_v3/temporal_noise_gallery_YYYYMMDD_HHMMSS \
+  --split test --frames 300 --clips-per-action 1 \
+  --noise-rhos 0.4 0.6 0.8 --steps 50 --device cuda
+```
+
+先加 `--plan-only` 查看 `manifest.json` 中的选段；正式运行复用同一输出目录和参数。输出目录内 `index.html` 是离线网页，支持动作筛选、同步播放、暂停和倍速。该工具只关联坐标噪声，不改变点数采样。rho 候选和结果解释见 [时序噪声诊断记录](TEMPORAL_CONTINUITY_FINDINGS_20261103.md)；不要根据测试集画廊回调超参。
+
 ## 换角度，无需重新生成
 
 ```bash
