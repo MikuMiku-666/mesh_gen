@@ -267,6 +267,39 @@ def _update_scatter(scatter: Any, points: np.ndarray) -> None:
     scatter.stale = True
 
 
+def _geometric_radial_velocities(data: Mapping[str, Any], radius: float) -> tuple[np.ndarray, np.ndarray]:
+    """Project nearby SMPL vertex motion onto each radar point's line of sight."""
+    from scipy.spatial import cKDTree
+
+    vertices, timestamps = data["vertices"], data["timestamps"]
+    if len(timestamps) < 2:
+        raise ValueError("Radial velocity coloring requires at least two frames")
+    radar = data["metadata"]["radar_position_m"]
+    gt = np.full(len(data["gt_points"]), np.nan)
+    generated = np.full(len(data["generated_points"]), np.nan)
+    for frame, mesh in enumerate(vertices):
+        previous = max(0, frame - 1)
+        current = max(1, frame)
+        if data["frame_indices"][current] - data["frame_indices"][previous] != 1:
+            continue
+        delta_time = timestamps[current] - timestamps[previous]
+        velocity = (vertices[current] - vertices[previous]) / delta_time
+        tree = cKDTree(mesh)
+        for key, stride, result in (("gt", 1, gt), ("generated", 2, generated)):
+            offsets = data[f"{key}_offsets"]
+            frame_slice = slice(offsets[frame * stride], offsets[(frame + 1) * stride])
+            points = data[f"{key}_points"][frame_slice]
+            distance, nearest = tree.query(points, distance_upper_bound=radius)
+            sight = radar - points
+            lengths = np.linalg.norm(sight, axis=1)
+            matched = np.isfinite(distance) & (lengths > 1e-8)
+            frame_velocity = result[frame_slice]
+            frame_velocity[matched] = np.einsum(
+                "ij,ij->i", velocity[nearest[matched]], sight[matched]
+            ) / lengths[matched]
+    return gt, generated
+
+
 def _temporary_path(directory: Path, suffix: str) -> Path:
     descriptor, name = tempfile.mkstemp(prefix=".video-render-", suffix=suffix, dir=directory)
     os.close(descriptor)
@@ -325,6 +358,9 @@ def render_video(
     mesh_alpha: float = 0.10,
     point_size: float = 10.0,
     ffmpeg: str | os.PathLike[str] | None = None,
+    radial_velocity: bool = False,
+    gt_csv_velocity: np.ndarray | None = None,
+    gt_csv_sign: str = "away",
 ) -> dict[str, Any]:
     """Write a three-panel 3D comparison video and its first-frame preview.
 
@@ -335,6 +371,16 @@ def render_video(
     if not isinstance(data, Mapping):
         raise ValueError("data must be a mapping of NumPy arrays")
     validated = _validate_data(data)
+    velocity_radius = 0.15
+    velocity_limit = 2.0
+    if radial_velocity:
+        gt_velocity, generated_velocity = _geometric_radial_velocities(validated, velocity_radius)
+        if gt_csv_velocity is not None:
+            gt_velocity = _coordinate_array(gt_csv_velocity, "gt_csv_velocity", (len(gt_velocity),))
+            if gt_csv_sign not in ("away", "toward"):
+                raise ValueError("gt_csv_sign must be 'away' or 'toward'")
+            if gt_csv_sign == "away":
+                gt_velocity = -gt_velocity
     width, height = _validate_dimensions(width, height)
     elevation = _validate_number(elev, "elev")
     azimuth = _validate_number(azim, "azim")
@@ -369,6 +415,8 @@ def render_video(
 
     matplotlib.use("Agg", force=True)
     import matplotlib.pyplot as plt
+    from matplotlib.cm import ScalarMappable
+    from matplotlib.colors import Normalize
     from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
     from PIL import Image
 
@@ -392,7 +440,8 @@ def render_video(
             figsize=(width / 100.0, height / 100.0), dpi=100, facecolor="white"
         )
         grid = figure.add_gridspec(
-            1, 3, left=0.018, right=0.995, bottom=0.105, top=0.835, wspace=0.035
+            1, 3, left=0.018, right=0.965 if radial_velocity else 0.995,
+            bottom=0.105, top=0.835, wspace=0.035,
         )
         axes: list[Any] = []
         meshes: list[Any] = []
@@ -454,9 +503,21 @@ def render_video(
             axis.set_title("", pad=10, fontsize=11)
 
         header = figure.suptitle("", y=0.965, fontsize=13)
-        legend_text = figure.text(
+        legend = "Radar points: dark gray / blue / orange    |    SMPL: translucent gray surface and joints    |    Radar: star"
+        if radial_velocity:
+            legend = "Gray points: velocity unavailable (15 cm match radius)    |    SMPL: translucent surface and joints    |    Radar: star"
+            if gt_csv_velocity is not None:
+                legend = (f"GT CSV assumed m/s and positive {gt_csv_sign} before conversion"
+                          "    |    Generated: SMPL estimate    |    Gray: velocity unavailable")
+            velocity_colors = ScalarMappable(Normalize(-velocity_limit, velocity_limit), "RdBu_r")
+            velocity_colors.cmap = velocity_colors.cmap.with_extremes(bad="#82868d")
+            bar = figure.colorbar(velocity_colors, cax=figure.add_axes([0.27, 0.062, 0.46, 0.018]),
+                                  orientation="horizontal", extend="both")
+            bar.ax.tick_params(labelsize=8)
+            bar.set_label("Radial velocity (m/s)    |    Blue: away    Red: toward", fontsize=8)
+        figure.text(
             0.5, 0.885,
-            "Radar points: dark gray / blue / orange    |    SMPL: translucent gray surface and joints    |    Radar: star",
+            legend,
             ha="center", va="center", fontsize=9, color="#343a40",
         )
 
@@ -489,8 +550,15 @@ def render_video(
                 f"{generated_labels[0]} | N = {counts[1]}",
                 f"{generated_labels[1]} | N = {counts[2]}",
             )
+            if radial_velocity:
+                velocities = (gt_velocity[gt_start:gt_end], generated_velocity[a_start:a_end],
+                              generated_velocity[b_start:b_end])
+                sources = ("CSV V" if gt_csv_velocity is not None else "SMPL V", "SMPL V", "SMPL V")
             for panel_index, (axis, cloud, label) in enumerate(zip(axes, clouds, panel_labels)):
                 _update_scatter(cloud_artists[panel_index], cloud)
+                if radial_velocity:
+                    cloud_artists[panel_index].set_facecolors(velocity_colors.to_rgba(velocities[panel_index]))
+                    label += f" | {sources[panel_index]}"
                 axis.set_title(label, pad=10, fontsize=11)
 
             timestamp = float(timestamps[frame_number])
@@ -605,6 +673,13 @@ def render_video(
             "width": width,
             "height": height,
             "video_codec": "H.264 (libx264), yuv420p",
+            **({"radial_velocity_coloring": {
+                "gt": "CSV V, assumed m/s and converted to positive toward radar" if gt_csv_velocity is not None else "SMPL geometric estimate",
+                "generated": "SMPL geometric estimate, positive toward radar, m/s",
+                "shared_color_limit_mps": velocity_limit,
+                "nearest_vertex_radius_m": velocity_radius,
+                "gt_csv_assumed_positive_direction": gt_csv_sign if gt_csv_velocity is not None else None,
+            }} if radial_velocity else {}),
         }
     except Exception:
         _stop_encoder(process)

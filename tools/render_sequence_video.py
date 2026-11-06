@@ -11,7 +11,7 @@ import torch
 from tqdm import tqdm
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from radar_diffusion.data import RadarFrameDataset,collate_frames,relative_to_world
+from radar_diffusion.data import RadarFrameDataset,collate_frames,read_radar_csv,relative_to_world
 from radar_diffusion.geometry import SMPLGeometry
 from radar_diffusion.evaluation_protocol import condition_seed
 from radar_diffusion.train import load_model_checkpoint,make_generator,model_geometry_kwargs,resolve_device
@@ -51,6 +51,83 @@ def pack_clouds(clouds):
     offsets[1:]=np.cumsum([len(c) for c in clouds])
     points=np.concatenate(clouds,axis=0).astype(np.float32) if clouds else np.empty((0,3),np.float32)
     return points,offsets
+
+
+def mode_name(rho):
+    return 'independent' if rho is None else 'noise_rho_' + str(float(rho)).replace('.', 'p')
+
+
+def mode_label(rho):
+    return 'Independent (rho=0)' if rho is None else f'AR(1) rho={rho:g}'
+
+
+def paired_view(master, rho):
+    metadata = json.loads(str(master['metadata']))
+    mode_count = int(metadata['n_samples'])
+    modes = metadata.get('modes', [])
+    if not modes or modes[0] != mode_name(None) or mode_name(rho) not in modes:
+        raise ValueError(f'Archive does not contain independent and {mode_name(rho)} sampling modes')
+    variant = modes.index(mode_name(rho))
+    offsets = master['generated_offsets']
+    points = master['generated_points']
+    clouds = []
+    for frame in range(len(master['frame_indices'])):
+        for mode in (0, variant):
+            index = frame * mode_count + mode
+            clouds.append(points[int(offsets[index]):int(offsets[index + 1])])
+    generated, generated_offsets = pack_clouds(clouds)
+    metadata.update(n_samples=2, generated_labels=[mode_label(None), mode_label(rho)],
+                    comparison_rho=float(rho))
+    keys = ('frame_indices', 'timestamps', 'smpl_vertices', 'smpl_joints', 'smpl_faces',
+            'gt_points', 'gt_offsets')
+    return dict(**{key: master[key] for key in keys}, generated_points=generated,
+                generated_offsets=generated_offsets, bounds_points=points,
+                metadata=np.asarray(json.dumps(metadata)))
+
+
+def select_saved_frames(data, start_frame, frames):
+    if start_frame is None and not frames:
+        return data
+    ids = data['frame_indices']
+    matches = np.flatnonzero(ids == (ids[0] if start_frame is None else start_frame))
+    if len(matches) != 1:
+        raise ValueError('--start-frame is not a uniquely saved frame')
+    start = int(matches[0])
+    end = start + frames if frames else len(ids)
+    if end > len(ids):
+        raise ValueError('Requested --frames extends beyond the saved clip')
+    selected = dict(data)
+    for key in ('frame_indices', 'timestamps', 'smpl_vertices', 'smpl_joints'):
+        selected[key] = data[key][start:end]
+    for key, stride in (('gt', 1), ('generated', 2)):
+        offsets = data[f'{key}_offsets'][start * stride:end * stride + 1]
+        selected[f'{key}_points'] = data[f'{key}_points'][offsets[0]:offsets[-1]]
+        selected[f'{key}_offsets'] = offsets - offsets[0]
+    metadata = json.loads(str(data['metadata']))
+    if 'per_frame_seeds' in metadata:
+        metadata['per_frame_seeds'] = metadata['per_frame_seeds'][start:end]
+    selected['metadata'] = np.asarray(json.dumps(metadata))
+    return selected
+
+
+def measured_gt_velocities(data, csv_path):
+    attributes, offsets, timestamps, valid, _ = read_radar_csv(Path(csv_path))
+    rows = {}
+    for row in np.flatnonzero(valid):
+        time = timestamps[row]
+        rows[time] = None if time in rows else row
+    values = []
+    for frame, time in enumerate(data['timestamps']):
+        row = rows.get(time)
+        if row is None:
+            raise ValueError(f'GT CSV has no unique row at saved timestamp {time}')
+        points = attributes[offsets[row]:offsets[row + 1]]
+        start, end = data['gt_offsets'][frame:frame + 2]
+        if len(points) != end - start or not np.allclose(
+                points[:, :3], data['gt_points'][start:end], rtol=0, atol=1e-5):
+            raise ValueError(f'GT CSV XYZ does not match the saved points at timestamp {time}')
+        values.append(points[:, 3])
+    return np.concatenate(values)
 
 
 def collect_clip(args):
@@ -117,10 +194,15 @@ def main(argv=None):
     p.add_argument('--cache');p.add_argument('--checkpoint');p.add_argument('--data-root')
     p.add_argument('--smpl-model',default='assets/smpl/SMPL_NEUTRAL.pkl')
     p.add_argument('--sequence');p.add_argument('--split',choices=('train','val','test'),default='val')
-    p.add_argument('--start-frame',type=int);p.add_argument('--frames',type=int,default=150)
+    p.add_argument('--start-frame',type=int);p.add_argument('--frames',type=int)
     p.add_argument('--steps',type=int,default=50);p.add_argument('--seed',type=int,default=20261103)
     p.add_argument('--device',default='auto');p.add_argument('--cpu-threads',type=int,default=2)
-    p.add_argument('--render-only',help='Previously saved .npz; skip all model/data/SMPL loading')
+    p.add_argument('--render-only',help='Previously saved .npz; skip model and SMPL asset loading')
+    p.add_argument('--comparison-rho',type=float,help='Select an AR(1) mode from a temporal gallery NPZ')
+    p.add_argument('--radial-velocity',action='store_true',help='Color each point by SMPL radial velocity')
+    p.add_argument('--gt-radar-csv',help='With --radial-velocity, color GT by measured CSV V (assumed m/s)')
+    p.add_argument('--gt-velocity-sign',choices=('away','toward'),default='away',
+                   help='Assumed positive direction in CSV V before conversion (default: away)')
     p.add_argument('--output',required=True,help='New MP4 path; adjacent .npz and .json also saved')
     p.add_argument('--fps',type=float,help='Playback FPS; default derived from median cached timestamp interval')
     p.add_argument('--camera-elev',type=float,default=20.);p.add_argument('--camera-azim',type=float,default=-65.)
@@ -129,6 +211,11 @@ def main(argv=None):
     p.add_argument('--mesh-alpha',type=float,default=.10);p.add_argument('--point-size',type=float,default=10.)
     p.add_argument('--ffmpeg',help='Optional ffmpeg executable path')
     args=p.parse_args(argv)
+    if args.frames is not None and args.frames < 0:p.error('--frames must be nonnegative')
+    if args.radial_velocity and args.frames == 1:p.error('--radial-velocity requires at least two frames')
+    if args.comparison_rho is not None and not (args.render_only and 0 < args.comparison_rho < 1):
+        p.error('--comparison-rho must be between 0 and 1 and requires --render-only')
+    if args.gt_radar_csv and not args.radial_velocity:p.error('--gt-radar-csv requires --radial-velocity')
     if args.cpu_threads<1:p.error('--cpu-threads must be positive')
     if args.width<2 or args.height<2 or args.width%2 or args.height%2:
         p.error('--width and --height must be positive even integers')
@@ -147,19 +234,26 @@ def main(argv=None):
     args.ffmpeg=resolve_ffmpeg(args.ffmpeg)
     if args.render_only:
         with np.load(args.render_only,allow_pickle=False) as z:data={k:z[k] for k in z.files}
+        if args.comparison_rho is not None:
+            data = paired_view(data, args.comparison_rho)
+        data = select_saved_frames(data, args.start_frame, args.frames)
         data_path=str(Path(args.render_only).resolve())
     else:
         if not all([args.cache,args.checkpoint,args.data_root,args.sequence]):
             p.error('--cache, --checkpoint, --data-root and --sequence are required unless --render-only is used')
         if output.with_suffix('.npz').exists() or output.with_suffix('.json').exists():
             raise FileExistsError('Video sidecar already exists; choose a new output or use --render-only')
+        if args.frames is None:
+            args.frames = 150
         data=collect_clip(args)
         output.parent.mkdir(parents=True,exist_ok=True)
         with output.with_suffix('.npz').open('wb') as stream:np.savez_compressed(stream,**data)
         data_path=str(output.with_suffix('.npz').resolve())
+    gt_velocity = measured_gt_velocities(data, args.gt_radar_csv) if args.gt_radar_csv else None
     result=render_video(data,output,fps=args.fps,elev=args.camera_elev,azim=args.camera_azim,
         rotate_camera=args.rotate_camera,width=args.width,height=args.height,
-        mesh_alpha=args.mesh_alpha,point_size=args.point_size,ffmpeg=args.ffmpeg)
+        mesh_alpha=args.mesh_alpha,point_size=args.point_size,ffmpeg=args.ffmpeg,
+        radial_velocity=args.radial_velocity,gt_csv_velocity=gt_velocity,gt_csv_sign=args.gt_velocity_sign)
     metadata={**json.loads(str(data['metadata'])),**result,'data_file':data_path}
     output.with_suffix('.json').write_text(json.dumps(metadata,indent=2),encoding='utf-8')
     print(json.dumps(dict(output=str(output),frames=len(data['frame_indices']),data_file=data_path)))

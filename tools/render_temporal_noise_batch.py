@@ -21,16 +21,10 @@ from radar_diffusion.train import load_model_checkpoint, model_geometry_kwargs, 
 from radar_diffusion.video_render import render_video, resolve_ffmpeg
 from tools.diagnose_temporal_continuity import ar_step, innovations
 from tools.render_sequence_batch import choose_clip, save
-from tools.render_sequence_video import pack_clouds, select_clip
+from tools.render_sequence_video import (
+    measured_gt_velocities, mode_label, mode_name, pack_clouds, paired_view, select_clip,
+)
 from tools.visualize_generation import _validate_checkpoint_cache
-
-
-def mode_name(rho):
-    return 'independent' if rho is None else 'noise_rho_' + str(float(rho)).replace('.', 'p')
-
-
-def mode_label(rho):
-    return 'Independent (rho=0)' if rho is None else f'AR(1) rho={rho:g}'
 
 
 def select_action_clips(cache, split, frames, per_action, rhos):
@@ -61,27 +55,6 @@ def select_action_clips(cache, split, frames, per_action, rhos):
             details = '; '.join(failures[-3:])
             raise ValueError(f'Action {action!r} has {selected}/{per_action} usable clips. {details}')
     return clips
-
-
-def paired_view(master, rho):
-    metadata = json.loads(str(master['metadata']))
-    mode_count = int(metadata['n_samples'])
-    variant = metadata['modes'].index(mode_name(rho))
-    offsets = master['generated_offsets']
-    points = master['generated_points']
-    clouds = []
-    for frame in range(len(master['frame_indices'])):
-        for mode in (0, variant):
-            index = frame * mode_count + mode
-            clouds.append(points[int(offsets[index]):int(offsets[index + 1])])
-    generated, generated_offsets = pack_clouds(clouds)
-    metadata.update(n_samples=2, generated_labels=[mode_label(None), mode_label(rho)],
-                    comparison_rho=float(rho))
-    keys = ('frame_indices', 'timestamps', 'smpl_vertices', 'smpl_joints', 'smpl_faces',
-            'gt_points', 'gt_offsets')
-    return dict(**{key: master[key] for key in keys}, generated_points=generated,
-                generated_offsets=generated_offsets, bounds_points=points,
-                metadata=np.asarray(json.dumps(metadata)))
 
 
 @torch.inference_mode()
@@ -171,18 +144,28 @@ def video_complete(output, clip, args, rho):
     preview = output.with_suffix('.preview.png')
     if output.is_file() and output.stat().st_size > 0 and sidecar.is_file() and preview.is_file():
         metadata = json.loads(sidecar.read_text(encoding='utf-8'))
+        coloring = metadata.get('radial_velocity_coloring', {})
         return (metadata.get('sequence') == clip['sequence']
                 and metadata.get('split') == args.split
                 and metadata.get('frame_count') == args.frames
                 and metadata.get('sampling_steps') == args.steps
                 and metadata.get('seed') == args.seed
-                and metadata.get('comparison_rho') == rho)
+                and metadata.get('comparison_rho') == rho
+                and bool(coloring) == args.radial_velocity
+                and (not args.radial_velocity
+                     or coloring.get('gt_csv_assumed_positive_direction') == args.gt_velocity_sign))
     if any(path.exists() for path in (output, sidecar, preview)):
         raise FileExistsError(f'Partial video outputs exist; inspect or move them before retrying: {output}')
     return False
 
 
 def write_gallery(output, settings, clips):
+    velocity_note = ''
+    if settings.get('radial_velocity'):
+        positive = '远离' if settings['gt_velocity_sign'] == 'away' else '朝向'
+        velocity_note = (f'<p class="note">三栏共用 ±2 m/s 色标，红色朝向雷达，蓝色远离。'
+                         f'GT 使用实测 CSV V，暂按单位 m/s、{positive}为正转换。'
+                         '生成点使用 SMPL 投影估速，灰色表示无法估速。</p>')
     actions = ''.join(f'<option>{html.escape(action)}</option>'
                       for action in sorted({clip['action'] for clip in clips}))
     sections = []
@@ -208,6 +191,7 @@ select,button{{padding:7px 10px;margin:4px}}.clip{{background:white;border-radiu
 .video-card{{min-width:0}}.video-card h3{{font-size:16px}}video{{width:100%;background:#fff;border:1px solid #d8dee3}}a{{color:#146da0}}[hidden]{{display:none!important}}
 .note{{max-width:1100px;line-height:1.65}}#shown{{margin-left:12px;color:#52616c}}</style></head><body>
 <h1>V3 时序噪声相关性对比</h1><p class="note">每段 {settings['frames']} 帧，数据划分：{html.escape(settings['split'])}。每个视频从左到右为 <b>GT、独立噪声、AR(1) 相关噪声</b>；同一帧两个生成面板的点数完全相同，仅坐标噪声相关性不同。所有对比视频共享世界坐标范围，保留全部散点，不做居中、ICP 或离群点裁剪。</p>
+{velocity_note}
 <header>动作 <select id="action"><option value="">全部</option>{actions}</select><button id="play">同步从头播放</button><button id="pause">暂停全部</button>
 速度 <select id="rate"><option>0.5</option><option selected>1</option><option>1.5</option><option>2</option></select><span id="shown"></span></header>
 {''.join(sections)}<script>
@@ -244,6 +228,10 @@ def main(argv=None):
     parser.add_argument('--height', type=int, default=720)
     parser.add_argument('--mesh-alpha', type=float, default=.10)
     parser.add_argument('--point-size', type=float, default=10.)
+    parser.add_argument('--radial-velocity', action='store_true',
+                        help='Color GT CSV V and SMPL estimates using the same radial velocity scale')
+    parser.add_argument('--gt-velocity-sign', choices=('away', 'toward'), default='away',
+                        help='Assumed positive direction in CSV V (assumed m/s, default: away)')
     parser.add_argument('--ffmpeg')
     parser.add_argument('--plan-only', action='store_true')
     args = parser.parse_args(argv)
@@ -268,6 +256,8 @@ def main(argv=None):
                     fps=args.fps, camera_elev=args.camera_elev, camera_azim=args.camera_azim,
                     rotate_camera=args.rotate_camera, width=args.width, height=args.height,
                     mesh_alpha=args.mesh_alpha, point_size=args.point_size)
+    if args.radial_velocity:
+        settings.update(radial_velocity=True, gt_velocity_sign=args.gt_velocity_sign)
     manifest_path = output / 'manifest.json'
     if manifest_path.exists():
         manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
@@ -318,13 +308,19 @@ def main(argv=None):
             master = sample_clip(args, model, checkpoint, dataset, body, clip, scale)
             with data_path.open('wb') as stream:
                 np.savez_compressed(stream, **master)
+        gt_velocity = None
+        if args.radial_velocity:
+            csv_path = Path(args.data_root) / clip['sequence'] / dataset.index['radar_file']
+            gt_velocity = measured_gt_velocities(master, csv_path)
         for video in pending:
             target = output / video['output']
             view = paired_view(master, video['rho'])
             result = render_video(view, target, fps=args.fps, elev=args.camera_elev,
                                   azim=args.camera_azim, rotate_camera=args.rotate_camera,
                                   width=args.width, height=args.height, mesh_alpha=args.mesh_alpha,
-                                  point_size=args.point_size, ffmpeg=args.ffmpeg)
+                                  point_size=args.point_size, ffmpeg=args.ffmpeg,
+                                  radial_velocity=args.radial_velocity, gt_csv_velocity=gt_velocity,
+                                  gt_csv_sign=args.gt_velocity_sign)
             metadata = {**json.loads(str(view['metadata'])), **result,
                         'data_file': str(data_path.resolve())}
             target.with_suffix('.json').write_text(json.dumps(metadata, indent=2), encoding='utf-8')

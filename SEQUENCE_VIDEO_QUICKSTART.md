@@ -95,3 +95,37 @@ python tools/render_sequence_video.py \
 此模式不加载模型、缓存或 SMPL 资源。`--camera-elev` 控制俯仰角，`--camera-azim` 控制水平观察方向；默认分别为 20、-65 度。加 `--rotate-camera` 可让三个视图的相机同步绕场景旋转一周；默认相机固定，便于比较动作与点云变化。
 
 `--mesh-alpha 0.10` 控制网格透明度，`--point-size 10` 控制点的显示大小；二者只影响渲染。`--width`、`--height` 必须为正偶数。
+
+## 按径向速度着色
+
+可以直接对时序画廊中已经写完的采样 NPZ 重渲染一小段。`--comparison-rho` 选择已有的 AR(1) 采样，与独立噪声采样并排播放。普通三栏 NPZ 省略该参数。
+
+```bash
+python -u tools/render_sequence_video.py \
+  --render-only runs/single_person_v3/temporal_noise_gallery_20261106_154733/fall_lzh_people1_fast_move_backfall_001_48_347.npz \
+  --comparison-rho 0.4 --start-frame 49 --frames 30 \
+  --radial-velocity --gt-velocity-sign away \
+  --gt-radar-csv dataset_compact/fall_lzh_people1_fast_move_backfall_001/pointcloud/pcdata_aligned.csv \
+  --width 1440 --height 640 --point-size 17 \
+  --output runs/single_person_v3/videos/backfall_49_78_radial_velocity.mp4
+```
+
+生成点使用 15 cm 内最近的 SMPL 网格顶点估计速度，再投影到该雷达点自身的视线方向。至少需要两帧网格，首帧使用前向差分，后续使用后向差分。红色表示朝雷达，蓝色表示远离，色标固定为 ±2 m/s。无法估速的点显示为灰色并保留原坐标。
+
+三栏共用一条色标。提供 `--gt-radar-csv` 时，脚本按时间戳与逐点 XYZ 核对配对，GT 使用实测 V。当前暂按 CSV 的单位为 m/s、远离为正处理，绘图前将符号转换为朝向雷达为正。若采集端确认 CSV 已是朝向为正，使用 `--gt-velocity-sign toward`。省略 `--gt-radar-csv` 时，GT 也按同一套 SMPL 几何方法着色。
+
+要从头生成整套速度画廊，在旧任务所在终端按 `Ctrl+C` 停止，等终端提示符返回。同步本地代码后，在服务器项目目录执行下面的命令。时间戳使每次新任务使用独立输出目录。
+
+```bash
+out="runs/single_person_v3/temporal_noise_velocity_$(date +%Y%m%d_%H%M%S)"
+python -u tools/render_temporal_noise_batch.py \
+  --cache data_cache/single_person_v2_surface_velocity \
+  --checkpoint runs/single_person_v3/best_generated.pt \
+  --data-root dataset_compact \
+  --smpl-model assets/smpl/SMPL_NEUTRAL.pkl \
+  --output-dir "$out" --split test --frames 300 --clips-per-action 1 \
+  --noise-rhos 0.4 0.6 0.8 --steps 50 --device cuda \
+  --radial-velocity --gt-velocity-sign away
+```
+
+批量模式会按缓存记录的雷达 CSV 路径读取 GT。`index.html` 在启动时写出，每段视频编码完成后即可播放。
