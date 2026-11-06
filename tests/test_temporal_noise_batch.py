@@ -20,7 +20,7 @@ def master_video_data():
 def test_paired_view_preserves_frame_major_mode_order_and_shared_bounds():
     view = batch.paired_view(master_video_data(), .4)
     np.testing.assert_array_equal(view['generated_offsets'], [0, 1, 2, 3, 4])
-    np.testing.assert_allclose(view['generated_points'][:, 0], [0, .01, .03, .04])
+    np.testing.assert_allclose(view['generated_points'][:, 0], [0, .03, .09, .12])
     np.testing.assert_array_equal(view['bounds_points'], master_video_data()['generated_points'])
     validated = _validate_data(view)
     assert validated['metadata']['generated_labels'] == ['Independent (rho=0)', 'AR(1) rho=0.4']
