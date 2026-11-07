@@ -46,7 +46,7 @@ python -u -m radar_diffusion.train_velocity \
 
 代码同步不会改变已经启动的进程。若旧版正在训练，可先保留其已完成轮次的 `last.pt`，结束旧进程后按下面的恢复方式启动新版；不需要从头训练。
 
-恢复命令与正式训练相同，额外添加 `--resume runs/single_person_v3_velocity/last.pt`；`--epochs` 仍是总目标轮数，必须大于已完成轮数。恢复核对父 XYZ checkpoint 的 SHA256、缓存 index 的 SHA256、分支配置、batch、学习率、抽样上限和 seed，恢复优化器及数据打乱状态。当前按完整 epoch 保存；轮中中断从上个已保存 epoch 继续。父 XYZ 文件需要保持原文件，后续覆盖它会导致校验拒绝。
+输出目录可以直接复用：目录为空时从头训练；已有 `last.pt` 时，原命令会自动恢复，也可显式添加 `--resume runs/single_person_v3_velocity/last.pt`。如果目录非空且没有 `last.pt`，会提示保留已有文件并使用新目录，不自动清理或混写结果。`--epochs` 仍是总目标轮数，必须大于已完成轮数。恢复核对父 XYZ checkpoint 的 SHA256、缓存 index 的 SHA256、分支配置、batch、学习率、抽样上限和 seed，恢复优化器及数据打乱状态。当前按完整 epoch 保存；轮中中断从上个已保存 epoch 继续。父 XYZ 文件需要保持原文件，后续覆盖它会导致校验拒绝。
 
 ## 在真实 XYZ 上独立评测 V
 

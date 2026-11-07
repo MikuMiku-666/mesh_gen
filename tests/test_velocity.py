@@ -13,7 +13,7 @@ from radar_diffusion.model_v3 import ModelConfigV3, SingleFrameGeneratorV3
 from radar_diffusion.prepare import export_condition, prepare_cache
 from radar_diffusion.prepare_v2 import augment_cache
 from radar_diffusion.sample import main as sample_main
-from radar_diffusion.train_velocity import main as train_main, run_epoch
+from radar_diffusion.train_velocity import main as train_main, resolve_training_resume, run_epoch
 from radar_diffusion.velocity import VelocityBranch, VelocityConfig, load_velocity_branch
 from test_data import build_fake_dataset
 from test_geometry import _synthetic_smpl_asset
@@ -22,6 +22,27 @@ from test_geometry import _synthetic_smpl_asset
 def conditions(batch=1, width=12):
     return SimpleNamespace(global_feature=torch.zeros(batch, width),
                            geometry_tokens=torch.zeros(batch, 3, width))
+
+
+def test_existing_output_reuse_preserves_checkpoints_and_unknown_files(tmp_path):
+    output = tmp_path/'velocity'
+    assert resolve_training_resume(output, None) is None
+    output.mkdir()
+    assert resolve_training_resume(output, None) is None
+    existing = output/'notes.txt'
+    existing.write_text('keep this')
+    with pytest.raises(FileExistsError, match='nonempty but has no last.pt'):
+        resolve_training_resume(output, None)
+    assert existing.read_text() == 'keep this'
+    last = output/'last.pt'
+    last.write_bytes(b'checkpoint')
+    assert resolve_training_resume(output, None) == str(last)
+    assert last.read_bytes() == b'checkpoint'
+    with pytest.raises(FileExistsError, match='existing results'):
+        resolve_training_resume(output, str(output/'best.pt'))
+    assert resolve_training_resume(output, str(last)) == str(last)
+    with pytest.raises(FileExistsError, match='not a directory'):
+        resolve_training_resume(existing, None)
 
 
 @pytest.mark.parametrize('direction,sign', [('away', 1), ('toward', -1)])
@@ -135,11 +156,12 @@ def test_train_resume_evaluate_and_xyzv_sample(tmp_path):
         feature_version=index['feature_version'], radar_position_m=index['radar_position_m']), xyz)
     original = xyz.read_bytes()
     run = tmp_path/'velocity'
+    run.mkdir()  # An interrupted first epoch may leave an empty output directory.
     args = ['--cache', str(cache), '--xyz-checkpoint', str(xyz), '--velocity-positive', 'away',
             '--device', 'cpu', '--batch-size', '2', '--max-train-examples', '2', '--max-eval-examples', '2']
     train_main([*args, '--output', str(run), '--epochs', '1'])
     assert (run/'best.pt').is_file()
-    train_main([*args, '--output', str(run), '--resume', str(run/'last.pt'), '--epochs', '2'])
+    train_main([*args, '--output', str(run), '--epochs', '2'])  # Auto-resume last.pt.
     assert len((run/'metrics.jsonl').read_text().splitlines()) == 2
     assert original == xyz.read_bytes()
     report = tmp_path/'val.json'

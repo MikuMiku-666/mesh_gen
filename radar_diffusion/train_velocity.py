@@ -28,6 +28,27 @@ def atomic_save(payload, path):
         temporary.unlink(missing_ok=True)
 
 
+def resolve_training_resume(output, resume):
+    """Reuse empty directories and resume completed epochs without deleting files."""
+    if not output.exists():
+        return resume
+    if not output.is_dir():
+        raise FileExistsError(f'Training output is not a directory: {output}')
+    last = output / 'last.pt'
+    if resume:
+        if any(output.iterdir()) and last.resolve() != Path(resume).resolve():
+            raise FileExistsError(f'Output contains existing results; resume {last} or use a new directory')
+        return resume
+    if last.is_file():
+        print(f'Automatically resuming existing velocity checkpoint: {last}', flush=True)
+        return str(last)
+    if any(output.iterdir()):
+        raise FileExistsError(f'Output is nonempty but has no last.pt: {output}; '
+                              'keep these files and use a new output directory')
+    print(f'Reusing empty output directory: {output}', flush=True)
+    return None
+
+
 def run_epoch(base, branch, loader, device, optimizer=None, *, show_progress=False,
               description='Velocity'):
     branch.train(optimizer is not None)
@@ -93,7 +114,7 @@ def main(argv=None):
     parser.add_argument('--cache', required=True)
     parser.add_argument('--xyz-checkpoint', required=True)
     parser.add_argument('--output', required=True)
-    parser.add_argument('--resume', help='Trusted velocity branch checkpoint')
+    parser.add_argument('--resume', help='Trusted velocity branch checkpoint; otherwise auto-resume output/last.pt')
     parser.add_argument('--evaluate-only', action='store_true')
     parser.add_argument('--split', choices=('val', 'test'), default='val')
     parser.add_argument('--epochs', type=int, default=10)
@@ -122,6 +143,9 @@ def main(argv=None):
         parser.error('--evaluate-only requires --resume')
     if args.split == 'test' and not args.evaluate_only:
         parser.error('Training model selection uses validation; test is evaluation-only')
+    output = Path(args.output)
+    if not args.evaluate_only:
+        args.resume = resolve_training_resume(output, args.resume)
     seed_everything(args.seed)
     device = resolve_device(args.device)
     print(f'Loading frozen XYZ checkpoint on {device}: {args.xyz_checkpoint}', flush=True)
@@ -151,7 +175,6 @@ def main(argv=None):
     if not selected:
         raise ValueError('Evaluation split has no conditions')
     eval_loader = DataLoader(Subset(validation, selected), batch_size=args.batch_size, collate_fn=collate_frames)
-    output = Path(args.output)
     if args.evaluate_only:
         if output.exists():
             raise FileExistsError(output)
@@ -166,8 +189,6 @@ def main(argv=None):
         output.write_text(json.dumps(report, indent=2), encoding='utf-8')
         print(json.dumps(report), flush=True)
         return 0
-    if output.exists() and (not args.resume or (output / 'last.pt').resolve() != Path(args.resume).resolve()):
-        raise FileExistsError('Use a new output directory or resume its last.pt')
     training = RadarFrameDataset(args.cache, 'train', include_velocity=True)
     indices = stratified_indices(training, args.max_train_examples, args.seed)
     if not indices:
