@@ -23,6 +23,7 @@ SMPL 运动条件下的雷达点云生成。已实现单人、单雷达、单帧
 - [可行性评审与建议实施顺序](DIFFUSION_FEASIBILITY_REVIEW_20261102.md)
 - [可变点数生成的推荐方案与论文依据](SMPL_RADAR_VARIABLE_COUNT_DESIGN_20261102.md)
 - [速度条件生成设计：物理依据、审计与实施顺序](VELOCITY_CONDITIONED_GENERATION_DESIGN_20261103.md)
+- [人体一次散射物理先验融合方案：可解释性边界与后续实验（待实施）](HUMAN_SINGLE_BOUNCE_PHYSICS_DESIGN_20261107.md)
 - [2026-11-02 数据审计结果](analysis/diffusion_audit_20261102/audit.json)
 
 ## 只读数据审计
