@@ -14,6 +14,7 @@ from radar_diffusion.prepare import export_condition, prepare_cache
 from radar_diffusion.prepare_v2 import augment_cache
 from radar_diffusion.sample import main as sample_main
 from radar_diffusion.evaluate_geometric_velocity import main as geometric_eval_main
+from radar_diffusion.evaluate_xyzv import main as xyzv_eval_main
 from radar_diffusion.train_velocity import main as train_main, resolve_training_resume, run_epoch
 from radar_diffusion.velocity import VelocityBranch, VelocityConfig, load_velocity_branch
 from test_data import build_fake_dataset
@@ -196,6 +197,19 @@ def test_train_resume_evaluate_and_xyzv_sample(tmp_path):
     assert baseline['frames'] == 2 and baseline['nll'] is None
     assert baseline['point_weighted']['unrestricted']['all']['coverage'] == 1.
     assert baseline['point_weighted']['radius_15cm']['gt_30cm']['mae'] is None
+    autonomous = tmp_path/'autonomous.json'
+    xyzv_eval_main(['--cache', str(cache), '--xyz-checkpoint', str(xyz),
+        '--velocity-checkpoint', str(run/'best.pt'), '--output', str(autonomous),
+        '--velocity-positive', 'away', '--device', 'cpu', '--max-examples', '1',
+        '--samples-per-condition', '2', '--sample-steps', '2', '--no-progress'])
+    transfer = json.loads(autonomous.read_text())
+    assert len(transfer['rows']) == 8  # 2 repeats x 2 XYZ sources x 2 V methods
+    assert set(transfer['xyzv']) == {'generated/geometric', 'generated/learned',
+        'real_xyz_diagnostic/geometric', 'real_xyz_diagnostic/learned'}
+    for repeat in (0, 1):
+        rows = [r for r in transfer['rows'] if r['input_xyz'] == 'generated' and r['sample_id'] == repeat]
+        assert rows[0]['generated_points'] == rows[1]['generated_points']
+    assert 'protocol_fingerprint' in transfer
     empty = tmp_path/'empty.npz'
     sample_main([*common, '--count', '0', '--velocity-checkpoint', str(run/'best.pt'), '--output', str(empty)])
     with np.load(empty) as data:
