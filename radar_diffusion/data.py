@@ -168,7 +168,7 @@ def standardize_geometry(values, normalization):
 
 
 class RadarFrameDataset(Dataset):
-    def __init__(self, cache_root, split='train', memory_sequences=8):
+    def __init__(self, cache_root, split='train', memory_sequences=8, include_velocity=False):
         self.root = Path(cache_root)
         self.index = json.loads((self.root/'index.json').read_text(encoding='utf-8'))
         if split not in self.index['splits']:
@@ -179,6 +179,7 @@ class RadarFrameDataset(Dataset):
             total += self.index['sequences'][name]['samples']
             self.cumulative.append(total)
         self.memory_sequences = max(1, memory_sequences)
+        self.include_velocity = include_velocity
         self.loaded = OrderedDict()
 
     def __len__(self):
@@ -219,6 +220,11 @@ class RadarFrameDataset(Dataset):
                     counts=torch.tensor(len(points), dtype=torch.long),
                     center=torch.from_numpy(data['translations'][frame].copy()),
                     sequence=name, frame_index=int(data['frame_indices'][frame]))
+        if self.include_velocity:
+            attributes = data['attributes'][data['offsets'][frame]:data['offsets'][frame+1]]
+            if attributes.shape[1] != 4 or not np.isfinite(attributes[:, 3]).all():
+                raise ValueError('Velocity supervision requires finite cached XYZV attributes')
+            item['velocity'] = torch.from_numpy(attributes[:, 3].astype(np.float32).copy())
         if 'joint_features' in data:
             if not data['geometry_valid'][frame-half:frame+half+1].all():
                 raise ValueError(f'Invalid body geometry in accepted window: {name}/{frame}')
@@ -248,4 +254,12 @@ def collate_frames(items):
             if not all(key in x for x in items):
                 raise ValueError('Cannot mix geometry-v2 and legacy samples in one batch')
             batch[key] = torch.stack([x[key] for x in items])
+    if any('velocity' in item for item in items):
+        if not all('velocity' in item for item in items):
+            raise ValueError('Cannot mix velocity-supervised and XYZ-only items')
+        batch['velocity'] = torch.zeros(len(items), size)
+        for i, item in enumerate(items):
+            if item['velocity'].shape != (len(item['points']),):
+                raise ValueError('Velocity labels must match the XYZ rows')
+            batch['velocity'][i, :len(item['points'])] = item['velocity']
     return batch

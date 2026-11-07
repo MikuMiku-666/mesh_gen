@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from radar_diffusion.evaluate import chamfer_distance
-from radar_diffusion.metrics import evaluate_cloud_pair, summarize_metric_rows
+from radar_diffusion.metrics import CHAMFER_TAIL_KEYS, evaluate_cloud_pair, summarize_metric_rows
 
 
 def test_point_reordering_does_not_change_pair_metrics() -> None:
@@ -13,9 +13,25 @@ def test_point_reordering_does_not_change_pair_metrics() -> None:
     result = evaluate_cloud_pair(points[::-1].copy(), points, (0.0, 0.0, 2.1))
 
     assert result["chamfer_m"] == pytest.approx(0.0)
+    assert [result[key] for key in CHAMFER_TAIL_KEYS] == pytest.approx([0.0, 0.0, 0.0])
     assert result["centroid_l2_m"] == pytest.approx(0.0)
     assert result["f1_5cm"] == pytest.approx(1.0)
     assert result["voxel_iou_10cm"] == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(("count", "expected"), [
+    (20, [1.5, 1.475, 0.8]),
+    (21, [1.475, 1.45, 0.775]),
+    (100, [1.4, 1.325, 0.6625]),
+])
+def test_tail_chamfer_averages_each_direction_with_its_own_count(count: int, expected: list[float]) -> None:
+    reference = np.zeros((10, 3))
+    reference[-1, 0] = 3.0
+    generated = np.zeros((count, 3))
+    generated[:5, 0] = [0.1, 0.2, 0.3, 0.4, 0.5]
+    result = evaluate_cloud_pair(generated, reference, (0.0, 0.0, 2.1))
+
+    assert [result[key] for key in CHAMFER_TAIL_KEYS] == pytest.approx(expected)
 
 
 def test_world_metrics_keep_absolute_translation() -> None:
@@ -49,6 +65,7 @@ def test_empty_clouds_are_counted_without_inventing_geometry() -> None:
     both_empty = evaluate_cloud_pair(empty, empty, (0.0, 0.0, 2.1))
     assert both_empty["empty_match"] == 1.0
     assert both_empty["chamfer_m"] is None
+    assert all(both_empty[key] is None for key in CHAMFER_TAIL_KEYS)
     assert both_empty["centroid_l2_m"] is None
     assert both_empty["f1_10cm"] is None
     assert both_empty["voxel_iou_10cm"] is None
@@ -58,6 +75,7 @@ def test_empty_clouds_are_counted_without_inventing_geometry() -> None:
     assert one_empty["f1_10cm"] == 0.0
     assert one_empty["voxel_iou_10cm"] == 0.0
     assert one_empty["chamfer_m"] is None
+    assert all(one_empty[key] is None for key in CHAMFER_TAIL_KEYS)
 
 
 def test_radar_view_metrics_use_downward_axis_and_world_height() -> None:

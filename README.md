@@ -7,6 +7,7 @@ SMPL 运动条件下的雷达点云生成。已实现单人、单雷达、单帧
 评测以真实雷达点云的非均匀分布为目标：聚团本身不判错，比较位置、尺度、点数占比及覆盖是否符合GT。详见[雷达分布评测标准](EVALUATION_STANDARD.md)。
 
 - [密度条件 V3：22D 缓存、运动先验、局部密度训练与评测](DENSITY_V3_QUICKSTART.md)
+- [实测 V 监督：冻结 V3、训练速度分支与 XYZV 采样](VELOCITY_GENERATION_QUICKSTART.md)
 - [几何条件 V2：新版缓存、训练、评测、可视化](GEOMETRY_V2_QUICKSTART.md)
 
 - [点数波动与固定 GT 点数的两个诊断实验](COUNT_DIAGNOSTICS.md)

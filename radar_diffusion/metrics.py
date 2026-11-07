@@ -7,6 +7,7 @@ chunks of at most 512 points to keep temporary memory bounded.
 from __future__ import annotations
 
 from collections import defaultdict
+from math import ceil
 from typing import Any, Iterable, Mapping
 
 import numpy as np
@@ -18,6 +19,8 @@ VOXEL_SIZE_M = 0.1
 F1_THRESHOLDS_M = (0.05, 0.10, 0.20)
 QUANTILE_LOW = 0.05
 QUANTILE_HIGH = 0.95
+CHAMFER_TAIL_PERCENTAGES = (5, 10, 20)
+CHAMFER_TAIL_KEYS = tuple(f"chamfer_top{percent}pct_m" for percent in CHAMFER_TAIL_PERCENTAGES)
 KNN_K = 8
 KNN_MAX_POINTS = 512
 REFERENCE_DISTRIBUTION_VERSION = 'reference_matched_density_v1'
@@ -47,6 +50,7 @@ SPATIAL_METRIC_KEYS = (
     "bbox_q95_dx_m", "bbox_q95_dy_m", "bbox_q95_dz_m", "bbox_q95_l2_m",
     "bbox_extent_dx_m", "bbox_extent_dy_m", "bbox_extent_dz_m", "bbox_extent_l2_m",
     "chamfer_m",
+    *CHAMFER_TAIL_KEYS,
     "precision_5cm", "recall_5cm", "f1_5cm",
     "precision_10cm", "recall_10cm", "f1_10cm",
     "precision_20cm", "recall_20cm", "f1_20cm",
@@ -270,6 +274,12 @@ def evaluate_cloud_pair(
     gen_nearest = _nearest_distances(generated, reference)
     ref_nearest = _nearest_distances(reference, generated)
     result["chamfer_m"] = float((0.5 * (gen_nearest.mean() + ref_nearest.mean())).item())
+    for percent, key in zip(CHAMFER_TAIL_PERCENTAGES, CHAMFER_TAIL_KEYS):
+        gen_tail_count = ceil(percent * len(gen_nearest) / 100)
+        ref_tail_count = ceil(percent * len(ref_nearest) / 100)
+        gen_tail_mean = gen_nearest.topk(gen_tail_count).values.mean()
+        ref_tail_mean = ref_nearest.topk(ref_tail_count).values.mean()
+        result[key] = float((0.5 * (gen_tail_mean + ref_tail_mean)).item())
     for threshold, label in zip(F1_THRESHOLDS_M, ("5cm", "10cm", "20cm")):
         precision = float((gen_nearest <= threshold).float().mean().item())
         recall = float((ref_nearest <= threshold).float().mean().item())

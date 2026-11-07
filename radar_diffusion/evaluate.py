@@ -15,6 +15,8 @@ from torch.utils.data import Subset
 from radar_diffusion.evaluation_protocol import (stratified_indices, sample_condition, generation_summary, DEFAULT_SEED)
 from radar_diffusion.data import RadarFrameDataset
 from radar_diffusion.metrics import (
+    CHAMFER_TAIL_KEYS,
+    CHAMFER_TAIL_PERCENTAGES,
     F1_THRESHOLDS_M,
     KNN_K,
     KNN_MAX_POINTS,
@@ -140,6 +142,13 @@ def _metric_report(rows: list[dict[str, Any]], conditions: int,
             "centroid_and_bbox_differences": "signed generated minus reference; XYZ components and L2 in meters",
             "bbox_quantiles": f"coordinate quantiles q{QUANTILE_LOW:.2f} and q{QUANTILE_HIGH:.2f}; extents are q{QUANTILE_HIGH:.2f}-q{QUANTILE_LOW:.2f}",
             "chamfer_m": "symmetric mean Euclidean nearest-neighbor distance in meters",
+            **{
+                key: (
+                    f"symmetric mean of the largest {percent}% Euclidean nearest-neighbor distances "
+                    "in each direction, rounding each tail count up; in meters; null if either cloud is empty"
+                )
+                for percent, key in zip(CHAMFER_TAIL_PERCENTAGES, CHAMFER_TAIL_KEYS)
+            },
             "precision_recall_f1": "nearest-neighbor hit fractions at 5, 10, and 20 cm; for one-empty pairs P/R/F1=0, double-empty pairs are undefined",
             "voxel_iou_10cm": f"3D voxel IoU at {VOXEL_SIZE_M:g}m resolution on a fixed world-origin grid; outliers are included",
             "radar_distributions": "empirical 1D Wasserstein-1: range in meters, off-axis and circular azimuth in radians, and world Z height in meters",

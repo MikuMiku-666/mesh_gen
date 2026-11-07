@@ -7,7 +7,7 @@ import numpy as np
 import torch
 from .data import RadarFrameDataset
 from .metrics import (evaluate_cloud_pair, summarize_metric_rows,
-                      REFERENCE_DENSITY_KEYS, reference_distribution_standard)
+                      CHAMFER_TAIL_KEYS, REFERENCE_DENSITY_KEYS, reference_distribution_standard)
 
 PROTOCOL_VERSION = "generation_v2_condition_seed_sequence_macro"
 DEFAULT_SEED = 20261103
@@ -113,12 +113,13 @@ def generation_summary(rows, steps, seed, cohort_seed, split='val', radar=None, 
         references[row['reference_point_count']] += 1
         counts[row['generated_point_count']] += 1
         cohort[row['condition_id']] = row['reference_digest']
-    summaries = {k:summarize_metric_rows(v, metric_keys=('selection_f1_10cm','chamfer_m',
-        'centroid_l2_m','f1_5cm','f1_10cm','f1_20cm','voxel_iou_10cm','count_absolute_error',*REFERENCE_DENSITY_KEYS))
+    sequence_metric_keys = ('selection_f1_10cm', 'chamfer_m', *CHAMFER_TAIL_KEYS,
+        'centroid_l2_m', 'f1_5cm', 'f1_10cm', 'f1_20cm', 'voxel_iou_10cm',
+        'count_absolute_error', *REFERENCE_DENSITY_KEYS)
+    summaries = {k:summarize_metric_rows(v, metric_keys=sequence_metric_keys)
         for k,v in sorted(by_sequence.items())}
     macro = {}
-    for key in ('selection_f1_10cm','chamfer_m','centroid_l2_m','f1_5cm','f1_10cm',
-                'f1_20cm','voxel_iou_10cm','count_absolute_error',*REFERENCE_DENSITY_KEYS):
+    for key in sequence_metric_keys:
         values = [v[key]['mean'] for v in summaries.values() if v[key]['mean'] is not None]
         macro[key] = dict(mean=float(np.mean(values)) if values else None,sequences=len(values))
     repeat_scores = []

@@ -17,6 +17,7 @@ from radar_diffusion.train import load_model_checkpoint, make_generator, resolve
 def _parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Sample radar points for an SMPL condition")
     parser.add_argument("--checkpoint", required=True, help="Trusted local checkpoint")
+    parser.add_argument("--velocity-checkpoint", help="Optional measured-V branch trained with this XYZ checkpoint")
     parser.add_argument("--condition", required=True,
                         help="NPZ exported by prepare, with raw_features[W,F] and center[3]")
     parser.add_argument("--output", required=True, help="Output NPZ path")
@@ -165,11 +166,30 @@ def main(argv=None) -> int:
         'geometry': checkpoint.get('geometry'),
         'smpl_reference_unchanged': True,
     }
+    velocity_arrays = {}
+    if args.velocity_checkpoint:
+        from radar_diffusion.velocity import load_velocity_branch
+        branch, velocity_payload = load_velocity_branch(args.velocity_checkpoint, args.checkpoint, device)
+        with torch.no_grad():
+            condition = model._prepare_condition(features, **geometry_kwargs)
+            params = branch(result['points'], condition, geometry_kwargs['surface_features'])
+            velocity = branch.sample(params, result['mask'], make_generator(device, args.seed + 1000003))
+        velocity_values = velocity.cpu().numpy()
+        if not np.isfinite(velocity_values[mask]).all():
+            raise ValueError('Nonfinite sampled velocity')
+        velocity_arrays = dict(velocity=velocity_values,
+            points_xyzv=np.concatenate((points_world, velocity_values[..., None]), axis=-1),
+            velocity_mean=np.where(mask, branch.mean(params).detach().cpu().numpy(), 0.))
+        metadata['velocity'] = dict(checkpoint=Path(args.velocity_checkpoint).name,
+            config=velocity_payload['velocity_config'], units='CSV V units; velocity_scale supplied at training',
+            sampling='independent Gaussian mixture per point, conditioned on XYZ and SMPL',
+            training_partial=velocity_payload['partial'])
     output = Path(args.output)
     _save_npz_atomic(output, counts=counts.astype(np.int64),
                      points=points_world, mask=mask.astype(bool),
                      center=center.astype(np.float32),
                      **local_diagnostics,
+                     **velocity_arrays,
                      metadata=np.asarray(json.dumps(metadata, sort_keys=True)))
     print(json.dumps({"output": str(output), "counts": counts.tolist(),
                       "count_mode": metadata["count_mode"], "samples": args.samples},
