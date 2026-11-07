@@ -360,6 +360,7 @@ def render_video(
     velocity_limit_mps: float = 2.0,
     velocity_sources: tuple[str, str, str] | None = None,
     frame_annotations: list[str] | None = None,
+    progress_position: int = 0,
 ) -> dict[str, Any]:
     """Write a three-panel 3D comparison video and its first-frame preview.
 
@@ -644,7 +645,8 @@ def render_video(
         try:
             process.stdin.write(first_frame.tobytes())
             for frame_number in tqdm(range(1, len(timestamps)),initial=1,total=len(timestamps),
-                                     desc='Render synchronized 3D views',unit='frame'):
+                                     desc='Render synchronized 3D views',unit='frame',
+                                     position=progress_position,dynamic_ncols=True):
                 rgb_frame = draw_frame(frame_number)
                 process.stdin.write(rgb_frame.tobytes())
             process.stdin.close()

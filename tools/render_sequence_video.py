@@ -199,7 +199,8 @@ def collect_clip(args):
     truth=[];generated=[];vertices=[];joints=[];frame_ids=[];seeds=[];faces=None
     measured_v=[];predicted_v=[]
     for index,row in tqdm(list(zip(indices,rows)),
-            desc='Predict V + generate 1 cloud/frame' if branch else 'Generate 2 clouds/frame',unit='frame'):
+            desc='Predict V + generate 1 cloud/frame' if branch else 'Generate 2 clouds/frame',unit='frame',
+            position=getattr(args,'progress_position',0),dynamic_ncols=True):
         item=dataset[index];fid=item['frame_index']
         label=frames[int(row)]
         if int(label['frame_index'])!=fid:
@@ -276,6 +277,7 @@ def main(argv=None):
     p.add_argument('--velocity-output',choices=('mean','sample'),default='mean',
                    help='Conditional mean for pointwise diagnosis, or sampled V for generation inspection')
     p.add_argument('--velocity-limit',type=float,default=2.,help='Shared +/- m/s color limit; values are not clipped')
+    p.add_argument('--progress-position',type=int,default=0,help='Terminal row for per-video progress bars')
     p.add_argument('--velocity-radius',type=float,default=.15,
                    help='Nearest SMPL vertex radius in meters; 0 assigns all distances (default .15)')
     p.add_argument('--gt-radar-csv',help='With --radial-velocity, color GT by measured CSV V (assumed m/s)')
@@ -294,6 +296,7 @@ def main(argv=None):
             p.error('--velocity-checkpoint creates a new comparison; do not combine with render-only/gallery/GT CSV override')
         args.radial_velocity=True
     if not np.isfinite(args.velocity_limit) or args.velocity_limit<=0:p.error('--velocity-limit must be positive')
+    if args.progress_position<0:p.error('--progress-position must be nonnegative')
     if args.frames is not None and args.frames < 0:p.error('--frames must be nonnegative')
     if args.radial_velocity and args.frames == 1:p.error('--radial-velocity requires at least two frames')
     if args.comparison_rho is not None and not (args.render_only and 0 < args.comparison_rho < 1):
@@ -351,7 +354,7 @@ def main(argv=None):
         mesh_alpha=args.mesh_alpha,point_size=args.point_size,ffmpeg=args.ffmpeg,
         radial_velocity=args.radial_velocity,gt_csv_velocity=gt_velocity,gt_csv_sign=args.gt_velocity_sign,
         velocity_radius_m=args.velocity_radius or None,predicted_velocity_toward_mps=prediction,
-        velocity_limit_mps=args.velocity_limit,velocity_sources=sources,
+        velocity_limit_mps=args.velocity_limit,velocity_sources=sources,progress_position=args.progress_position,
         frame_annotations=[f'GT V MAE={v:.3f} m/s' if v is not None else 'GT V MAE=N/A'
                            for v in metrics['per_frame_mae_mps']] if metrics else None)
     metadata={**json.loads(str(data['metadata'])),**result,'data_file':data_path}

@@ -6,7 +6,9 @@ The manifest and per-video logs support inspection and safe resume.
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import codecs
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -15,6 +17,56 @@ import time
 import threading
 
 import numpy as np
+from tqdm import tqdm
+
+
+def digest(path):
+    value=hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for chunk in iter(lambda:stream.read(1024*1024),b''):value.update(chunk)
+    return value.hexdigest()
+
+
+def plan_clips(cache, index, split, length, one_per_action=False, priorities=()):
+    clips, skipped = [], []
+    for name in tqdm(sorted(index['splits'][split]),desc='Select continuous clips',unit='sequence'):
+        try:
+            interval=choose_clip(cache,index['sequences'][name],length,
+                                 float(index.get('max_gap_seconds',.25)))
+        except ValueError as error:
+            skipped.append(dict(sequence=name,reason=str(error)))
+            continue
+        action=name.split('_move_',1)[1].rsplit('_',1)[0]
+        clips.append(dict(sequence=name,action=action,**interval,
+            output=f'{name}_{interval["start_frame"]}_{interval["end_frame"]}.mp4',status='pending'))
+    if one_per_action:
+        chosen={}
+        for clip in sorted(clips,key=lambda c:(-c['pose_motion_score'],c['sequence'])):
+            chosen.setdefault(clip['action'],clip)
+        clips=list(chosen.values())
+    order={a:i for i,a in enumerate(priorities)}
+    clips.sort(key=lambda c:(order.get(c['action'],len(order)),c['action'],c['sequence']))
+    return clips,skipped
+
+
+def run_logged(command, path, live):
+    """Keep child tqdm carriage returns intact; tee all output into its log."""
+    decoder=codecs.getincrementaldecoder('utf-8')(errors='replace')
+    with path.open('ab') as log, subprocess.Popen(command,stdout=subprocess.PIPE,
+                                                 stderr=subprocess.STDOUT) as process:
+        try:
+            while True:
+                chunk=process.stdout.read1(4096)
+                if not chunk:break
+                log.write(chunk);log.flush()
+                if live:
+                    sys.stderr.write(decoder.decode(chunk));sys.stderr.flush()
+            if live:
+                sys.stderr.write(decoder.decode(b'',final=True));sys.stderr.flush()
+            return process.wait()
+        except BaseException:
+            process.terminate();process.wait()
+            raise
 
 
 def choose_clip(cache, entry, length, max_gap):
@@ -51,7 +103,7 @@ def save(path, value):
     temporary.replace(path)
 
 
-def main():
+def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--cache', required=True)
     p.add_argument('--checkpoint', required=True)
@@ -64,12 +116,19 @@ def main():
     p.add_argument('--seed', type=int, default=20261103)
     p.add_argument('--device', default='cuda')
     p.add_argument('--workers', type=int, default=1, help='Concurrent video processes; size to available GPU memory')
+    p.add_argument('--velocity-checkpoint',help='Three-panel learned-V comparison for every clip')
+    p.add_argument('--velocity-output',choices=('mean','sample'),default='mean')
+    p.add_argument('--velocity-limit',type=float,default=2.)
+    p.add_argument('--one-per-action',action='store_true',help='Choose one eligible active clip per action')
+    p.add_argument('--prioritize-actions',nargs='+',default=['jumpjack','walking','boxing'])
     p.add_argument('--plan-only', action='store_true')
-    args = p.parse_args()
+    args = p.parse_args(argv)
     if args.workers < 1:
         p.error('--workers must be positive')
     if args.frames < 2:
         p.error('--frames must be at least 2')
+    if args.steps<1 or not np.isfinite(args.velocity_limit) or args.velocity_limit<=0:
+        p.error('Steps and velocity color limit must be positive')
     out = Path(args.output_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
     manifest_path = out / 'manifest.json'
@@ -77,6 +136,14 @@ def main():
                 for k in ['cache', 'checkpoint', 'data_root', 'smpl_model']}
     settings.update(split=args.split, frames=args.frames, steps=args.steps,
                     seed=args.seed, device=args.device)
+    if args.one_per_action:
+        settings.update(one_per_action=True,prioritize_actions=args.prioritize_actions)
+    if args.velocity_checkpoint:
+        settings.update(velocity_checkpoint=str(Path(args.velocity_checkpoint).resolve()),
+            velocity_output=args.velocity_output,velocity_limit=args.velocity_limit,
+            velocity_checkpoint_sha256=digest(args.velocity_checkpoint),
+            xyz_checkpoint_sha256=digest(args.checkpoint),
+            cache_index_sha256=digest(Path(args.cache)/'index.json'))
     if manifest_path.exists():
         manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
         if manifest['settings'] != settings:
@@ -84,20 +151,18 @@ def main():
     else:
         cache = Path(args.cache)
         index = json.loads((cache / 'index.json').read_text(encoding='utf-8'))
-        clips = []
-        for name in sorted(index['splits'][args.split]):
-            interval = choose_clip(cache, index['sequences'][name], args.frames,
-                                   float(index.get('max_gap_seconds', .25)))
-            action = name.split('_move_', 1)[1].rsplit('_', 1)[0]
-            filename = f'{name}_{interval["start_frame"]}_{interval["end_frame"]}.mp4'
-            clips.append(dict(sequence=name, action=action, **interval,
-                              output=filename, status='pending'))
+        clips,skipped=plan_clips(cache,index,args.split,args.frames,args.one_per_action,args.prioritize_actions)
+        if not clips:raise ValueError('No eligible continuous clips in this split')
         manifest = dict(settings=settings,
-                        selection='All sequences in split; maximum summed SMPL joint rotation change over a continuous window; earliest tie. No generated result or radar density used.',
-                        clips=clips)
+                        selection='Maximum summed SMPL rotation change in a continuous window; earliest tie. '
+                        'One eligible sequence per action if requested. No generated result or radar density used.',
+                        skipped=skipped,clips=clips)
         save(manifest_path, manifest)
     clips = manifest['clips']
     print(f'{len(clips)} clips, {len({c["action"] for c in clips})} actions', flush=True)
+    print('Action order: '+', '.join(dict.fromkeys(c['action'] for c in clips)),flush=True)
+    if manifest.get('skipped'):
+        print(f'{len(manifest["skipped"])} sequences skipped; reasons in manifest.json',flush=True)
     if args.plan_only:
         return 0
     script = Path(__file__).with_name('render_sequence_video.py')
@@ -116,7 +181,12 @@ def main():
                     and metadata.get('split') == args.split
                     and metadata.get('frame_count') == args.frames
                     and metadata.get('sampling_steps') == args.steps
-                    and metadata.get('seed') == args.seed):
+                    and metadata.get('seed') == args.seed
+                    and (not args.velocity_checkpoint or (
+                        metadata.get('velocity_checkpoint_sha256')==settings['velocity_checkpoint_sha256']
+                        and metadata.get('xyz_checkpoint_sha256')==settings['xyz_checkpoint_sha256']
+                        and metadata.get('velocity_output')==args.velocity_output
+                        and metadata.get('radial_velocity_coloring',{}).get('shared_color_limit_mps')==args.velocity_limit))):
                 with lock:
                     clip['status'] = 'complete'
                     clip.pop('error', None)
@@ -130,7 +200,26 @@ def main():
                 persist()
             return
         command = [sys.executable, str(script), '--output', str(output)]
+        if args.velocity_checkpoint:
+            if (digest(args.velocity_checkpoint)!=settings['velocity_checkpoint_sha256']
+                    or digest(args.checkpoint)!=settings['xyz_checkpoint_sha256']):
+                with lock:
+                    clip.update(status='failed',error='Checkpoint changed during batch; preserve a fixed checkpoint and use a new output directory')
+                    persist()
+                return
+            command+=['--velocity-limit',str(args.velocity_limit)]
+        command+=['--progress-position','1']
         if output.with_suffix('.npz').exists():
+            if args.velocity_checkpoint:
+                with np.load(output.with_suffix('.npz'),allow_pickle=False) as z:
+                    stored=json.loads(str(z['metadata']))
+                if (stored.get('velocity_checkpoint_sha256')!=settings['velocity_checkpoint_sha256']
+                        or stored.get('xyz_checkpoint_sha256')!=settings['xyz_checkpoint_sha256']
+                        or stored.get('velocity_output')!=args.velocity_output):
+                    with lock:
+                        clip.update(status='failed',error='Saved NPZ V configuration differs; use a new output directory')
+                        persist()
+                    return
             command += ['--render-only', str(output.with_suffix('.npz'))]
         else:
             for key in ['cache', 'checkpoint', 'data_root', 'smpl_model']:
@@ -138,25 +227,31 @@ def main():
             command += ['--sequence', clip['sequence'], '--split', args.split,
                         '--start-frame', str(clip['start_frame']), '--frames', str(args.frames),
                         '--steps', str(args.steps), '--seed', str(args.seed), '--device', args.device]
+            if args.velocity_checkpoint:
+                command+=['--velocity-checkpoint',settings['velocity_checkpoint'],
+                          '--velocity-output',args.velocity_output]
         with lock:
             clip.update(status='running', started_at=time.strftime('%Y-%m-%dT%H:%M:%S%z'))
             clip.pop('error', None)
             persist()
-        print(f'[{number}/{len(clips)}] {clip["sequence"]}: {clip["start_frame"]}-{clip["end_frame"]}', flush=True)
+        tqdm.write(f'[{number}/{len(clips)}] {clip["sequence"]}: {clip["start_frame"]}-{clip["end_frame"]}')
         start = time.monotonic()
-        with output.with_suffix('.log').open('a', encoding='utf-8') as log:
-            result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT)
+        returncode=run_logged(command,output.with_suffix('.log'),live=args.workers==1)
         with lock:
             clip['elapsed_seconds'] = round(time.monotonic() - start, 2)
-            clip['status'] = 'complete' if result.returncode == 0 else 'failed'
-            if result.returncode:
-                clip['error'] = f'Exit {result.returncode}; see {output.with_suffix(".log").name}'
+            clip['status'] = 'complete' if returncode == 0 else 'failed'
+            if returncode:
+                clip['error'] = f'Exit {returncode}; see {output.with_suffix(".log").name}'
             persist()
-        print(f'  {clip["status"]} ({clip["elapsed_seconds"]}s)', flush=True)
+        tqdm.write(f'  {clip["status"]} ({clip["elapsed_seconds"]}s)')
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         futures = [pool.submit(render_one, number, clip) for number, clip in enumerate(clips, 1)]
-        for future in futures:
-            future.result()
+        with tqdm(total=len(clips),desc='Videos',unit='video',position=0,dynamic_ncols=True) as progress:
+            for future in as_completed(futures):
+                future.result()
+                progress.update(1)
+                progress.set_postfix(complete=sum(c['status']=='complete' for c in clips),
+                                     failed=sum(c['status']=='failed' for c in clips),refresh=False)
     failed = [c['sequence'] for c in clips if c['status'] != 'complete']
     print(json.dumps(dict(total=len(clips), complete=len(clips)-len(failed), failed=failed)), flush=True)
     return int(bool(failed))

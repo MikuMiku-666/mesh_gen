@@ -74,3 +74,52 @@ python -m radar_diffusion.evaluate_xyzv \
 以上文件不会由本指南自动创建。若第 9 轮仍在训练，只能比较前面已完成轮次；批次中间的训练 loss 不能与完整验证 best 直接比较。当前训练器仅保存 best/last，已被覆盖且不是 best 的历史轮次无法直接恢复，需在下一次覆盖前保留。
 
 本次按仓库约定仅在本地修改代码并作静态检查，没有在本地生成视频或运行测试，没有改动服务器训练、数据和权重。
+
+## 批量覆盖动作：每段 250 帧及实时进度
+
+`render_sequence_batch.py` 已接入同一学习速度三栏模式。以下命令在 val 中每种动作挑一条有效序列，选择 SMPL 姿态变化量最大的连续 250 帧；不依据生成质量、GT V 或雷达点云密度挑片。优先处理 jumpjack、walking、boxing，再处理其他动作。
+
+```bash
+python -m pytest -q tests/test_learned_video_batch.py tests/test_sequence_video.py tests/test_velocity.py
+
+python -u tools/render_sequence_batch.py \
+  --cache data_cache/single_person_v2_surface_velocity \
+  --checkpoint runs/single_person_v3/best_generated.pt \
+  --velocity-checkpoint runs/single_person_v3_velocity/best.pt \
+  --velocity-output mean --velocity-limit 2 \
+  --data-root dataset_compact --smpl-model assets/smpl/SMPL_NEUTRAL.pkl \
+  --split val --one-per-action --prioritize-actions jumpjack walking boxing \
+  --frames 250 --steps 50 --seed 20261107 --device cuda:1 --workers 1 \
+  --output-dir runs/single_person_v3_velocity/videos/val_actions250_best_mean
+```
+
+默认一进程依次渲染，不要求同时占用多份 GPU 显存。选片阶段有序列进度；执行阶段有总视频进度（完成数、失败数、耗时和 ETA），并实时显示当前视频的逐帧预测/生成和编码进度。每段完整输出同时写入对应 `.log`。使用多 worker 时仅显示总进度，子进程输出保留在日志中，避免多个逐帧进度条混写。
+
+输出目录包含每段 MP4、preview、NPZ、JSON、日志和 `manifest.json`。原命令重跑会检查配置并跳过匹配的完整视频；失败编码若只留下 NPZ，会复用其中的点和速度重新编码。已存在部分 MP4/preview/JSON 时会标记失败并提示检查，不自动删除。改变色标、速度权重或 mean/sample 模式时使用新目录。权重及缓存摘要写入 manifest；若同名权重在批量期间被训练覆盖，会标记失败，避免多段视频混用不同版本。
+
+可以给相同命令额外加 `--plan-only`，只生成 manifest 而不采样或渲染。删除 `--one-per-action` 则覆盖 split 中全部可用序列，而不只每动作一条。序列没有足够连续帧时记录跳过原因；同一动作仍会尝试其他序列。若要检查实际随机生成速度，用新输出目录并改成 `--velocity-output sample`。
+
+当前缓存只读核对可选出 20 段，均为 250 帧；实际运行结果以服务器 manifest 为准。这里是动作覆盖的活跃片段展示，不代表随机条件总体成绩，也不代表受试者平衡抽样。
+
+| 动作 | 受试者 | 起止 frame_index |
+|---|---|---|
+| jumpjack | sjy | 54–303 |
+| walking | sjy | 190–439 |
+| boxing | sjy | 7–256 |
+| backfall | fzz | 139–388 |
+| backwalk | sjy | 853–1102 |
+| bend | sjy | 26–275 |
+| drink | sjy | 92–341 |
+| front-leg-stretch | sjy | 614–863 |
+| frontfall | sjy | 1568–1817 |
+| goose-step | sjy | 126–375 |
+| jogging | sjy | 347–596 |
+| lie | sjy | 924–1173 |
+| side-leg-stretch | sjy | 1437–1686 |
+| sidebend | sjy | 1019–1268 |
+| sidefall | fzz | 7–256 |
+| sit | sjy | 151–400 |
+| situp | sjy | 884–1133 |
+| squart | sjy | 1596–1845 |
+| sweeping | sjy | 1493–1742 |
+| waving | sjy | 1622–1871 |
