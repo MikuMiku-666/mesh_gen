@@ -42,6 +42,10 @@ python -u -m radar_diffusion.train_velocity \
 
 要求 XYZ checkpoint 为 22D 表面速度条件的 V3，并与缓存的归一化、SMPL 资产及雷达配置一致。训练只更新速度分支，不写回 XYZ checkpoint。`best.pt` 按固定验证条件的逐点 NLL 最小选择，`last.pt` 用于恢复；每轮写入 `metrics.jsonl`。完整 split 评估可用 `--max-eval-examples 0`。这套选模只针对 V，不替代 XYZ 原有的生成评测协议。
 
+默认显示每轮训练和验证的进度条，包括批次数、百分比、已用时间、预计剩余时间及批次速度。附加 `loss` 是当前批次的帧平均 NLL，`nll` 和 `mae` 是本轮已处理有效点的累计平均 NLL 与条件均值 MAE；MAE 沿用 CSV V 单位。启动时先提示加载 XYZ 权重，再显示训练/验证帧数及目标轮数。需要纯日志时添加 `--no-progress`，每轮 JSON 和 `metrics.jsonl` 仍照常输出。独立评测同样默认显示进度。
+
+代码同步不会改变已经启动的进程。若旧版正在训练，可先保留其已完成轮次的 `last.pt`，结束旧进程后按下面的恢复方式启动新版；不需要从头训练。
+
 恢复命令与正式训练相同，额外添加 `--resume runs/single_person_v3_velocity/last.pt`；`--epochs` 仍是总目标轮数，必须大于已完成轮数。恢复核对父 XYZ checkpoint 的 SHA256、缓存 index 的 SHA256、分支配置、batch、学习率、抽样上限和 seed，恢复优化器及数据打乱状态。当前按完整 epoch 保存；轮中中断从上个已保存 epoch 继续。父 XYZ 文件需要保持原文件，后续覆盖它会导致校验拒绝。
 
 ## 在真实 XYZ 上独立评测 V
