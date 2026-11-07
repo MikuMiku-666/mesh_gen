@@ -13,6 +13,7 @@ from radar_diffusion.model_v3 import ModelConfigV3, SingleFrameGeneratorV3
 from radar_diffusion.prepare import export_condition, prepare_cache
 from radar_diffusion.prepare_v2 import augment_cache
 from radar_diffusion.sample import main as sample_main
+from radar_diffusion.evaluate_geometric_velocity import main as geometric_eval_main
 from radar_diffusion.train_velocity import main as train_main, resolve_training_resume, run_epoch
 from radar_diffusion.velocity import VelocityBranch, VelocityConfig, load_velocity_branch
 from test_data import build_fake_dataset
@@ -181,6 +182,20 @@ def test_train_resume_evaluate_and_xyzv_sample(tmp_path):
         assert new['points_xyzv'].shape == (2, 2, 4)
         np.testing.assert_array_equal(new['points_xyzv'][..., 3], new['velocity'])
         assert np.isfinite(new['velocity']).all()
+    geometric = tmp_path/'geometric.npz'
+    sample_main([*common, '--count', '2', '--geometric-velocity', '--output', str(geometric)])
+    with np.load(plain) as old, np.load(geometric) as new:
+        np.testing.assert_array_equal(old['points'], new['points'])
+        assert new['velocity_valid'].all()
+        assert np.isfinite(new['points_xyzv']).all()
+        assert (new['velocity_nearest_anchor'] >= 0).all()
+    baseline_report = tmp_path/'geometric_val.json'
+    geometric_eval_main(['--cache', str(cache), '--output', str(baseline_report),
+                        '--velocity-positive', 'away', '--max-examples', '2', '--no-progress'])
+    baseline = json.loads(baseline_report.read_text())
+    assert baseline['frames'] == 2 and baseline['nll'] is None
+    assert baseline['point_weighted']['unrestricted']['all']['coverage'] == 1.
+    assert baseline['point_weighted']['radius_15cm']['gt_30cm']['mae'] is None
     empty = tmp_path/'empty.npz'
     sample_main([*common, '--count', '0', '--velocity-checkpoint', str(run/'best.pt'), '--output', str(empty)])
     with np.load(empty) as data:

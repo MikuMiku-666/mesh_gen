@@ -267,9 +267,9 @@ def _update_scatter(scatter: Any, points: np.ndarray) -> None:
     scatter.stale = True
 
 
-def _geometric_radial_velocities(data: Mapping[str, Any], radius: float) -> tuple[np.ndarray, np.ndarray]:
+def _geometric_radial_velocities(data: Mapping[str, Any], radius: float | None) -> tuple[np.ndarray, np.ndarray]:
     """Project nearby SMPL vertex motion onto each radar point's line of sight."""
-    from scipy.spatial import cKDTree
+    from .geometric_velocity import nearest_radial_velocity
 
     vertices, timestamps = data["vertices"], data["timestamps"]
     if len(timestamps) < 2:
@@ -284,19 +284,13 @@ def _geometric_radial_velocities(data: Mapping[str, Any], radius: float) -> tupl
             continue
         delta_time = timestamps[current] - timestamps[previous]
         velocity = (vertices[current] - vertices[previous]) / delta_time
-        tree = cKDTree(mesh)
         for key, stride, result in (("gt", 1, gt), ("generated", 2, generated)):
             offsets = data[f"{key}_offsets"]
             frame_slice = slice(offsets[frame * stride], offsets[(frame + 1) * stride])
             points = data[f"{key}_points"][frame_slice]
-            distance, nearest = tree.query(points, distance_upper_bound=radius)
-            sight = radar - points
-            lengths = np.linalg.norm(sight, axis=1)
-            matched = np.isfinite(distance) & (lengths > 1e-8)
-            frame_velocity = result[frame_slice]
-            frame_velocity[matched] = np.einsum(
-                "ij,ij->i", velocity[nearest[matched]], sight[matched]
-            ) / lengths[matched]
+            predicted = nearest_radial_velocity(points, mesh, velocity, radar,
+                max_distance_m=radius, positive_direction='toward')
+            result[frame_slice] = predicted['velocity']
     return gt, generated
 
 
@@ -361,6 +355,7 @@ def render_video(
     radial_velocity: bool = False,
     gt_csv_velocity: np.ndarray | None = None,
     gt_csv_sign: str = "away",
+    velocity_radius_m: float | None = 0.15,
 ) -> dict[str, Any]:
     """Write a three-panel 3D comparison video and its first-frame preview.
 
@@ -371,7 +366,9 @@ def render_video(
     if not isinstance(data, Mapping):
         raise ValueError("data must be a mapping of NumPy arrays")
     validated = _validate_data(data)
-    velocity_radius = 0.15
+    velocity_radius = velocity_radius_m
+    if velocity_radius is not None and (not np.isfinite(velocity_radius) or velocity_radius <= 0):
+        raise ValueError('velocity_radius_m must be positive and finite, or None for unrestricted')
     velocity_limit = 2.0
     if radial_velocity:
         gt_velocity, generated_velocity = _geometric_radial_velocities(validated, velocity_radius)
@@ -505,10 +502,11 @@ def render_video(
         header = figure.suptitle("", y=0.965, fontsize=13)
         legend = "Radar points: dark gray / blue / orange    |    SMPL: translucent gray surface and joints    |    Radar: star"
         if radial_velocity:
-            legend = "Gray points: velocity unavailable (15 cm match radius)    |    SMPL: translucent surface and joints    |    Radar: star"
+            match_label = 'unrestricted nearest vertex' if velocity_radius is None else f'{velocity_radius:g} m match radius'
+            legend = f"Gray points: velocity unavailable ({match_label})    |    SMPL: translucent surface and joints    |    Radar: star"
             if gt_csv_velocity is not None:
                 legend = (f"GT CSV assumed m/s and positive {gt_csv_sign} before conversion"
-                          "    |    Generated: SMPL estimate    |    Gray: velocity unavailable")
+                          f"    |    Generated: SMPL estimate ({match_label})    |    Gray: velocity unavailable")
             velocity_colors = ScalarMappable(Normalize(-velocity_limit, velocity_limit), "RdBu_r")
             velocity_colors.cmap = velocity_colors.cmap.with_extremes(bad="#82868d")
             bar = figure.colorbar(velocity_colors, cax=figure.add_axes([0.27, 0.062, 0.46, 0.018]),

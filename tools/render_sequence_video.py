@@ -200,6 +200,8 @@ def main(argv=None):
     p.add_argument('--render-only',help='Previously saved .npz; skip model and SMPL asset loading')
     p.add_argument('--comparison-rho',type=float,help='Select an AR(1) mode from a temporal gallery NPZ')
     p.add_argument('--radial-velocity',action='store_true',help='Color each point by SMPL radial velocity')
+    p.add_argument('--velocity-radius',type=float,default=.15,
+                   help='Nearest SMPL vertex radius in meters; 0 assigns all distances (default .15)')
     p.add_argument('--gt-radar-csv',help='With --radial-velocity, color GT by measured CSV V (assumed m/s)')
     p.add_argument('--gt-velocity-sign',choices=('away','toward'),default='away',
                    help='Assumed positive direction in CSV V before conversion (default: away)')
@@ -216,6 +218,9 @@ def main(argv=None):
     if args.comparison_rho is not None and not (args.render_only and 0 < args.comparison_rho < 1):
         p.error('--comparison-rho must be between 0 and 1 and requires --render-only')
     if args.gt_radar_csv and not args.radial_velocity:p.error('--gt-radar-csv requires --radial-velocity')
+    if not np.isfinite(args.velocity_radius) or args.velocity_radius < 0:
+        p.error('--velocity-radius must be finite and nonnegative; use 0 for unrestricted')
+    if args.velocity_radius != .15 and not args.radial_velocity:p.error('--velocity-radius requires --radial-velocity')
     if args.cpu_threads<1:p.error('--cpu-threads must be positive')
     if args.width<2 or args.height<2 or args.width%2 or args.height%2:
         p.error('--width and --height must be positive even integers')
@@ -253,7 +258,8 @@ def main(argv=None):
     result=render_video(data,output,fps=args.fps,elev=args.camera_elev,azim=args.camera_azim,
         rotate_camera=args.rotate_camera,width=args.width,height=args.height,
         mesh_alpha=args.mesh_alpha,point_size=args.point_size,ffmpeg=args.ffmpeg,
-        radial_velocity=args.radial_velocity,gt_csv_velocity=gt_velocity,gt_csv_sign=args.gt_velocity_sign)
+        radial_velocity=args.radial_velocity,gt_csv_velocity=gt_velocity,gt_csv_sign=args.gt_velocity_sign,
+        velocity_radius_m=args.velocity_radius or None)
     metadata={**json.loads(str(data['metadata'])),**result,'data_file':data_path}
     output.with_suffix('.json').write_text(json.dumps(metadata,indent=2),encoding='utf-8')
     print(json.dumps(dict(output=str(output),frames=len(data['frame_indices']),data_file=data_path)))

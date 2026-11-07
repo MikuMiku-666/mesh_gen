@@ -17,7 +17,12 @@ from radar_diffusion.train import load_model_checkpoint, make_generator, resolve
 def _parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Sample radar points for an SMPL condition")
     parser.add_argument("--checkpoint", required=True, help="Trusted local checkpoint")
-    parser.add_argument("--velocity-checkpoint", help="Optional measured-V branch trained with this XYZ checkpoint")
+    velocity_mode = parser.add_mutually_exclusive_group()
+    velocity_mode.add_argument("--velocity-checkpoint", help="Optional measured-V branch trained with this XYZ checkpoint")
+    velocity_mode.add_argument('--geometric-velocity', action='store_true',
+                               help='Assign nearest surface-anchor V without training or a distance cutoff')
+    parser.add_argument('--geometric-velocity-positive', choices=('away', 'toward'), default='away')
+    parser.add_argument('--geometric-csv-units-per-mps', type=float, default=1.)
     parser.add_argument("--condition", required=True,
                         help="NPZ exported by prepare, with raw_features[W,F] and center[3]")
     parser.add_argument("--output", required=True, help="Output NPZ path")
@@ -71,6 +76,9 @@ def main(argv=None) -> int:
     args = _parse_args(argv)
     if args.samples < 1 or args.steps < 1 or (args.count is not None and args.count < 0):
         raise ValueError("samples and steps must be positive; count must be nonnegative")
+    if args.geometric_velocity and (not np.isfinite(args.geometric_csv_units_per_mps)
+                                   or args.geometric_csv_units_per_mps <= 0):
+        raise ValueError('geometric-csv-units-per-mps must be finite and positive')
     device = resolve_device(args.device)
     model, checkpoint, normalization = load_model_checkpoint(args.checkpoint, device)
     config = model.config
@@ -167,6 +175,31 @@ def main(argv=None) -> int:
         'smpl_reference_unchanged': True,
     }
     velocity_arrays = {}
+    if args.geometric_velocity:
+        from radar_diffusion.geometric_velocity import surface_radial_velocity
+        if 'surface_features' not in geometry_kwargs:
+            raise ValueError('Geometric velocity requires a 22D surface-velocity condition')
+        surface = geometry_kwargs['surface_features'].detach().cpu().numpy()
+        velocity = np.zeros(mask.shape, np.float32)
+        valid = np.zeros(mask.shape, bool)
+        distance = np.full(mask.shape, np.nan, np.float32)
+        anchors = np.full(mask.shape, -1, np.int64)
+        for i in range(args.samples):
+            predicted = surface_radial_velocity(points[i, mask[i]], surface[i], normalization['xyz_scale'],
+                positive_direction=args.geometric_velocity_positive,
+                csv_units_per_mps=args.geometric_csv_units_per_mps)
+            velocity[i, mask[i]] = predicted['velocity']
+            valid[i, mask[i]] = predicted['valid']
+            distance[i, mask[i]] = predicted['nearest_distance_m']
+            anchors[i, mask[i]] = predicted['nearest_anchor']
+        velocity_arrays = dict(velocity=velocity, velocity_valid=valid,
+            velocity_nearest_distance_m=distance, velocity_nearest_anchor=anchors,
+            points_xyzv=np.concatenate((points_world, velocity[..., None]), axis=-1))
+        metadata['velocity'] = dict(method='nearest_surface_anchor_geometric', max_distance_m=None,
+            positive_direction=args.geometric_velocity_positive, csv_units_per_mps=args.geometric_csv_units_per_mps,
+            source='22D cached/exported SMPL triangle-center velocities; no learned velocity weights',
+            units='CSV units configured by geometric-csv-units-per-mps',
+            missing='NaN with velocity_valid=false for degenerate sight lines; padded rows are zero')
     if args.velocity_checkpoint:
         from radar_diffusion.velocity import load_velocity_branch
         branch, velocity_payload = load_velocity_branch(args.velocity_checkpoint, args.checkpoint, device)
