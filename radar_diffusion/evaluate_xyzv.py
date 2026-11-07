@@ -130,6 +130,7 @@ def main(argv=None):
         velocity_edges_mps=VELOCITY_EDGES_MPS.tolist(), spatial_grid_cm=[5, 10, 20],
         xyz_training_partial=bool(checkpoint.get('partial', False)),
         velocity_training_partial=bool(velocity_payload.get('partial', False)) if velocity_payload else None,
+        velocity_checkpoint_epoch=velocity_payload['epoch'] if velocity_payload else None,
         region_definition='nearest SMPL surface anchor within 15cm; final region is unmatched',
         alignment_status=checkpoint.get('alignment_status', 'unknown'))
     protocol = generation_summary(xyz_rows, args.sample_steps, args.seed, args.cohort_seed,

@@ -356,6 +356,10 @@ def render_video(
     gt_csv_velocity: np.ndarray | None = None,
     gt_csv_sign: str = "away",
     velocity_radius_m: float | None = 0.15,
+    predicted_velocity_toward_mps: np.ndarray | None = None,
+    velocity_limit_mps: float = 2.0,
+    velocity_sources: tuple[str, str, str] | None = None,
+    frame_annotations: list[str] | None = None,
 ) -> dict[str, Any]:
     """Write a three-panel 3D comparison video and its first-frame preview.
 
@@ -366,12 +370,29 @@ def render_video(
     if not isinstance(data, Mapping):
         raise ValueError("data must be a mapping of NumPy arrays")
     validated = _validate_data(data)
+    if frame_annotations is not None and (len(frame_annotations) != len(validated['frame_indices'])
+            or any(not isinstance(s,str) for s in frame_annotations)):
+        raise ValueError('frame_annotations must provide one string per frame')
     velocity_radius = velocity_radius_m
     if velocity_radius is not None and (not np.isfinite(velocity_radius) or velocity_radius <= 0):
         raise ValueError('velocity_radius_m must be positive and finite, or None for unrestricted')
-    velocity_limit = 2.0
+    velocity_limit = _validate_number(velocity_limit_mps, 'velocity_limit_mps')
+    if velocity_limit <= 0:
+        raise ValueError('velocity_limit_mps must be positive')
+    if predicted_velocity_toward_mps is not None and not radial_velocity:
+        raise ValueError('Predicted velocity colors require radial_velocity')
+    if velocity_sources is not None and (len(velocity_sources) != 3
+            or any(not isinstance(s, str) or not s for s in velocity_sources)):
+        raise ValueError('velocity_sources requires three nonempty labels')
     if radial_velocity:
-        gt_velocity, generated_velocity = _geometric_radial_velocities(validated, velocity_radius)
+        if predicted_velocity_toward_mps is not None:
+            if gt_csv_velocity is None:
+                raise ValueError('Predicted velocity comparison requires measured GT V')
+            generated_velocity = _coordinate_array(predicted_velocity_toward_mps, 'predicted_velocity',
+                                                   (len(validated['generated_points']),))
+            gt_velocity = np.empty(len(validated['gt_points']))
+        else:
+            gt_velocity, generated_velocity = _geometric_radial_velocities(validated, velocity_radius)
         if gt_csv_velocity is not None:
             gt_velocity = _coordinate_array(gt_csv_velocity, "gt_csv_velocity", (len(gt_velocity),))
             if gt_csv_sign not in ("away", "toward"):
@@ -507,6 +528,9 @@ def render_video(
             if gt_csv_velocity is not None:
                 legend = (f"GT CSV assumed m/s and positive {gt_csv_sign} before conversion"
                           f"    |    Generated: SMPL estimate ({match_label})    |    Gray: velocity unavailable")
+            if predicted_velocity_toward_mps is not None:
+                legend = ('Learned V on GT XYZ: pointwise comparison    |    Learned V on generated XYZ: distribution comparison'
+                          '    |    Shared m/s color scale; red toward, blue away')
             velocity_colors = ScalarMappable(Normalize(-velocity_limit, velocity_limit), "RdBu_r")
             velocity_colors.cmap = velocity_colors.cmap.with_extremes(bad="#82868d")
             bar = figure.colorbar(velocity_colors, cax=figure.add_axes([0.27, 0.062, 0.46, 0.018]),
@@ -552,6 +576,8 @@ def render_video(
                 velocities = (gt_velocity[gt_start:gt_end], generated_velocity[a_start:a_end],
                               generated_velocity[b_start:b_end])
                 sources = ("CSV V" if gt_csv_velocity is not None else "SMPL V", "SMPL V", "SMPL V")
+                if velocity_sources is not None:
+                    sources = velocity_sources
             for panel_index, (axis, cloud, label) in enumerate(zip(axes, clouds, panel_labels)):
                 _update_scatter(cloud_artists[panel_index], cloud)
                 if radial_velocity:
@@ -564,6 +590,7 @@ def render_video(
             frame_index = int(validated["frame_indices"][frame_number])
             header.set_text(
                 f"{validated['metadata']['sequence']}  |  frame {frame_index}  |  elapsed {elapsed:.3f} s  |  n_samples=2"
+                + (f'  |  {frame_annotations[frame_number]}' if frame_annotations is not None else '')
             )
             if bool(rotate_camera) and len(timestamps) > 1:
                 progress = elapsed / float(timestamps[-1] - timestamps[0])
@@ -673,9 +700,10 @@ def render_video(
             "video_codec": "H.264 (libx264), yuv420p",
             **({"radial_velocity_coloring": {
                 "gt": "CSV V, assumed m/s and converted to positive toward radar" if gt_csv_velocity is not None else "SMPL geometric estimate",
-                "generated": "SMPL geometric estimate, positive toward radar, m/s",
+                "generated": "learned prediction, positive toward radar, m/s" if predicted_velocity_toward_mps is not None else "SMPL geometric estimate, positive toward radar, m/s",
                 "shared_color_limit_mps": velocity_limit,
-                "nearest_vertex_radius_m": velocity_radius,
+                "nearest_vertex_radius_m": None if predicted_velocity_toward_mps is not None else velocity_radius,
+                "velocity_sources": list(velocity_sources) if velocity_sources else None,
                 "gt_csv_assumed_positive_direction": gt_csv_sign if gt_csv_velocity is not None else None,
             }} if radial_velocity else {}),
         }

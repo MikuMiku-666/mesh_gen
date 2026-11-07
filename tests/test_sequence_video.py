@@ -16,6 +16,9 @@ from radar_diffusion.prepare import prepare_cache
 from radar_diffusion.prepare_v2 import augment_cache
 from radar_diffusion.video_render import render_video,resolve_ffmpeg,_validate_data
 from tools.render_sequence_video import select_clip,main
+from tools.render_sequence_video import prediction_metrics, select_saved_frames, predict_velocity
+from radar_diffusion.velocity import VelocityBranch, VelocityConfig
+from types import SimpleNamespace
 from test_data import build_fake_dataset
 from test_geometry import _synthetic_smpl_asset,_frame
 
@@ -55,6 +58,49 @@ def test_video_labels_and_optional_shared_bounds():
     assert validated['world_bounds_max'][0]==12 and validated['world_bounds_min'][1]==-8
     bad=dict(data);bad['bounds_points']=np.array([[np.nan,0,0]])
     with pytest.raises(ValueError,match='bounds_points'):_validate_data(bad)
+
+
+def test_prediction_video_metrics_and_slicing_keep_same_gt_rows():
+    data=tiny_video_data()
+    # The first prediction slot in each frame duplicates GT XYZ exactly.
+    data['generated_points']=np.array([[0,0,.5],[.1,0,.5],[.3,.1,.7]],np.float32)
+    data['generated_offsets']=np.array([0,1,2,3,3])
+    data['gt_velocity_toward_mps']=np.array([1.,-2.])
+    data['generated_velocity_toward_mps']=np.array([.5,8.,-1.])
+    result=prediction_metrics(data)
+    assert result['mae_mps']==.75 and result['moving_sign_accuracy']==1.
+    sliced=select_saved_frames(data,11,1)
+    assert prediction_metrics(sliced)['mae_mps']==1.
+    assert sliced['generated_velocity_toward_mps'].tolist()==[-1.]
+    broken=dict(data);broken['generated_points']=data['generated_points'].copy()
+    broken['generated_points'][0,0]+=1
+    with pytest.raises(ValueError,match='GT XYZ row order'):prediction_metrics(broken)
+
+
+def test_predicted_velocity_converts_csv_units_to_display_and_handles_empty():
+    branch=VelocityBranch(VelocityConfig(12,1.,positive_direction='away',csv_units_per_mps=100.))
+    for p in branch.parameters():torch.nn.init.zeros_(p)
+    surface=torch.zeros(1,1,22);surface[...,15]=1.;surface[...,18]=2.
+    encoded=SimpleNamespace(global_feature=torch.zeros(1,12),geometry_tokens=torch.zeros(1,1,12))
+    value=predict_velocity(branch,torch.zeros(1,3),encoded,surface,torch.device('cpu'),1,'mean')
+    np.testing.assert_allclose(value,[-2.])
+    assert predict_velocity(branch,torch.empty(0,3),encoded,surface,torch.device('cpu'),1,'sample').size==0
+
+
+def test_learned_color_renderer_bypasses_geometric_velocity(tmp_path,monkeypatch):
+    try:encoder=resolve_ffmpeg()
+    except FileNotFoundError:pytest.skip('FFmpeg is not installed')
+    def forbidden(*args,**kwargs):
+        raise AssertionError('Learned predictions must not be replaced by SMPL estimates')
+    monkeypatch.setattr('radar_diffusion.video_render._geometric_radial_velocities',forbidden)
+    output=tmp_path/'learned.mp4'
+    result=render_video(tiny_video_data(),output,width=640,height=320,ffmpeg=encoder,
+        radial_velocity=True,gt_csv_velocity=np.array([1.,-2.]),gt_csv_sign='toward',
+        predicted_velocity_toward_mps=np.array([.8,-.1,-1.]),
+        velocity_sources=('Measured','Predicted on GT','Predicted on generated'),
+        frame_annotations=['GT V MAE=.2','GT V MAE=1.0'])
+    assert output.stat().st_size>1000
+    assert result['radial_velocity_coloring']['generated'].startswith('learned prediction')
 
 
 def test_encoding_failure_leaves_no_fake_video_or_preview(tmp_path):

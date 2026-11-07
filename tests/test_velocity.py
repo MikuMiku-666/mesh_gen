@@ -15,6 +15,8 @@ from radar_diffusion.prepare_v2 import augment_cache
 from radar_diffusion.sample import main as sample_main
 from radar_diffusion.evaluate_geometric_velocity import main as geometric_eval_main
 from radar_diffusion.evaluate_xyzv import main as xyzv_eval_main
+from tools.render_sequence_video import collect_clip as collect_prediction_clip, prediction_metrics
+from types import SimpleNamespace
 from radar_diffusion.train_velocity import main as train_main, resolve_training_resume, run_epoch
 from radar_diffusion.velocity import VelocityBranch, VelocityConfig, load_velocity_branch
 from test_data import build_fake_dataset
@@ -173,6 +175,12 @@ def test_train_resume_evaluate_and_xyzv_sample(tmp_path):
     condition = tmp_path/'condition.npz'
     export_condition(root/name/'smpl/smpl.json', condition, 4, 10, window=3,
                      smpl_model=asset, surface_points=6, surface_velocity=True)
+    clip=collect_prediction_clip(SimpleNamespace(device='cpu',checkpoint=str(xyz),steps=2,
+        cache=str(cache),split='train',sequence=name,start_frame=2,frames=2,smpl_model=str(asset),
+        data_root=str(root),seed=42,velocity_checkpoint=str(run/'best.pt'),velocity_output='mean'))
+    assert len(clip['generated_offsets'])==5
+    assert prediction_metrics(clip)['points']==4
+    assert json.loads(str(clip['metadata']))['velocity_output']=='mean'
     common = ['--checkpoint', str(xyz), '--condition', str(condition), '--samples', '2',
               '--steps', '2', '--device', 'cpu', '--seed', '42']
     plain, enriched = tmp_path/'plain.npz', tmp_path/'xyzv.npz'

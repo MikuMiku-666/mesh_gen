@@ -10,6 +10,7 @@ SMPL 运动条件下的雷达点云生成。已实现单人、单雷达、单帧
 - [实测 V 监督：冻结 V3、训练速度分支与 XYZV 采样](VELOCITY_GENERATION_QUICKSTART.md)
 - [无需训练的几何速度：无限距离最近邻、分组评测与旧视频上色](GEOMETRIC_VELOCITY_QUICKSTART.md)
 - [XYZV 自主生成验证：多次采样、速度联合分布与 V6 对照协议](XYZV_VALIDATION_EXPERIMENTS.md)
+- [学习速度三栏视频：实测 GT、GT 点预测、生成点预测](LEARNED_VELOCITY_VIDEO.md)
 - [无需训练的几何速度：无限距离最近邻、分组评测与旧视频上色](GEOMETRIC_VELOCITY_QUICKSTART.md)
 - [几何条件 V2：新版缓存、训练、评测、可视化](GEOMETRY_V2_QUICKSTART.md)
 
