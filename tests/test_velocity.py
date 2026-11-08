@@ -16,6 +16,7 @@ from radar_diffusion.sample import main as sample_main
 from radar_diffusion.evaluate_geometric_velocity import main as geometric_eval_main
 from radar_diffusion.evaluate_xyzv import main as xyzv_eval_main
 from tools.render_sequence_video import collect_clip as collect_prediction_clip, prediction_metrics
+from tools import render_sampling_grid_video as grid_video
 from types import SimpleNamespace
 from radar_diffusion.train_velocity import main as train_main, resolve_training_resume, run_epoch
 from radar_diffusion.velocity import VelocityBranch, VelocityConfig, load_velocity_branch
@@ -144,7 +145,7 @@ def test_frozen_base_training_and_unmatched_reporting():
     assert report['points'] == 0 and report['nll_per_point'] is None
 
 
-def test_train_resume_evaluate_and_xyzv_sample(tmp_path):
+def test_train_resume_evaluate_and_xyzv_sample(tmp_path,monkeypatch):
     root, source, split = build_fake_dataset(tmp_path)
     prepare_cache(root, split, source)
     asset = tmp_path/'SMPL_NEUTRAL.pkl'
@@ -181,6 +182,21 @@ def test_train_resume_evaluate_and_xyzv_sample(tmp_path):
     assert len(clip['generated_offsets'])==5
     assert prediction_metrics(clip)['points']==4
     assert json.loads(str(clip['metadata']))['velocity_output']=='mean'
+    source_clip=tmp_path/'source_clip.npz';np.savez_compressed(source_clip,**clip)
+    captured={}
+    def fake_render(data,output,**kwargs):
+        captured.update(data=data,kwargs=kwargs)
+        return {}
+    monkeypatch.setattr(grid_video,'render_video',fake_render)
+    monkeypatch.setattr(grid_video,'resolve_ffmpeg',lambda value:'unused')
+    projected_video=tmp_path/'grid.mp4'
+    grid_video.main(['--input',str(source_clip),'--output',str(projected_video),
+        '--grid-profile','debug-current','--cache',str(cache),'--xyz-checkpoint',str(xyz),
+        '--velocity-checkpoint',str(run/'best.pt'),'--device','cpu'])
+    output_data=captured['data'];counts=np.diff(output_data['generated_offsets'])
+    np.testing.assert_array_equal(counts[::2],counts[1::2])
+    assert captured['kwargs']['velocity_comparison_note'].startswith('GT | same raw')
+    assert json.loads(projected_video.with_suffix('.json').read_text())['projection_summary']['count_preserved']
     common = ['--checkpoint', str(xyz), '--condition', str(condition), '--samples', '2',
               '--steps', '2', '--device', 'cpu', '--seed', '42']
     plain, enriched = tmp_path/'plain.npz', tmp_path/'xyzv.npz'

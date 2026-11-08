@@ -341,7 +341,10 @@ def main(argv=None):
     gt_velocity = measured_gt_velocities(data, args.gt_radar_csv) if args.gt_radar_csv else None
     prediction = data.get('generated_velocity_toward_mps')
     sources = None
-    metrics=prediction_metrics(data) if prediction is not None else None
+    archive_metadata=json.loads(str(data['metadata']))
+    grid_comparison='sampling_grid' in archive_metadata
+    metrics=prediction_metrics(data) if prediction is not None and not grid_comparison else None
+    comparison_note=None
     if prediction is not None:
         if args.gt_radar_csv:p.error('Prediction archive already includes paired measured GT V')
         args.radial_velocity=True
@@ -349,12 +352,16 @@ def main(argv=None):
         args.gt_velocity_sign='toward'
         mode=json.loads(str(data['metadata'])).get('velocity_output','mean')
         sources=('Measured CSV V',f'Learned {mode} V',f'Learned {mode} V')
+        if grid_comparison:
+            sources=('Measured CSV V','Raw generated V','Grid projected V')
+            comparison_note='GT | same raw generated XYZ | sampling-grid projected XYZ; no pointwise GT V labels for generated points'
     result=render_video(data,output,fps=args.fps,elev=args.camera_elev,azim=args.camera_azim,
         rotate_camera=args.rotate_camera,width=args.width,height=args.height,
         mesh_alpha=args.mesh_alpha,point_size=args.point_size,ffmpeg=args.ffmpeg,
         radial_velocity=args.radial_velocity,gt_csv_velocity=gt_velocity,gt_csv_sign=args.gt_velocity_sign,
         velocity_radius_m=args.velocity_radius or None,predicted_velocity_toward_mps=prediction,
         velocity_limit_mps=args.velocity_limit,velocity_sources=sources,progress_position=args.progress_position,
+        velocity_comparison_note=comparison_note,
         frame_annotations=[f'GT V MAE={v:.3f} m/s' if v is not None else 'GT V MAE=N/A'
                            for v in metrics['per_frame_mae_mps']] if metrics else None)
     metadata={**json.loads(str(data['metadata'])),**result,'data_file':data_path}

@@ -14,6 +14,9 @@ generated/
 *.pkl
 /assets/
 
+# Local acquisition / signal-processing references; do not publish.
+/references/
+
 # Generated figures, videos, and packaged results.
 *.png
 *.jpg

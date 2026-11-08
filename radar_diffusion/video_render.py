@@ -361,6 +361,7 @@ def render_video(
     velocity_sources: tuple[str, str, str] | None = None,
     frame_annotations: list[str] | None = None,
     progress_position: int = 0,
+    velocity_comparison_note: str | None = None,
 ) -> dict[str, Any]:
     """Write a three-panel 3D comparison video and its first-frame preview.
 
@@ -532,6 +533,8 @@ def render_video(
             if predicted_velocity_toward_mps is not None:
                 legend = ('Learned V on GT XYZ: pointwise comparison    |    Learned V on generated XYZ: distribution comparison'
                           '    |    Shared m/s color scale; red toward, blue away')
+                if velocity_comparison_note is not None:
+                    legend = velocity_comparison_note
             velocity_colors = ScalarMappable(Normalize(-velocity_limit, velocity_limit), "RdBu_r")
             velocity_colors.cmap = velocity_colors.cmap.with_extremes(bad="#82868d")
             bar = figure.colorbar(velocity_colors, cax=figure.add_axes([0.27, 0.062, 0.46, 0.018]),
