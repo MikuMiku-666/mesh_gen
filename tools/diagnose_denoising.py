@@ -12,8 +12,8 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from radar_diffusion.data import collate_frames, standardize_features
-from radar_diffusion.train import load_model_checkpoint, make_generator, resolve_device
+from radar_diffusion.data import collate_frames, standardize_features, RadarFrameDataset
+from radar_diffusion.train import load_model_checkpoint, make_generator, resolve_device, model_geometry_kwargs
 
 
 def per_frame_mse(error, mask, counts):
@@ -44,24 +44,21 @@ def main():
     names = index['splits']['val']
     selected = [names[i] for i in np.unique(np.linspace(0, len(names)-1, min(args.sequences, len(names)), dtype=int))]
     items = []
+    dataset = RadarFrameDataset(args.cache, 'val')
+    if checkpoint.get('physics') != dataset.index.get('physics'):
+        raise ValueError('Checkpoint/cache physics provenance mismatch')
     for name in selected:
-        with np.load(BytesIO((args.cache/index['sequences'][name]['file']).read_bytes()), allow_pickle=False) as z:
-            d = {k:z[k] for k in ('features','centers','translations','attributes','offsets','frame_indices')}
-        centers = d['centers']
-        half = index['window']//2
+        sequence_id = dataset.names.index(name)
+        offset = dataset.cumulative[sequence_id-1] if sequence_id else 0
+        length = dataset.index['sequences'][name]['samples']
         for q in (.2, .5, .8):
-            c = int(centers[round((len(centers)-1)*q)])
-            xyz = d['attributes'][d['offsets'][c]:d['offsets'][c+1], :3]
-            if not len(xyz):
-                continue
-            items.append(dict(features=torch.from_numpy(standardize_features(d['features'][c-half:c+half+1], norm)),
-                points=torch.from_numpy(((xyz-d['translations'][c])/norm['xyz_scale']).astype(np.float32)),
-                counts=torch.tensor(len(xyz), dtype=torch.long),
-                center=torch.from_numpy(d['translations'][c].copy()),
-                sequence=name, frame_index=int(d['frame_indices'][c])))
+            item = dataset[offset + round((length-1)*q)]
+            if len(item['points']):
+                items.append(item)
         print('Read held-out samples:', name, flush=True)
     batch = collate_frames(items)
     features, clean, mask, counts = [batch[k].to(device) for k in ('features','points','mask','counts')]
+    geometry = {k:v.to(device) for k,v in model_geometry_kwargs(batch).items()}
     levels = [0, 50, 100, 250, 500, 750, model.config.diffusion_steps-1]
     levels = sorted(set(s for s in levels if s < model.config.diffusion_steps))
     scale = norm['xyz_scale']
@@ -78,8 +75,9 @@ def main():
                 a, b = abar.sqrt(), (1-abar).sqrt()
                 noisy = (a*clean+b*epsilon).masked_fill(~mask[...,None], 0)
                 ts = torch.full((len(items),), s, device=device, dtype=torch.long)
-                estimate = model.predict_noise(noisy, ts, features, counts, mask)
-                shuffled = model.predict_noise(noisy, ts, features.roll(1,0), counts, mask)
+                estimate = model.predict_noise(noisy, ts, features, counts, mask, **geometry)
+                shuffled = model.predict_noise(noisy, ts, features.roll(1,0), counts, mask,
+                    **{k:v.roll(1,0) for k,v in geometry.items()})
                 gaussian = b*noisy  # Generic unit-Gaussian prior; not a learned radar model.
                 mse = per_frame_mse(estimate-epsilon, mask, counts)
                 raw_mse = per_frame_mse(epsilon, mask, counts)
@@ -100,7 +98,8 @@ def main():
                 zero_predictor_coordinate_rmse_m=float(np.sqrt(factor*values[1])),
                 gaussian_prior_coordinate_rmse_m=float(np.sqrt(factor*values[2]))))
             print('Noise level checked:', s, 'model MSE', round(float(values[0]), 5), flush=True)
-        generated = model.sample(features, steps=50, generator=make_generator(device, args.seed+123))
+        generated = model.sample(features, steps=min(50, model.config.diffusion_steps),
+                                 generator=make_generator(device, args.seed+123), **geometry)
         gaussian_generator = make_generator(device, args.seed+124)
         free_metrics = []
         for i in range(len(items)):

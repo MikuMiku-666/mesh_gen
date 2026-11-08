@@ -5,7 +5,7 @@ import json
 from collections import Counter, defaultdict
 import numpy as np
 import torch
-from .data import RadarFrameDataset
+from .data import RadarFrameDataset, MODEL_CONDITION_KEYS
 from .metrics import (evaluate_cloud_pair, summarize_metric_rows,
                       CHAMFER_TAIL_KEYS, REFERENCE_DENSITY_KEYS, reference_distribution_standard)
 
@@ -79,7 +79,7 @@ def sample_condition(model, batch, i, steps, seed, sample_id, normalization, rad
         generator = torch.Generator(device=device).manual_seed(draw_seed)
     except (RuntimeError, TypeError):
         generator = torch.Generator().manual_seed(draw_seed)
-    geometry = {k:batch[k][i:i+1] for k in ('joint_features','surface_features') if k in batch}
+    geometry = {k:batch[k][i:i+1] for k in MODEL_CONDITION_KEYS if k in batch}
     result = model.sample(batch['features'][i:i+1], steps=steps, generator=generator, **geometry)
     generated = result['points'][0][result['mask'][0]]
     reference = batch['points'][i][batch['mask'][i]]

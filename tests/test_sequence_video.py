@@ -83,7 +83,8 @@ def test_predicted_velocity_converts_csv_units_to_display_and_handles_empty():
     surface=torch.zeros(1,1,22);surface[...,15]=1.;surface[...,18]=2.
     encoded=SimpleNamespace(global_feature=torch.zeros(1,12),geometry_tokens=torch.zeros(1,1,12))
     value=predict_velocity(branch,torch.zeros(1,3),encoded,surface,torch.device('cpu'),1,'mean')
-    np.testing.assert_allclose(value,[-2.])
+    # Float32 mixture reductions can differ by one ULP across torch builds.
+    np.testing.assert_allclose(value,[-2.],rtol=1e-6,atol=1e-7)
     assert predict_velocity(branch,torch.empty(0,3),encoded,surface,torch.device('cpu'),1,'sample').size==0
 
 

@@ -350,9 +350,10 @@ class SingleFrameGeneratorV2(nn.Module):
         *,
         joint_features: Optional[Tensor] = None,
         surface_features: Optional[Tensor] = None,
+        **condition_kwargs,
     ) -> Tensor:
         """Return the global GRU feature after validating the required geometry."""
-        return self._prepare_condition(features, joint_features, surface_features).global_feature
+        return self._prepare_condition(features, joint_features, surface_features, **condition_kwargs).global_feature
 
     def count_logits(
         self,
@@ -360,9 +361,10 @@ class SingleFrameGeneratorV2(nn.Module):
         *,
         joint_features: Optional[Tensor] = None,
         surface_features: Optional[Tensor] = None,
+        **condition_kwargs,
     ) -> Tensor:
         """Return count logits after fusing global, joint, and surface context."""
-        condition = self._prepare_condition(features, joint_features, surface_features)
+        condition = self._prepare_condition(features, joint_features, surface_features, **condition_kwargs)
         return self.count_head(condition.count_feature)
 
     def _validate_counts(self, counts: Tensor, batch: int, device: torch.device) -> Tensor:
@@ -472,9 +474,10 @@ class SingleFrameGeneratorV2(nn.Module):
         *,
         joint_features: Optional[Tensor] = None,
         surface_features: Optional[Tensor] = None,
+        **condition_kwargs,
     ) -> Tensor:
         """Predict the diffusion v target for diagnostics and training helpers."""
-        condition = self._prepare_condition(features, joint_features, surface_features)
+        condition = self._prepare_condition(features, joint_features, surface_features, **condition_kwargs)
         if noisy.shape[0] != features.shape[0]:
             raise ValueError("noisy and features batch dimensions must match")
         return self._predict_v_from_condition(noisy, diffusion_t, condition, counts, mask)
@@ -505,9 +508,10 @@ class SingleFrameGeneratorV2(nn.Module):
         *,
         joint_features: Optional[Tensor] = None,
         surface_features: Optional[Tensor] = None,
+        **condition_kwargs,
     ) -> Tensor:
         """Predict epsilon, converting internally from the v parameterization."""
-        condition = self._prepare_condition(features, joint_features, surface_features)
+        condition = self._prepare_condition(features, joint_features, surface_features, **condition_kwargs)
         if noisy.shape[0] != features.shape[0]:
             raise ValueError("noisy and features batch dimensions must match")
         predicted_v = self._predict_v_from_condition(
@@ -528,9 +532,10 @@ class SingleFrameGeneratorV2(nn.Module):
         generator: Optional[torch.Generator] = None,
         joint_features: Optional[Tensor] = None,
         surface_features: Optional[Tensor] = None,
+        **condition_kwargs,
     ) -> dict[str, Tensor]:
         """Compute count CE, masked v-MSE, epsilon diagnostic, and centroid loss."""
-        condition = self._prepare_condition(features, joint_features, surface_features)
+        condition = self._prepare_condition(features, joint_features, surface_features, **condition_kwargs)
         batch = features.shape[0]
         counts, mask = self._validate_set(points, counts, mask, batch)
         logits = self.count_head(condition.count_feature)
@@ -637,9 +642,10 @@ class SingleFrameGeneratorV2(nn.Module):
         surface_features: Optional[Tensor] = None,
         count_uniform: Optional[Tensor] = None,
         initial_noise: Optional[Tensor] = None,
+        **condition_kwargs,
     ) -> dict[str, Tensor]:
         """Sample counts and points with DDIM, optionally supplying randomness."""
-        condition = self._prepare_condition(features, joint_features, surface_features)
+        condition = self._prepare_condition(features, joint_features, surface_features, **condition_kwargs)
         if isinstance(steps, bool) or not isinstance(steps, int):
             raise TypeError("steps must be an integer")
         if steps < 1 or steps > self.config.diffusion_steps:

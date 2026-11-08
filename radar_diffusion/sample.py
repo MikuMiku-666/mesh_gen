@@ -107,7 +107,7 @@ def main(argv=None) -> int:
         raise ValueError("Normalized condition contains nonfinite values")
     features = torch.from_numpy(np.repeat(normalized[None, :, :], args.samples, axis=0).copy()).to(device)
     geometry_kwargs = {}
-    if getattr(config, 'architecture', None) in ('radar_geometry_v2', 'radar_density_v3'):
+    if getattr(config, 'architecture', None) in ('radar_geometry_v2', 'radar_density_v3', 'radar_visibility_v4'):
         expected_geo = checkpoint.get('geometry') or {}
         with np.load(args.condition, allow_pickle=False) as condition:
             for field,key in [('raw_joint_features','joint_features'),
@@ -123,6 +123,22 @@ def main(argv=None) -> int:
             direction = direction/max(np.linalg.norm(direction), 1e-12)
             if not np.allclose(direction, expected_geo['radar_direction'], atol=1e-6):
                 raise ValueError('Condition radar direction differs from checkpoint')
+    if getattr(config, 'architecture', None) == 'radar_visibility_v4':
+        expected = checkpoint.get('physics')
+        if not expected:
+            raise ValueError('V4 checkpoint missing physics provenance')
+        with np.load(args.condition, allow_pickle=False) as condition:
+            if ('physics_provenance_json' not in condition
+                    or json.loads(str(condition['physics_provenance_json'])) != expected):
+                raise ValueError('Condition physics provenance differs from checkpoint')
+            pn = expected['normalization']
+            for prefix in ('region', 'global'):
+                key = 'raw_physics_'+prefix+'_features'
+                if key not in condition:
+                    raise ValueError('V4 condition requires independent physical evidence')
+                values = (condition[key] - np.asarray(pn[prefix+'_mean'], np.float32)) / np.asarray(pn[prefix+'_scale'], np.float32)
+                geometry_kwargs['physics_'+prefix+'_features'] = torch.from_numpy(
+                    np.repeat(values.astype(np.float32)[None], args.samples, axis=0)).to(device)
     forced_counts = None
     if args.count is not None:
         forced_counts = torch.full((args.samples,), args.count, dtype=torch.long, device=device)
@@ -133,7 +149,7 @@ def main(argv=None) -> int:
                               **geometry_kwargs)
         local_diagnostics = ({key: value.cpu().numpy() for key, value in
                               model.local_statistics(features, **geometry_kwargs).items()}
-                             if getattr(config, 'architecture', None) == 'radar_density_v3' else {})
+                             if getattr(config, 'architecture', None) in ('radar_density_v3', 'radar_visibility_v4') else {})
     try:
         counts = result["counts"].detach().long().cpu().numpy()
         points = result["points"].detach().float().cpu().numpy()

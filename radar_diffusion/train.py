@@ -91,6 +91,9 @@ def load_checkpoint_file(path: str | Path) -> dict[str, Any]:
 
 
 def create_model(config_values: dict[str, Any]):
+    if config_values.get('architecture') == 'radar_visibility_v4':
+        from radar_diffusion.model_v4 import ModelConfigV4, SingleFrameGeneratorV4
+        return SingleFrameGeneratorV4(ModelConfigV4(**config_values))
     if config_values.get('architecture') == 'radar_density_v3':
         from radar_diffusion.model_v3 import ModelConfigV3, SingleFrameGeneratorV3
         return SingleFrameGeneratorV3(ModelConfigV3(**config_values))
@@ -104,7 +107,8 @@ def create_model(config_values: dict[str, Any]):
 
 
 def model_geometry_kwargs(batch: dict[str, Any]) -> dict[str, Any]:
-    return {key: batch[key] for key in ('joint_features', 'surface_features') if key in batch}
+    from .data import MODEL_CONDITION_KEYS
+    return {key: batch[key] for key in MODEL_CONDITION_KEYS if key in batch}
 
 
 def subset_geometry_kwargs(batch, indices):
@@ -117,6 +121,8 @@ def load_model_checkpoint(path: str | Path, device: torch.device):
     if not isinstance(config, dict):
         raise ValueError("Checkpoint is missing its model config")
     model = create_model(config)
+    if config.get('architecture') == 'radar_visibility_v4' and not checkpoint.get('physics'):
+        raise ValueError('V4 checkpoint missing physics provenance')
     weights = checkpoint.get('ema_state_dict')
     if weights is None:
         weights = checkpoint.get("model_state_dict", checkpoint.get("model_state"))
@@ -129,7 +135,7 @@ def load_model_checkpoint(path: str | Path, device: torch.device):
     if not isinstance(normalization, dict):
         raise ValueError("Checkpoint is missing feature/XYZ normalization")
     _validate_normalization(normalization, int(config["feature_dim"]))
-    if config.get('architecture') == 'radar_density_v3' and not math.isclose(
+    if config.get('architecture') in ('radar_density_v3', 'radar_visibility_v4') and not math.isclose(
             config['xyz_scale'], normalization['xyz_scale'], rel_tol=0, abs_tol=1e-7):
         raise ValueError('V3 local-density XYZ scale differs from checkpoint normalization')
     return model, checkpoint, normalization
@@ -177,6 +183,13 @@ def cache_manifest(root: str | Path, index: dict[str, Any]) -> dict[str, Any]:
         except OSError as exc:
             raise ValueError(f"Cache sequence file is missing: {path}") from exc
         files.append({"sequence": name, "file": rel, "size": int(size)})
+        physics_rel = index['sequences'][name].get('physics_file')
+        if physics_rel:
+            from .physics_condition import digest
+            expected = index['sequences'][name]['physics_sha256']
+            if digest(root/physics_rel) != expected:
+                raise ValueError(f'{name}: physics cache file changed')
+            files.append({'sequence': name, 'physics_file': physics_rel, 'sha256': expected})
         geometry_rel = index['sequences'][name].get('geometry_file')
         if geometry_rel:
             files.append({'sequence': name, 'geometry_file': geometry_rel,
@@ -329,7 +342,7 @@ def validation_metrics(model, loader: DataLoader, max_points: int,
                 for key in ('epsilon_mse','centroid_loss'):
                     if key in result:
                         totals[key] = totals.get(key,0.) + float(result[key].detach())*nonempty
-                if getattr(getattr(model, 'config', None), 'architecture', None) == 'radar_density_v3':
+                if getattr(getattr(model, 'config', None), 'architecture', None) in ('radar_density_v3', 'radar_visibility_v4'):
                     from radar_diffusion.model_v3 import LOCAL_LOSS_WEIGHTS, LOCAL_METRIC_KEYS
                     for key in (*LOCAL_LOSS_WEIGHTS, *LOCAL_METRIC_KEYS):
                         weight = nonempty if key == 'density_loss' else bsz
@@ -355,7 +368,7 @@ def validation_metrics(model, loader: DataLoader, max_points: int,
         answer['loss'] += getattr(model.config,'centroid_weight',0.)*answer['centroid_loss']
     if 'epsilon_mse' in totals:
         answer['epsilon_mse'] = totals['epsilon_mse']/nonempty_examples if nonempty_examples else 0.
-    if getattr(getattr(model, 'config', None), 'architecture', None) == 'radar_density_v3':
+    if getattr(getattr(model, 'config', None), 'architecture', None) in ('radar_density_v3', 'radar_visibility_v4'):
         from radar_diffusion.model_v3 import LOCAL_LOSS_WEIGHTS, LOCAL_METRIC_KEYS
         for key in (*LOCAL_LOSS_WEIGHTS, *LOCAL_METRIC_KEYS):
             denominator = nonempty_examples if key == 'density_loss' else examples
@@ -367,7 +380,7 @@ def validation_metrics(model, loader: DataLoader, max_points: int,
                   overflow_examples=overflow, overflow_rate=overflow/seen, batches=batches)
     answer["selection_score"] = answer['loss']-answer['count_loss']+answer['count_loss_capped']
     answer["selection_scope"] = "loss proxy: capped count NLL on all frames; denoising/centroid loss on in-support frames"
-    if getattr(getattr(model, 'config', None), 'architecture', None) == 'radar_density_v3':
+    if getattr(getattr(model, 'config', None), 'architecture', None) in ('radar_density_v3', 'radar_visibility_v4'):
         answer['selection_scope'] += '; V3 local occupancy/count on in-support frames and signal-weighted density on nonempty frames'
     return answer
 
@@ -398,8 +411,8 @@ def _parse_args(argv=None):
     parser.add_argument("--lr", type=float, default=2e-4)
     parser.add_argument("--seed", type=int, default=1234)
     parser.add_argument("--width", type=int)
-    parser.add_argument('--architecture', choices=('auto','legacy','v2','v3'), default='auto',
-                        help='auto preserves v2 selection; v3 explicitly requires 22D surface velocity')
+    parser.add_argument('--architecture', choices=('auto','legacy','v2','v3','v4'), default='auto',
+                        help='auto selects v4 for physics caches, otherwise v2 for geometry; v3/v4 require 22D surface velocity')
     for option in ('motion-prior', 'density-conditioning'):
         parser.add_argument('--v3-' + option, action=argparse.BooleanOptionalAction, default=None)
     for option in ('occupancy-weight', 'local-count-weight', 'density-weight',
@@ -473,6 +486,10 @@ def main(argv=None) -> int:
     max_points = max(1, stats["max_points"])
     manifest = cache_manifest(root, index)
     partial = bool(index.get("partial", False))
+    if index.get('physics') and (partial or args.architecture not in ('auto', 'v4')):
+        raise ValueError('Visibility cache requires --architecture v4 and a complete cache')
+    if index.get('physics') and args.architecture == 'auto':
+        args.architecture = 'v4'
     alignment_status = index.get("alignment_status", "unknown")
 
     output = Path(args.output)
@@ -481,6 +498,8 @@ def main(argv=None) -> int:
         raise FileExistsError('Output already contains a model; use --resume or a new output directory')
     if args.resume:
         checkpoint = load_checkpoint_file(args.resume)
+        if checkpoint.get('physics') != index.get('physics'):
+            raise ValueError('Resume physics provenance/normalization differs from cache')
         saved_manifest = checkpoint.get("cache_manifest", {})
         if saved_manifest.get("fingerprint") != manifest["fingerprint"]:
             raise ValueError("Resume cache does not match the checkpoint cache manifest")
@@ -498,18 +517,19 @@ def main(argv=None) -> int:
         if not isinstance(config_values, dict):
             raise ValueError("Resume checkpoint is missing model config")
         saved_architecture = config_values.get('architecture', 'legacy_epsilon_diffusion')
-        saved_v2 = saved_architecture in ('radar_geometry_v2', 'radar_density_v3')
+        saved_v2 = saved_architecture in ('radar_geometry_v2', 'radar_density_v3', 'radar_visibility_v4')
         if saved_v2 != bool(index.get('geometry')):
             raise ValueError('Resume architecture and cache geometry disagree; v1/v2 cannot be mixed')
         requested_architecture = {'legacy': 'legacy_epsilon_diffusion',
-                                  'v2': 'radar_geometry_v2', 'v3': 'radar_density_v3'}
+                                  'v2': 'radar_geometry_v2', 'v3': 'radar_density_v3',
+                                  'v4': 'radar_visibility_v4'}
         if args.architecture != 'auto' and requested_architecture[args.architecture] != saved_architecture:
             raise ValueError('Requested architecture conflicts with resume checkpoint')
         for key, value in vars(args).items():
             if key.startswith('v3_') and value is not None:
-                if saved_architecture != 'radar_density_v3' or config_values.get(key[3:]) != value:
+                if saved_architecture not in ('radar_density_v3', 'radar_visibility_v4') or config_values.get(key[3:]) != value:
                     raise ValueError(f'--{key.replace("_", "-")} conflicts with resumed model config')
-        if saved_architecture == 'radar_density_v3':
+        if saved_architecture in ('radar_density_v3', 'radar_visibility_v4'):
             if not math.isclose(config_values['xyz_scale'], normalization['xyz_scale'], rel_tol=0, abs_tol=1e-7):
                 raise ValueError('V3 local-density XYZ scale differs from cache normalization')
             if index.get('geometry', {}).get('surface_dim') != 22:
@@ -534,7 +554,7 @@ def main(argv=None) -> int:
         start_step = int(checkpoint.get("step", 0))
         _restore_rng(checkpoint.get("rng_state", {}))
     else:
-        use_v2 = bool(index.get('geometry')) if args.architecture == 'auto' else args.architecture in ('v2','v3')
+        use_v2 = bool(index.get('geometry')) if args.architecture == 'auto' else args.architecture in ('v2','v3','v4')
         if use_v2 != bool(index.get('geometry')):
             raise ValueError('v2 requires a geometry-v2 cache; legacy requires a v1 cache')
         defaults = ({'width':192, 'blocks':6, 'heads':6, 'inducing':32, 'diffusion_steps':1000}
@@ -555,16 +575,20 @@ def main(argv=None) -> int:
                 surface_points=geo['surface_points'])
         v3_options = {key[3:]: value for key, value in vars(args).items()
                       if key.startswith('v3_') and value is not None}
-        if args.architecture == 'v3':
+        if args.architecture in ('v3', 'v4'):
             config_values.update(architecture='radar_density_v3',
                                  xyz_scale=float(normalization['xyz_scale']), **v3_options)
-        elif v3_options:
+        if args.architecture == 'v4':
+            if not index.get('physics'):
+                raise ValueError('V4 requires a prepared visibility training cache')
+            config_values['architecture'] = 'radar_visibility_v4'
+        elif args.architecture != 'v3' and v3_options:
             raise ValueError('V3 options require --architecture v3')
         model = create_model(config_values).to(device)
         optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
         start_step = 0
 
-    is_v2 = getattr(model.config,'architecture',None) in ('radar_geometry_v2', 'radar_density_v3')
+    is_v2 = getattr(model.config,'architecture',None) in ('radar_geometry_v2', 'radar_density_v3', 'radar_visibility_v4')
     ema_decay = (float(checkpoint.get('ema_decay',0.)) if args.resume and args.ema_decay is None
                  else args.ema_decay if args.ema_decay is not None else .999 if is_v2 else 0.)
     if not 0 <= ema_decay < 1:
@@ -623,7 +647,7 @@ def main(argv=None) -> int:
 
     loss_validation_protocol = dict(version='loss_proxy_v2_fixed_batch',batch_size=args.validation_batch_size,
         seed=args.validation_seed,weight_source='ema' if ema_model is not None else 'online')
-    if getattr(getattr(model, 'config', None), 'architecture', None) == 'radar_density_v3':
+    if getattr(getattr(model, 'config', None), 'architecture', None) in ('radar_density_v3', 'radar_visibility_v4'):
         loss_validation_protocol.update(version='loss_proxy_v3_local_density_v1',
                                         model_config=asdict(model.config))
     generation_settings = dict(conditions=args.generation_eval_samples,repeats=args.generation_eval_repeats,
@@ -642,6 +666,7 @@ def main(argv=None) -> int:
         "feature_version": index.get("feature_version"),
         "radar_position_m": index.get("radar_position_m"),
         'geometry': index.get('geometry'),
+        'physics': index.get('physics'),
         'ema_decay': ema_decay,
         'inference_weight_source': 'ema' if ema_model is not None else 'online',
         "training_point_stats": stats,
@@ -717,6 +742,7 @@ def main(argv=None) -> int:
             "feature_version": config_record["feature_version"],
             "radar_position_m": config_record["radar_position_m"],
             'geometry': config_record['geometry'],
+            'physics': config_record.get('physics'),
             "resume_reproducibility": (
                 "model, optimizer, EMA, global RNG, explicit diffusion RNG, and consumed-batch "
                 "epoch cursor are restored; worker prefetch does not advance the saved cursor"

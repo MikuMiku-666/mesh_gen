@@ -158,7 +158,8 @@ def prepare_cache(root, split_path, output, limit_per_split=None, max_gap=.25,
 
 def export_condition(smpl_path, output, frame_index, fps, window=15,
                      radar_position=(0., 0., 2.1), smpl_model=None, surface_points=48,
-                     radar_direction=(0., 0., -1.), surface_velocity=False):
+                     radar_direction=(0., 0., -1.), surface_velocity=False,
+                     physics_training_cache=None):
     if surface_velocity and smpl_model is None:
         raise ValueError('surface_velocity requires --smpl-model')
     if not np.isfinite(fps) or fps <= 0:
@@ -210,6 +211,38 @@ def export_condition(smpl_path, output, frame_index, fps, window=15,
         if surface_velocity:
             arrays.update(surface_velocity_valid=encoded['surface_velocity_valid'][center_idx],
                           surface_velocity_convention=np.asarray(json.dumps(encoder.metadata['surface_velocity'])))
+    if physics_training_cache is not None:
+        from .physics_visibility import VISIBILITY_VERSION, assign_faces_to_regions, visibility_evidence
+        from .sampling_grid import SamplingGrid, SamplingGridConfig
+        if smpl_model is None or not surface_velocity:
+            raise ValueError('Visibility condition requires SMPL model and surface velocity')
+        training_index = json.loads((Path(physics_training_cache)/'index.json').read_text())
+        physics = training_index.get('physics')
+        if not physics or training_index.get('partial'):
+            raise ValueError('Requires a complete visibility training cache')
+        geo = training_index['geometry']
+        stored_faces = geo.get('face_indices', (geo.get('surface_sampling') or {}).get('face_indices'))
+        if (physics.get('version') != VISIBILITY_VERSION
+                or not np.array_equal(stored_faces, encoder.face_indices)
+                or not np.allclose(radar_direction, geo['radar_direction'], atol=1e-6, rtol=0)
+                or geo['asset_sha256'] != encoder.metadata['asset_sha256']
+                or geo['surface_points'] != surface_points
+                or not np.allclose(radar_position, physics['base_radar_position_m'], atol=1e-6, rtol=0)):
+            raise ValueError('Export geometry/base origin differs from visibility training cache')
+        regions = assign_faces_to_regions(encoder.template_vertices, encoder.faces, encoder.face_indices)
+        grid = SamplingGrid(SamplingGridConfig(**physics['grid']))
+        mesh = encoder.world_mesh(frames[i])
+        evidence = visibility_evidence(mesh['vertices'], mesh['faces'],
+            np.asarray(physics['radar_position_m']), grid,
+            supersample=physics['sampling']['supersample'],
+            face_region=regions['face_region'], anchor_faces=encoder.face_indices,
+            occlusion_tolerance_m=physics['sampling']['occlusion_tolerance_m'])
+        if not evidence['valid']:
+            raise ValueError('Invalid visibility condition')
+        arrays.update(raw_physics_region_features=evidence['region_features'],
+            raw_physics_global_features=evidence['global_features'],
+            physics_provenance_json=np.asarray(json.dumps(physics)),
+            feature_version=np.asarray(str(arrays['feature_version'])+'+'+VISIBILITY_VERSION))
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open('wb') as stream:
         np.savez(stream, **arrays)
@@ -239,6 +272,8 @@ def main():
     condition.add_argument('--radar-direction', type=float, nargs=3, default=[0.,0.,-1.])
     condition.add_argument('--surface-velocity', action='store_true',
                            help='Export the 22D surface-velocity condition for the matching checkpoint')
+    condition.add_argument('--physics-training-cache', type=Path,
+                           help='Complete composite visibility cache; computes SMPL-only evidence')
     args = parser.parse_args()
     if args.command == 'cache':
         prepare_cache(args.root, args.split, args.output, args.limit_per_split,
@@ -246,7 +281,8 @@ def main():
     else:
         export_condition(args.smpl, args.output, args.frame_index, args.fps,
                          args.window, args.radar_position, args.smpl_model,
-                         args.surface_points, args.radar_direction, args.surface_velocity)
+                         args.surface_points, args.radar_direction, args.surface_velocity,
+                         args.physics_training_cache)
 
 
 if __name__ == '__main__':

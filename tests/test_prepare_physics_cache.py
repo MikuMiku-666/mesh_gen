@@ -82,6 +82,29 @@ def test_physics_cache_writes_versioned_features_without_reading_gt(cache_case):
         np.testing.assert_allclose(z['region_neutral_face_area_m2'], [.5, .5])
 
 
+def test_sequence_map_uses_same_sequence_contract(cache_case):
+    args, output, _ = cache_case
+    seen = []
+    def runner(tasks, state):
+        seen.extend(tasks)
+        return (tool._prepare_sequence(task, state) for task in tasks)
+    assert tool.main(args, sequence_map=runner) == 0
+    assert seen == [('train', 'seq')]
+    with np.load(output / 'visibility' / 'seq.npz', allow_pickle=False) as z:
+        assert z['region_features'].shape == (1, 2, 13)
+
+
+def test_output_lock_prevents_two_builders(tmp_path):
+    output = tmp_path / 'cache'
+    with tool._cache_lock(output):
+        with pytest.raises(RuntimeError, match='Another cache builder'):
+            with tool._cache_lock(output):
+                pass
+    # The lock file may remain, but a completed/crashed process releases its OS lock.
+    with tool._cache_lock(output):
+        pass
+
+
 def test_partial_base_cache_is_rejected(cache_case):
     args, _, base = cache_case
     path = base / 'index.json'

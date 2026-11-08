@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from dataclasses import asdict
 import hashlib
 import json
@@ -43,7 +44,159 @@ def _write_npz(path, **arrays):
     temporary.replace(path)
 
 
-def main(argv=None):
+@contextmanager
+def _cache_lock(output):
+    """Hold an OS-released exclusive lock shared by serial/parallel builders."""
+    output.mkdir(parents=True, exist_ok=True)
+    with (output / '.preparation.lock').open('a+b') as stream:
+        if os.name == 'nt':
+            import msvcrt
+            stream.seek(0, os.SEEK_END)
+            if stream.tell() == 0:
+                stream.write(b'0')
+                stream.flush()
+            stream.seek(0)
+            try:
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as error:
+                raise RuntimeError(f'Another cache builder is writing {output}') from error
+            try:
+                yield
+            finally:
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            try:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as error:
+                raise RuntimeError(f'Another cache builder is writing {output}') from error
+            try:
+                yield
+            finally:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+
+
+def _prepare_sequence(task, state):
+    """Prepare one independently written sequence using the serial contract."""
+    split, name = task
+    a = state['arguments']
+    base, root, out = state['base'], state['root'], state['out']
+    encoder, config, grid = state['encoder'], state['config'], state['grid']
+    regions, face_indices = state['regions'], state['face_indices']
+    base_index, signature = state['base_index'], state['signature']
+    smpl_path = root / name / 'smpl/smpl.json'
+    smpl_bytes = smpl_path.read_bytes()
+    smpl_hash = hashlib.sha256(smpl_bytes).hexdigest()
+    frames = json.loads(smpl_bytes.decode('utf-8-sig'))['frames']
+    base_file = base / base_index['sequences'][name]['file']
+    with np.load(base_file, allow_pickle=False) as z:
+        frame_indices = z['frame_indices'].copy()
+        timestamps = z['timestamps'].copy()
+        centers = z['centers'].copy()
+        label_valid = z['label_valid'].copy()
+        base_features = z['features'].copy()
+        base_translations = z['translations'].copy()
+    if not (len(frames) == len(frame_indices) == len(timestamps) == len(label_valid)):
+        raise ValueError(f'{name}: SMPL and base-cache frame arrays differ; rebuild v1')
+    alignment = dict(frame_indices=frame_indices, timestamps=timestamps,
+                     centers=centers, label_valid=label_valid)
+    expected = dict(frame_indices=(np.dtype('int64'), (len(frames),)),
+                    timestamps=(np.dtype('float64'), (len(frames),)),
+                    centers=(np.dtype('int64'), (len(centers),)),
+                    label_valid=(np.dtype('bool'), (len(frames),)))
+    for key, array in alignment.items():
+        dtype, shape = expected[key]
+        if array.dtype != dtype or array.shape != shape:
+            raise ValueError(f'{name}: invalid base-cache {key} dtype/shape')
+    if ((centers < 0).any() or (centers >= len(frames)).any()
+            or not np.isfinite(timestamps[centers]).all()
+            or not label_valid[centers].all()):
+        raise ValueError(f'{name}: invalid base-cache timestamps or centers')
+    regenerated, translations, valid, _, source_indices = smpl_features(
+        frames, timestamps, base_index['radar_position_m'],
+        base_index['max_gap_seconds'])
+    if (not np.array_equal(source_indices, frame_indices)
+            or not np.array_equal(valid, label_valid)
+            or regenerated.shape != base_features.shape
+            or not np.allclose(regenerated, base_features, atol=2e-5, rtol=2e-5)
+            or not np.array_equal(translations, base_translations)):
+        raise ValueError(f'{name}: SMPL no longer matches base cache; rebuild v1 first')
+    path = out / 'visibility' / f'{name}.npz'
+    reused = False
+    if path.exists() and not a.overwrite:
+        with np.load(path, allow_pickle=False) as z:
+            if (str(z['signature']) == signature and str(z['smpl_sha256']) == smpl_hash
+                    and z['region_features'].shape == (len(frames), len(face_indices),
+                                                       len(REGION_FEATURE_NAMES))
+                    and z['global_features'].shape == (len(frames), len(GLOBAL_FEATURE_NAMES))):
+                # The index hash alone does not bind the per-sequence
+                # alignment arrays. Never reuse features with stale rows.
+                if any(z[key].dtype != value.dtype
+                       or not np.array_equal(z[key], value, equal_nan=True)
+                       for key, value in alignment.items()):
+                    raise ValueError(f'{name}: cached alignment differs from base cache; '
+                                     'choose a new directory or use --overwrite')
+                region_features = z['region_features'].copy()
+                global_features = z['global_features'].copy()
+                visibility_valid = z['visibility_valid'].copy()
+                reused = True
+    if not reused:
+        region_features = np.zeros((len(frames), len(face_indices),
+                                    len(REGION_FEATURE_NAMES)), dtype=np.float32)
+        global_features = np.zeros((len(frames), len(GLOBAL_FEATURE_NAMES)),
+                                   dtype=np.float32)
+        visibility_valid = np.zeros(len(frames), dtype=bool)
+        for i, frame in enumerate(tqdm(frames, desc=f'{name} visibility',
+                                       unit='frame', dynamic_ncols=True)):
+            try:
+                mesh = encoder.world_mesh(frame)
+            except (KeyError, TypeError, ValueError, OverflowError,
+                    FloatingPointError, IndexError):
+                continue
+            evidence = visibility_evidence(
+                mesh['vertices'], mesh['faces'], np.asarray(config.origin_csv_m),
+                grid, supersample=a.supersample,
+                face_region=regions['face_region'], anchor_faces=face_indices,
+                occlusion_tolerance_m=a.occlusion_tolerance_mm / 1000.,
+                raster_backend=a.raster_backend, native_cache_dir=a.native_cache_dir)
+            region_features[i] = evidence['region_features']
+            global_features[i] = evidence['global_features']
+            visibility_valid[i] = evidence['valid']
+    if (region_features.dtype != np.float32 or global_features.dtype != np.float32
+            or visibility_valid.dtype != np.bool_
+            or visibility_valid.shape != (len(frames),)
+            or not np.isfinite(region_features).all()
+            or not np.isfinite(global_features).all()):
+        raise ValueError(f'{name}: invalid visibility feature dtype/shape/values')
+    if not visibility_valid.any():
+        raise ValueError(f'{name}: no valid mesh frames')
+    if not (global_features[visibility_valid, 1] > 0.).any():
+        raise ValueError(f'{name}: no visible front faces; check mesh winding '
+                         'and radar origin')
+    if not visibility_valid[centers].all():
+        raise ValueError(f'{name}: invalid mesh at accepted window centers')
+    if not reused:
+        _write_npz(path, region_features=region_features,
+            global_features=global_features, visibility_valid=visibility_valid,
+            frame_indices=frame_indices, timestamps=timestamps, centers=centers,
+            label_valid=label_valid, signature=np.asarray(signature),
+            smpl_sha256=np.asarray(smpl_hash))
+    item = dict(
+        file=os.path.relpath(path, out).replace('\\', '/'),
+        frames=len(frames), samples=int(len(centers)),
+        visibility_valid_frames=int(visibility_valid.sum()),
+        label_valid_frames=int(label_valid.sum()),
+        max_points=base_index['sequences'][name].get('max_points'),
+        smpl_sha256=smpl_hash, signature=signature)
+    print(f'{split}: {name}: {len(frames)} frames, '
+          f'{int(visibility_valid.sum())} valid'
+          + (' (reused)' if reused else ''), flush=True)
+
+    return split, name, item
+
+
+def main(argv=None, *, sequence_map=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--base-cache', type=Path, required=True,
                    help='Completed v1 point cache; its GT attributes are never read')
@@ -63,6 +216,9 @@ def main(argv=None):
     p.add_argument('--radar-direction', type=float, nargs=3, default=[0., 0., -1.])
     p.add_argument('--limit-per-split', type=int)
     p.add_argument('--overwrite', action='store_true')
+    p.add_argument('--raster-backend', choices=('numpy', 'native'), default='numpy')
+    p.add_argument('--native-cache-dir', type=Path,
+                   help='Optional compiled native raster library cache directory')
     a = p.parse_args(argv)
     if a.surface_points < 1 or not 1 <= a.supersample <= 16:
         p.error('surface-points must be positive and supersample in [1, 16]')
@@ -83,6 +239,14 @@ def main(argv=None):
     _outside_source(root, out)
     if a.geometry_cache is not None:
         _outside_source(a.geometry_cache, out)
+    with _cache_lock(out):
+        return _prepare(a, sequence_map=sequence_map)
+
+
+def _prepare(a, *, sequence_map=None):
+    base, root, out = map(Path, (a.base_cache, a.root, a.output))
+    direction = np.asarray(a.radar_direction, dtype=np.float64)
+    direction /= np.linalg.norm(direction)
     base_bytes = (base / 'index.json').read_bytes()
     base_index = json.loads(base_bytes)
     if (base_index.get('version') != 1 or base_index.get('geometry')
@@ -169,6 +333,10 @@ def main(argv=None):
         sampling=dict(supersample=a.supersample,
             pixel_step_deg=config.angle_step_deg / a.supersample,
             occlusion_tolerance_m=a.occlusion_tolerance_mm / 1000.),
+        preparation_runtime=dict(raster_backend=a.raster_backend,
+            workers=getattr(sequence_map, 'workers', 1),
+            native_cache_dir=(str(a.native_cache_dir.resolve())
+                              if a.native_cache_dir is not None else None)),
         mesh=dict(asset=encoder.metadata['asset'],
             asset_sha256=encoder.metadata['asset_sha256'],
             geometry_version=encoder.geometry_version,
@@ -184,116 +352,24 @@ def main(argv=None):
             'small-cluster/space filtering; no detection probability is produced'),
         splits={}, sequences={}, summary={})
 
+    if a.raster_backend == 'native':
+        from radar_diffusion.physics_visibility_native import native_build_info
+        index['preparation_runtime'].update(native_build_info(a.native_cache_dir))
+
+    tasks = []
     for split, names in base_index['splits'].items():
         selected = names[:a.limit_per_split] if a.limit_per_split is not None else names
         index['splits'][split] = selected
-        for name in selected:
-            smpl_path = root / name / 'smpl/smpl.json'
-            smpl_bytes = smpl_path.read_bytes()
-            smpl_hash = hashlib.sha256(smpl_bytes).hexdigest()
-            frames = json.loads(smpl_bytes.decode('utf-8-sig'))['frames']
-            base_file = base / base_index['sequences'][name]['file']
-            with np.load(base_file, allow_pickle=False) as z:
-                frame_indices = z['frame_indices'].copy()
-                timestamps = z['timestamps'].copy()
-                centers = z['centers'].copy()
-                label_valid = z['label_valid'].copy()
-                base_features = z['features'].copy()
-                base_translations = z['translations'].copy()
-            if not (len(frames) == len(frame_indices) == len(timestamps) == len(label_valid)):
-                raise ValueError(f'{name}: SMPL and base-cache frame arrays differ; rebuild v1')
-            alignment = dict(frame_indices=frame_indices, timestamps=timestamps,
-                             centers=centers, label_valid=label_valid)
-            expected = dict(frame_indices=(np.dtype('int64'), (len(frames),)),
-                            timestamps=(np.dtype('float64'), (len(frames),)),
-                            centers=(np.dtype('int64'), (len(centers),)),
-                            label_valid=(np.dtype('bool'), (len(frames),)))
-            for key, array in alignment.items():
-                dtype, shape = expected[key]
-                if array.dtype != dtype or array.shape != shape:
-                    raise ValueError(f'{name}: invalid base-cache {key} dtype/shape')
-            if ((centers < 0).any() or (centers >= len(frames)).any()
-                    or not np.isfinite(timestamps[centers]).all()
-                    or not label_valid[centers].all()):
-                raise ValueError(f'{name}: invalid base-cache timestamps or centers')
-            regenerated, translations, valid, _, source_indices = smpl_features(
-                frames, timestamps, base_index['radar_position_m'],
-                base_index['max_gap_seconds'])
-            if (not np.array_equal(source_indices, frame_indices)
-                    or not np.array_equal(valid, label_valid)
-                    or regenerated.shape != base_features.shape
-                    or not np.allclose(regenerated, base_features, atol=2e-5, rtol=2e-5)
-                    or not np.array_equal(translations, base_translations)):
-                raise ValueError(f'{name}: SMPL no longer matches base cache; rebuild v1 first')
-            path = out / 'visibility' / f'{name}.npz'
-            reused = False
-            if path.exists() and not a.overwrite:
-                with np.load(path, allow_pickle=False) as z:
-                    if (str(z['signature']) == signature and str(z['smpl_sha256']) == smpl_hash
-                            and z['region_features'].shape == (len(frames), len(face_indices),
-                                                               len(REGION_FEATURE_NAMES))
-                            and z['global_features'].shape == (len(frames), len(GLOBAL_FEATURE_NAMES))):
-                        # The index hash alone does not bind the per-sequence
-                        # alignment arrays. Never reuse features with stale rows.
-                        if any(z[key].dtype != value.dtype
-                               or not np.array_equal(z[key], value, equal_nan=True)
-                               for key, value in alignment.items()):
-                            raise ValueError(f'{name}: cached alignment differs from base cache; '
-                                             'choose a new directory or use --overwrite')
-                        region_features = z['region_features'].copy()
-                        global_features = z['global_features'].copy()
-                        visibility_valid = z['visibility_valid'].copy()
-                        reused = True
-            if not reused:
-                region_features = np.zeros((len(frames), len(face_indices),
-                                            len(REGION_FEATURE_NAMES)), dtype=np.float32)
-                global_features = np.zeros((len(frames), len(GLOBAL_FEATURE_NAMES)),
-                                           dtype=np.float32)
-                visibility_valid = np.zeros(len(frames), dtype=bool)
-                for i, frame in enumerate(tqdm(frames, desc=f'{name} visibility',
-                                               unit='frame', dynamic_ncols=True)):
-                    try:
-                        mesh = encoder.world_mesh(frame)
-                    except (KeyError, TypeError, ValueError, OverflowError,
-                            FloatingPointError, IndexError):
-                        continue
-                    evidence = visibility_evidence(
-                        mesh['vertices'], mesh['faces'], np.asarray(config.origin_csv_m),
-                        grid, supersample=a.supersample,
-                        face_region=regions['face_region'], anchor_faces=face_indices,
-                        occlusion_tolerance_m=a.occlusion_tolerance_mm / 1000.)
-                    region_features[i] = evidence['region_features']
-                    global_features[i] = evidence['global_features']
-                    visibility_valid[i] = evidence['valid']
-            if (region_features.dtype != np.float32 or global_features.dtype != np.float32
-                    or visibility_valid.dtype != np.bool_
-                    or visibility_valid.shape != (len(frames),)
-                    or not np.isfinite(region_features).all()
-                    or not np.isfinite(global_features).all()):
-                raise ValueError(f'{name}: invalid visibility feature dtype/shape/values')
-            if not visibility_valid.any():
-                raise ValueError(f'{name}: no valid mesh frames')
-            if not (global_features[visibility_valid, 1] > 0.).any():
-                raise ValueError(f'{name}: no visible front faces; check mesh winding '
-                                 'and radar origin')
-            if not visibility_valid[centers].all():
-                raise ValueError(f'{name}: invalid mesh at accepted window centers')
-            if not reused:
-                _write_npz(path, region_features=region_features,
-                    global_features=global_features, visibility_valid=visibility_valid,
-                    frame_indices=frame_indices, timestamps=timestamps, centers=centers,
-                    label_valid=label_valid, signature=np.asarray(signature),
-                    smpl_sha256=np.asarray(smpl_hash))
-            index['sequences'][name] = dict(
-                file=os.path.relpath(path, out).replace('\\', '/'),
-                frames=len(frames), samples=int(len(centers)),
-                visibility_valid_frames=int(visibility_valid.sum()),
-                label_valid_frames=int(label_valid.sum()),
-                max_points=base_index['sequences'][name].get('max_points'),
-                smpl_sha256=smpl_hash, signature=signature)
-            print(f'{split}: {name}: {len(frames)} frames, '
-                  f'{int(visibility_valid.sum())} valid'
-                  + (' (reused)' if reused else ''), flush=True)
+        tasks.extend((split, name) for name in selected)
+    if len({name for _, name in tasks}) != len(tasks):
+        raise ValueError('A sequence occurs more than once in selected splits')
+    state = dict(arguments=a, base=base, root=root, out=out, encoder=encoder,
+                 config=config, grid=grid, regions=regions, face_indices=face_indices,
+                 base_index=base_index, signature=signature)
+    results = (sequence_map(tasks, state) if sequence_map is not None else
+               (_prepare_sequence(task, state) for task in tasks))
+    for split, name, item in results:
+        index['sequences'][name] = item
 
     for split, names in index['splits'].items():
         index['summary'][split] = dict(

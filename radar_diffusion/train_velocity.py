@@ -150,8 +150,8 @@ def main(argv=None):
     device = resolve_device(args.device)
     print(f'Loading frozen XYZ checkpoint on {device}: {args.xyz_checkpoint}', flush=True)
     base, xyz_payload, norm = load_model_checkpoint(args.xyz_checkpoint, device)
-    if getattr(base.config, 'architecture', None) != 'radar_density_v3' or base.config.surface_dim != 22:
-        parser.error('A V3 XYZ checkpoint with 22D surface velocity is required')
+    if getattr(base.config, 'architecture', None) not in ('radar_density_v3', 'radar_visibility_v4') or base.config.surface_dim != 22:
+        parser.error('A V3/V4 XYZ checkpoint with 22D surface velocity is required')
     base.requires_grad_(False)
     validation = RadarFrameDataset(args.cache, args.split, include_velocity=True)
     _validate_checkpoint_cache(base, xyz_payload, norm, validation.index)

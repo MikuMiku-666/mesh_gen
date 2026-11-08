@@ -17,6 +17,8 @@ from torch.utils.data import Dataset
 
 FEATURE_DIM = 173
 FEATURE_VERSION = "smpl_parameters_6d_root_geometry_v1"
+MODEL_CONDITION_KEYS = ('joint_features', 'surface_features',
+                        'physics_region_features', 'physics_global_features')
 
 
 def parse_radar_row(row: list[str]) -> tuple[float, np.ndarray]:
@@ -171,6 +173,20 @@ class RadarFrameDataset(Dataset):
     def __init__(self, cache_root, split='train', memory_sequences=8, include_velocity=False):
         self.root = Path(cache_root)
         self.index = json.loads((self.root/'index.json').read_text(encoding='utf-8'))
+        if self.index.get('physics'):
+            from .physics_condition import digest
+            physics = self.index['physics']
+            if self.index.get('partial') or physics['normalization'].get('fit_split') != 'train':
+                raise ValueError('Visibility training requires complete cache and train-only normalization')
+            if digest(self.root/physics['cache_reference']/'index.json') != physics['index_sha256']:
+                raise ValueError('Visibility source index changed after training-cache preparation')
+            for prefix, dim in (('region', 13), ('global', 8)):
+                mean = np.asarray(physics['normalization'][prefix+'_mean'])
+                scale = np.asarray(physics['normalization'][prefix+'_scale'])
+                if (mean.shape != (dim,) or scale.shape != (dim,)
+                        or not np.isfinite(mean).all() or not np.isfinite(scale).all()
+                        or (scale <= 0).any()):
+                    raise ValueError('Invalid physics normalization')
         if split not in self.index['splits']:
             raise ValueError(f'Unknown split {split}')
         self.names = self.index['splits'][split]
@@ -195,6 +211,16 @@ class RadarFrameDataset(Dataset):
                 with np.load(self.root/geometry_file, allow_pickle=False) as z:
                     for k in ('joint_features', 'surface_features', 'geometry_valid'):
                         self.loaded[name][k] = z[k]
+            if self.index.get('physics'):
+                from .physics_condition import digest, checked_visibility
+                record = self.index['sequences'][name]
+                physical = self.root/record['physics_file']
+                if digest(physical) != record['physics_sha256']:
+                    raise ValueError(f'{name}: visibility file changed after cache preparation')
+                arrays, _ = checked_visibility(physical, path,
+                    self.index['physics']['preparation_signature'],
+                    self.index['geometry']['surface_points'])
+                self.loaded[name].update(arrays)
             while len(self.loaded) > self.memory_sequences:
                 self.loaded.popitem(last=False)
         self.loaded.move_to_end(name)
@@ -232,6 +258,13 @@ class RadarFrameDataset(Dataset):
                 data['joint_features'][frame-half:frame+half+1], norm))
             item['surface_features'] = torch.from_numpy(standardize_geometry(
                 data['surface_features'][frame], norm))
+        if self.index.get('physics'):
+            pn = self.index['physics']['normalization']
+            for prefix in ('region', 'global'):
+                value = data[prefix+'_features'][frame]
+                value = ((value - np.asarray(pn[prefix+'_mean'], dtype=np.float32))
+                         / np.asarray(pn[prefix+'_scale'], dtype=np.float32))
+                item['physics_'+prefix+'_features'] = torch.from_numpy(value.astype(np.float32))
         return item
 
 
@@ -249,7 +282,7 @@ def collate_frames(items):
                 center=torch.stack([x['center'] for x in items]),
                 sequence=[x['sequence'] for x in items],
                 frame_index=torch.tensor([x['frame_index'] for x in items]))
-    for key in ('joint_features', 'surface_features'):
+    for key in MODEL_CONDITION_KEYS:
         if any(key in x for x in items):
             if not all(key in x for x in items):
                 raise ValueError('Cannot mix geometry-v2 and legacy samples in one batch')

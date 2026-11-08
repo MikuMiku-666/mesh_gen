@@ -121,6 +121,8 @@ def _validate_checkpoint_cache(
     ):
         raise ValueError("Checkpoint and cache use different feature versions")
 
+    if checkpoint.get('physics') != index.get('physics'):
+        raise ValueError('Checkpoint and cache physics provenance/normalization differ')
     checkpoint_radar = checkpoint.get("radar_position_m")
     cache_radar = index.get("radar_position_m")
     if checkpoint_radar is not None and cache_radar is not None:
@@ -144,7 +146,7 @@ def _validate_checkpoint_cache(
         raise ValueError("Radar direction must be a finite nonzero three-vector")
     direction /= np.linalg.norm(direction)
 
-    is_v2 = getattr(model.config, "architecture", None) in ("radar_geometry_v2", "radar_density_v3")
+    is_v2 = getattr(model.config, "architecture", None) in ("radar_geometry_v2", "radar_density_v3", "radar_visibility_v4")
     cache_geometry = index.get("geometry")
     checkpoint_geometry = checkpoint.get("geometry")
     if is_v2:
@@ -290,7 +292,7 @@ def main(argv: list[str] | None = None) -> int:
     raw_batch = collate_frames([dataset[dataset_index]])
     batch = _to_device(raw_batch, device)
     geometry_kwargs = model_geometry_kwargs(batch) if is_v2 else {}
-    if is_v2 and set(geometry_kwargs) != {"joint_features", "surface_features"}:
+    if is_v2 and not {"joint_features", "surface_features"}.issubset(geometry_kwargs):
         raise ValueError("V2 generation requires joint and surface geometry from the cache")
     if int(batch["frame_index"][0].item()) != frame_index or raw_batch["sequence"][0] != sequence:
         raise RuntimeError("Resolved cache condition did not match the selected sequence/frame")

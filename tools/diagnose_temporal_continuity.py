@@ -20,7 +20,7 @@ from radar_diffusion.density import hard_local_counts
 from radar_diffusion.evaluation_protocol import condition_seed
 from radar_diffusion.metrics import (SPATIAL_METRIC_KEYS, evaluate_cloud_pair,
                                      summarize_metric_rows, reference_distribution_standard)
-from radar_diffusion.train import load_model_checkpoint, resolve_device
+from radar_diffusion.train import load_model_checkpoint, resolve_device, model_geometry_kwargs
 from tools.render_sequence_batch import choose_clip
 from tools.render_sequence_video import pack_clouds, select_clip
 from tools.visualize_generation import _validate_checkpoint_cache
@@ -239,7 +239,9 @@ def run_clip(args, out, model, dataset, clip, indices, times, device, scale, rad
         surface_velocities.append(item['surface_features'][:, 18:21].numpy())
         feature, joint, surface = (item[k].unsqueeze(0).to(device)
                                    for k in ('features', 'joint_features', 'surface_features'))
-        condition = model._prepare_condition(feature, joint, surface)
+        geometry = model_geometry_kwargs({k: v.unsqueeze(0).to(device)
+                                          for k,v in item.items() if isinstance(v, torch.Tensor)})
+        condition = model._prepare_condition(feature, **geometry)
         probs = model.count_head(condition.count_feature).double().softmax(-1)[0]
         counts = torch.arange(len(probs), device=device)
         expected = (probs * counts).sum()
@@ -261,8 +263,7 @@ def run_clip(args, out, model, dataset, clip, indices, times, device, scale, rad
                 end = min(start+args.batch_size, args.repeats)
                 size = end-start
                 result = model.sample(feature.expand(size, -1, -1), steps=args.steps,
-                                      joint_features=joint.expand(size, -1, -1, -1),
-                                      surface_features=surface.expand(size, -1, -1),
+                                      **{k:v.expand(size, *v.shape[1:]) for k,v in geometry.items()},
                                       count_uniform=uniforms[start:end], initial_noise=noise[start:end])
                 for points, n in zip(result['points'].cpu().numpy(), result['counts'].tolist()):
                     cloud = relative_to_world(points[:n], center, scale)
@@ -386,7 +387,7 @@ def main(argv=None):
     if not args.plan_only:
         device = resolve_device(args.device)
         model, checkpoint, norm = load_model_checkpoint(args.checkpoint, device)
-        if model.config.architecture != 'radar_density_v3':
+        if model.config.architecture not in ('radar_density_v3', 'radar_visibility_v4'):
             parser.error('A v3 density checkpoint is required')
         scale, radar, direction, _ = _validate_checkpoint_cache(model, checkpoint, norm, dataset.index)
         if args.steps > model.config.diffusion_steps:

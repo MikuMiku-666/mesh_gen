@@ -89,8 +89,11 @@ class SingleFrameGeneratorV3(SingleFrameGeneratorV2):
         transition = F.softplus(self.transition_raw) + 1e-4
         return 0.05 + 0.9 * torch.sigmoid((radial_velocity.abs() - threshold) / transition)
 
-    def _prepare_condition(self, features, joint_features, surface_features):
-        base = super()._prepare_condition(features, joint_features, surface_features)
+    def _base_condition(self, features, joint_features, surface_features, **condition_kwargs):
+        return super()._prepare_condition(features, joint_features, surface_features, **condition_kwargs)
+
+    def _prepare_condition(self, features, joint_features, surface_features, **condition_kwargs):
+        base = self._base_condition(features, joint_features, surface_features, **condition_kwargs)
         params = self.local_head(base.surface_tokens + base.global_feature[:, None])
         local_logits = params[..., 0]
         if self.config.motion_prior:
@@ -118,19 +121,19 @@ class SingleFrameGeneratorV3(SingleFrameGeneratorV2):
             global_feature, base.joint_tokens, base.surface_tokens, geometry_tokens,
             base.anchor_positions, count_feature, logits, positive_mean, dispersion, intensity)
 
-    def local_statistics(self, features, *, joint_features=None, surface_features=None):
+    def local_statistics(self, features, *, joint_features=None, surface_features=None, **condition_kwargs):
         """Inference diagnostic, computed exclusively from SMPL/sensor conditions.
 
         Last region is unmatched/background; local means are auxiliary marginal
         estimates, not independent sampled counts or a replacement of p(N|C).
         """
-        c = self._prepare_condition(features, joint_features, surface_features)
+        c = self._prepare_condition(features, joint_features, surface_features, **condition_kwargs)
         return dict(occupancy_probability=c.occupancy_logits.sigmoid(),
                     positive_count_mean=c.positive_mean, expected_local_count=c.intensity)
 
     def loss(self, features, points, mask, counts, *, generator=None,
-             joint_features=None, surface_features=None):
-        condition = self._prepare_condition(features, joint_features, surface_features)
+             joint_features=None, surface_features=None, **condition_kwargs):
+        condition = self._prepare_condition(features, joint_features, surface_features, **condition_kwargs)
         batch = features.shape[0]
         counts, mask = self._validate_set(points, counts, mask, batch)
         points = points.masked_fill(~mask.unsqueeze(-1), 0)

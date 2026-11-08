@@ -224,6 +224,8 @@ def main(argv=None) -> int:
         else [0.0, 0.0, 2.1], dtype=np.float64)
     radar_direction = np.asarray((index.get('geometry') or {}).get('radar_direction',
         index.get("radar_direction", [0.0, 0.0, -1.0])), dtype=np.float64)
+    if checkpoint.get('physics') != index.get('physics'):
+        raise ValueError('Checkpoint and cache physics provenance/normalization differ')
     cache_norm = index.get("normalization")
     if not _normalization_matches(checkpoint_norm, cache_norm):
         raise ValueError("Checkpoint and cache use different feature/XYZ normalization")
@@ -319,7 +321,7 @@ def main(argv=None) -> int:
                 if "centroid_loss" in loss_result:
                     centroid_loss_sum += float(loss_result["centroid_loss"].detach().float().item()) * nonempty
                     centroid_loss_available = True
-                if architecture == 'radar_density_v3':
+                if architecture in ('radar_density_v3', 'radar_visibility_v4'):
                     from radar_diffusion.model_v3 import LOCAL_LOSS_WEIGHTS, LOCAL_METRIC_KEYS
                     for key in (*LOCAL_LOSS_WEIGHTS, *LOCAL_METRIC_KEYS):
                         weight = nonempty if key == 'density_loss' else size
@@ -334,7 +336,7 @@ def main(argv=None) -> int:
                             model,batch,i,args.sample_steps,args.seed,sample_id,checkpoint_norm,
                             radar_position,radar_direction)
                         truth, prediction = row['reference_point_count'], row['generated_point_count']
-                        if architecture == 'radar_density_v3':
+                        if architecture in ('radar_density_v3', 'radar_visibility_v4'):
                             from radar_diffusion.density import hard_local_counts
                             anchors = batch['surface_features'][i:i+1, :, :3]
                             radius = model.config.local_radius_m / xyz_scale
@@ -404,7 +406,7 @@ def main(argv=None) -> int:
     ) if scored else None
     noise_loss_compat = epsilon_mse_in_support if prediction_type == "epsilon" else None
     local_report = None
-    if architecture == 'radar_density_v3':
+    if architecture in ('radar_density_v3', 'radar_visibility_v4'):
         from radar_diffusion.model_v3 import LOCAL_LOSS_WEIGHTS, LOCAL_METRIC_KEYS
         local_report = {}
         for key in (*LOCAL_LOSS_WEIGHTS, *LOCAL_METRIC_KEYS):

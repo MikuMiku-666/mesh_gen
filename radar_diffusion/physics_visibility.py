@@ -9,6 +9,8 @@ fixed surface regions.  No measured point cloud is read.
 """
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
 
 VISIBILITY_VERSION = 'human_visibility_v2'
@@ -61,15 +63,14 @@ def assign_faces_to_regions(template_vertices, faces, anchor_faces):
     )
 
 
-def _angular_pixels(config, supersample):
-    if int(supersample) != supersample or supersample < 1:
-        raise ValueError('supersample must be a positive integer')
-    steps = config.angle_limit_deg / config.angle_step_deg
+@lru_cache(maxsize=16)
+def _cached_angular_pixels(angle_limit_deg, angle_step_deg, supersample):
+    steps = angle_limit_deg / angle_step_deg
     if abs(steps - round(steps)) > 1e-9:
         raise ValueError('Angle limit must be an integer number of steps')
     n = 2 * int(round(steps)) * supersample
-    sub_step = config.angle_step_deg / supersample
-    centers = -config.angle_limit_deg + (np.arange(n) + .5) * sub_step
+    sub_step = angle_step_deg / supersample
+    centers = -angle_limit_deg + (np.arange(n) + .5) * sub_step
     b, e = np.meshgrid(centers, centers, indexing='ij')
     u, v = np.sin(np.deg2rad(b)), np.sin(np.deg2rad(e))
     remaining = 1. - u * u - v * v
@@ -82,8 +83,18 @@ def _angular_pixels(config, supersample):
         feasible,
         cell * np.cos(np.deg2rad(b)) * np.cos(np.deg2rad(e))
         / np.maximum(-z, 1e-12), 0.).reshape(-1)
+    arrays = (directions, solid_angle, feasible.reshape(-1))
+    for array in arrays:
+        array.setflags(write=False)
     return dict(n=n, sub_step_deg=sub_step, directions=directions,
                 solid_angle=solid_angle, feasible=feasible.reshape(-1))
+
+
+def _angular_pixels(config, supersample):
+    if int(supersample) != supersample or supersample < 1:
+        raise ValueError('supersample must be a positive integer')
+    return dict(_cached_angular_pixels(
+        float(config.angle_limit_deg), float(config.angle_step_deg), int(supersample)))
 
 
 def _ray_triangle(origin, directions, v0, e1, e2, near=1e-6, tolerance=1e-7):
@@ -143,7 +154,8 @@ def _edge_angle_bounds(triangle, radar):
 
 def visibility_evidence(vertices, faces, radar_position, grid, *, supersample=8,
                         face_region=None, anchor_faces=None,
-                        occlusion_tolerance_m=1e-3):
+                        occlusion_tolerance_m=1e-3, raster_backend='numpy',
+                        native_cache_dir=None):
     """Rasterize one mesh frame and aggregate visibility to fixed regions."""
     vertices = np.asarray(vertices, dtype=np.float64)
     faces = np.asarray(faces, dtype=np.int64)
@@ -159,6 +171,8 @@ def visibility_evidence(vertices, faces, radar_position, grid, *, supersample=8,
         raise ValueError('Mesh and radar must be finite')
     if not np.isfinite(occlusion_tolerance_m) or occlusion_tolerance_m <= 0:
         raise ValueError('occlusion_tolerance_m must be finite and positive')
+    if raster_backend not in ('numpy', 'native'):
+        raise ValueError("raster_backend must be 'numpy' or 'native'")
     pixels = _angular_pixels(grid.config, supersample)
     n = pixels['n']
     directions = pixels['directions']
@@ -178,35 +192,43 @@ def visibility_evidence(vertices, faces, radar_position, grid, *, supersample=8,
     in_front = (rel[:, 2] < -1e-6)[faces]
     projectable = in_front.any(axis=1)
 
-    depth = np.full(n * n, np.inf)
-    pixel_face = np.full(n * n, -1, np.int32)
     limit, step = grid.config.angle_limit_deg, pixels['sub_step_deg']
-    for face in np.flatnonzero(front & projectable):
-        if in_front[face].all():
-            # Fixed edge samples can miss arbitrarily narrow angular extrema.
-            lower, upper = _edge_angle_bounds(tri[face], radar)
-            lo_b = max(int(np.floor((lower[0] + limit) / step)) - 1, 0)
-            hi_b = min(int(np.floor((upper[0] + limit) / step)) + 1, n - 1)
-            lo_e = max(int(np.floor((lower[1] + limit) / step)) - 1, 0)
-            hi_e = min(int(np.floor((upper[1] + limit) / step)) + 1, n - 1)
-        else:
-            # A face crossing the sensor plane can still have forward hits.
-            lo_b = lo_e = 0
-            hi_b = hi_e = n - 1
-        if lo_b > hi_b or lo_e > hi_e:
-            continue
-        gb, ge = np.meshgrid(np.arange(lo_b, hi_b + 1), np.arange(lo_e, hi_e + 1),
-                             indexing='ij')
-        ids = (gb * n + ge).reshape(-1)
-        ids = ids[pixels['feasible'][ids]]
-        if not len(ids):
-            continue
-        hit, distance = _ray_triangle(
-            radar, directions[ids], tri[face, 0],
-            tri[face, 1] - tri[face, 0], tri[face, 2] - tri[face, 0])
-        accepted = hit & (distance < depth[ids])
-        depth[ids[accepted]] = distance[accepted]
-        pixel_face[ids[accepted]] = face
+    if raster_backend == 'numpy':
+        depth = np.full(n * n, np.inf)
+        pixel_face = np.full(n * n, -1, np.int32)
+        for face in np.flatnonzero(front & projectable):
+            if in_front[face].all():
+                # Fixed edge samples can miss arbitrarily narrow angular extrema.
+                lower, upper = _edge_angle_bounds(tri[face], radar)
+                lo_b = max(int(np.floor((lower[0] + limit) / step)) - 1, 0)
+                hi_b = min(int(np.floor((upper[0] + limit) / step)) + 1, n - 1)
+                lo_e = max(int(np.floor((lower[1] + limit) / step)) - 1, 0)
+                hi_e = min(int(np.floor((upper[1] + limit) / step)) + 1, n - 1)
+            else:
+                # A face crossing the sensor plane can still have forward hits.
+                lo_b = lo_e = 0
+                hi_b = hi_e = n - 1
+            if lo_b > hi_b or lo_e > hi_e:
+                continue
+            gb, ge = np.meshgrid(np.arange(lo_b, hi_b + 1), np.arange(lo_e, hi_e + 1),
+                                 indexing='ij')
+            ids = (gb * n + ge).reshape(-1)
+            ids = ids[pixels['feasible'][ids]]
+            if not len(ids):
+                continue
+            hit, distance = _ray_triangle(
+                radar, directions[ids], tri[face, 0],
+                tri[face, 1] - tri[face, 0], tri[face, 2] - tri[face, 0])
+            accepted = hit & (distance < depth[ids])
+            depth[ids[accepted]] = distance[accepted]
+            pixel_face[ids[accepted]] = face
+    else:
+        # Importing the helper is lazy so the default NumPy path has no compiler
+        # or native-library dependency.
+        from .physics_visibility_native import rasterize
+        depth, pixel_face = rasterize(
+            tri, front, in_front, radar, directions, pixels['feasible'], n,
+            limit, step, cache_dir=native_cache_dir)
 
     hit_pixel = pixel_face >= 0
     face_id = pixel_face[hit_pixel]
@@ -314,5 +336,7 @@ def visibility_evidence(vertices, faces, radar_position, grid, *, supersample=8,
         valid=bool(total > 0),
         region_features=features, global_features=global_features,
         pixel_face=pixel_face.reshape(n, n), pixel_range=depth.reshape(n, n),
-        pixel_solid_angle=solid_angle.reshape(n, n),
+        # The angle table is shared internally and read-only; return a fresh
+        # writable array to preserve the historical result contract.
+        pixel_solid_angle=solid_angle.reshape(n, n).copy(),
     )
