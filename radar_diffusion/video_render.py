@@ -436,7 +436,7 @@ def render_video(
     matplotlib.use("Agg", force=True)
     import matplotlib.pyplot as plt
     from matplotlib.cm import ScalarMappable
-    from matplotlib.colors import Normalize
+    from matplotlib.colors import Normalize, LinearSegmentedColormap
     from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
     from PIL import Image
 
@@ -535,12 +535,14 @@ def render_video(
                           '    |    Shared m/s color scale; red toward, blue away')
                 if velocity_comparison_note is not None:
                     legend = velocity_comparison_note
-            velocity_colors = ScalarMappable(Normalize(-velocity_limit, velocity_limit), "RdBu_r")
-            velocity_colors.cmap = velocity_colors.cmap.with_extremes(bad="#82868d")
+            velocity_palette = LinearSegmentedColormap.from_list('blue_purple_red_v1',
+                [(0.,'#1168b5'),(.35,'#485ac6'),(.5,'#6b2fa3'),(.65,'#b04787'),(1.,'#d32f28')],N=257)
+            velocity_colors = ScalarMappable(Normalize(-velocity_limit, velocity_limit),
+                                             velocity_palette.with_extremes(bad='#9ba3af'))
             bar = figure.colorbar(velocity_colors, cax=figure.add_axes([0.27, 0.062, 0.46, 0.018]),
                                   orientation="horizontal", extend="both")
             bar.ax.tick_params(labelsize=8)
-            bar.set_label("Radial velocity (m/s)    |    Blue: away    Red: toward", fontsize=8)
+            bar.set_label("Radial velocity (m/s)    |    Blue: away    Purple: near zero    Red: toward    Gray: unavailable", fontsize=8)
         figure.text(
             0.5, 0.885,
             legend,
@@ -707,6 +709,9 @@ def render_video(
                 "gt": "CSV V, assumed m/s and converted to positive toward radar" if gt_csv_velocity is not None else "SMPL geometric estimate",
                 "generated": "learned prediction, positive toward radar, m/s" if predicted_velocity_toward_mps is not None else "SMPL geometric estimate, positive toward radar, m/s",
                 "shared_color_limit_mps": velocity_limit,
+                "palette": "blue_purple_red_v1",
+                "near_zero_color": "#6b2fa3",
+                "missing_color": "#9ba3af",
                 "nearest_vertex_radius_m": None if predicted_velocity_toward_mps is not None else velocity_radius,
                 "velocity_sources": list(velocity_sources) if velocity_sources else None,
                 "gt_csv_assumed_positive_direction": gt_csv_sign if gt_csv_velocity is not None else None,
