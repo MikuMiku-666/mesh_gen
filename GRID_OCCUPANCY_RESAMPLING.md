@@ -88,8 +88,12 @@ python -u tools/render_occupancy_batch.py \
   --velocity-checkpoint runs/single_person_v3_velocity/best.pt \
   --grid-profile training-audit --resample-max-move 0.12 \
   --velocity-output mean --velocity-limit 2 \
-  --frames 250 --seed 20261108 --device cuda:1 \
+  --frames 250 --seed 20261108 --device cuda:1 --workers 2 --cpu-threads 2 \
   --output-dir runs/single_person_v3_velocity/videos/val_actions250_occupancy_v1
 ```
 
-串行执行，显示总进度与当前视频的逐帧进度，每段保留日志；完成一段就更新输出目录的 `index.html`。匹配配置的已完成视频可以跳过；残缺文件会标记失败而不会删除。更换模型、模板或配置应使用新目录。如果需要一部分动作，可加 `--actions jumpjack walking boxing goose-step front-leg-stretch`。当前统一原点只是这轮对照设置，各场景是否匹配仍以 GT 格残差核查，不能按更好看的视频调原点。
+`--workers 2` 同时执行两个独立视频进程，分别加载模型并渲染；调度使用线程池，Matplotlib 在各自子进程中隔离。建议先用 2，资源充足再尝试 4，不保证线性加速。`--cpu-threads 2` 限制每个视频进程的计算线程数。多进程时终端显示总进度、运行/完成/失败数量，每段逐帧进度写入其日志；`--workers 1` 实时显示当前视频的逐帧进度。可以用 `tail -f 视频文件前缀.log` 查看某段详情。
+
+manifest 更新加锁，网页只收录已完成的视频，并在每段结束时更新 `index.html`。匹配配置的已完成视频可以跳过；可以在旧串行目录中修改 workers/cpu-threads 后继续，执行并发数不改变实验配置。须先结束旧批量进程，不要同时启动两个批次写同一目录；运行中进程不会自动应用新代码。残缺文件会标记失败而不会删除。更换模型、模板或配置应使用新目录。如果需要一部分动作，可加 `--actions jumpjack walking boxing goose-step front-leg-stretch`。当前统一原点只是这轮对照设置，各场景是否匹配仍以 GT 格残差核查，不能按更好看的视频调原点。
+
+并发调度回归：`python -m pytest -q tests/test_occupancy_batch.py`。本次未在本地运行测试或启动批量任务。

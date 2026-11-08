@@ -28,6 +28,7 @@ def build_gallery(directory):
     manifest=json.loads((directory/'manifest.json').read_text(encoding='utf-8'))
     cards=[];epochs=set();frames=set();modes=set();actions=[];all_grid=True
     for clip in manifest['clips']:
+        if clip.get('status') not in (None,'complete'):continue
         name=clip['output']
         if Path(name).name!=name or '/' in name or '\\' in name:
             raise ValueError('Gallery outputs must be filenames in the video directory')
