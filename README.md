@@ -13,6 +13,8 @@ SMPL 运动条件下的雷达点云生成。已实现单人、单雷达、单帧
 - [学习速度三栏视频：实测 GT、GT 点预测、生成点预测](LEARNED_VELOCITY_VIDEO.md)
 - [雷达采样格模拟：原始生成与离散投影三栏对照](SAMPLING_GRID_SIMULATION.md)
 - [格点占据重采样：训练邻格模板、固定 N 与投影对照](GRID_OCCUPANCY_RESAMPLING.md)
+- [完整网格雷达可见性缓存：角度栅格、遮挡与区域聚合](PHYSICS_VISIBILITY_CACHE.md)
+- [2026-11-08 交接说明：物理可见性缓存与占据重采样修复](HANDOVER_20261108.md)
 - [无需训练的几何速度：无限距离最近邻、分组评测与旧视频上色](GEOMETRIC_VELOCITY_QUICKSTART.md)
 - [几何条件 V2：新版缓存、训练、评测、可视化](GEOMETRY_V2_QUICKSTART.md)
 

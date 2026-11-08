@@ -80,7 +80,7 @@ def main(argv=None):
         _validate_checkpoint_cache(model,cp,norm,ds.index)
         indices,_,times=select_clip(ds,original['sequence'],int(data['frame_indices'][0]),len(data['frame_indices']))
         if not np.allclose(times,data['timestamps'],atol=1e-6,rtol=0):raise ValueError('Cache timestamps differ')
-    clouds=[];velocities=[];shifts=[];gt_shifts=[];outside=[];behind=[];degenerate=[];captions=[]
+    clouds=[];velocities=[];shifts=[];resampled_shifts=[];gt_shifts=[];outside=[];behind=[];degenerate=[];captions=[]
     spatial={'raw':[],'projected':[]}
     if bank:spatial['projection_only']=[]
     occupancy=[];resampling=[];occupancy_rows={'projection_only':[],'resampled':[]}
@@ -89,12 +89,11 @@ def main(argv=None):
         slot=2*i+a.source_panel;lo,hi=data['generated_offsets'][slot:slot+2]
         raw=data['generated_points'][lo:hi].astype(float)
         result=grid.project(raw);projected=result['points']
-        projection_only=projected.copy()
+        projection_only=projected.copy();output_shift=result['displacement_m']
         if bank:
             resampled=bank.resample(grid,raw,seed=condition_seed(a.seed,
                 f"{original['sequence']}:{int(data['frame_indices'][i])}:occupancy",0),max_move_m=a.resample_max_move)
-            projected=resampled['points']
-            result['displacement_m']=resampled['displacement_m']
+            projected=resampled['points'];output_shift=resampled['displacement_m']
             resampling.append({k:v for k,v in resampled.items() if k not in ('points','displacement_m')})
         g0,g1=data['gt_offsets'][i:i+2];truth=data['gt_points'][g0:g1]
         gt_shifts.extend(grid.project(truth)['displacement_m'].tolist())
@@ -124,9 +123,11 @@ def main(argv=None):
             pair=[data['generated_velocity_toward_mps'][lo:hi].copy() for _ in range(2)]
         if a.quantize_v:pair[1]=grid.quantize_velocity(pair[1])
         clouds.extend((raw,projected));velocities.extend(pair)
-        shifts.extend(result['displacement_m'].tolist());outside.extend(result['outside_range'].tolist())
+        shifts.extend(result['displacement_m'].tolist())
+        if bank:resampled_shifts.extend(output_shift.tolist())
+        outside.extend(result['outside_range'].tolist())
         behind.extend(result['behind_sensor'].tolist());degenerate.extend(result['degenerate_sight'].tolist())
-        captions.append(f"Grid displacement mean={np.mean(result['displacement_m'])*100:.2f} cm" if len(raw) else 'Empty generated cloud')
+        captions.append(f"Grid displacement mean={np.mean(output_shift)*100:.2f} cm" if len(raw) else 'Empty generated cloud')
         for name,coords in (('raw',raw),('projected',projected)):
             row=evaluate_cloud_pair(coords,truth,np.asarray(grid.config.origin_csv_m),np.array([0.,0.,-1.]))
             row['condition_id']=int(data['frame_indices'][i]);spatial[name].append(row)
@@ -166,7 +167,8 @@ def main(argv=None):
         degenerate_sight_points=int(sum(degenerate)),count_preserved=True,
         gt_grid_note='Diagnostic only; origin is not fitted to the selected GT. High residual may indicate another scene calibration.')
     if bank:
-        summary.update(motif_assigned_points=sum(r['motif_points'] for r in resampling),
+        summary.update(resampled_displacement_m=stats(resampled_shifts),
+            motif_assigned_points=sum(r['motif_points'] for r in resampling),
             rearranged_from_projection_points=sum(r['rearranged_from_projection_points'] for r in resampling),
             singleton_fallback_points=sum(r['singleton_fallback_points'] for r in resampling),
             sampled_singleton_points=sum(r['sampled_singleton_points'] for r in resampling))

@@ -54,7 +54,7 @@ def build_gallery(directory):
             f'<span>GT 运动点方向准确率 <b>{number(metric.get("moving_sign_accuracy"),2,True)}</b></span>')
         if is_grid:
             summary=metadata.get('projection_summary',{})
-            mae=(summary.get('projection_displacement_m') or {}).get('mean')
+            mae=(summary.get('resampled_displacement_m') or summary.get('projection_displacement_m') or {}).get('mean')
             metric_text=(f'<span>平均移动 <b>{number(mae*100 if mae is not None else None,2)}</b> cm</span>'
                 f'<span>实际重排点数 <b>{escape(summary.get("rearranged_from_projection_points","—"))}</b></span>')
         links=f'<a href="{escape(quote(name))}" download>下载视频</a>'

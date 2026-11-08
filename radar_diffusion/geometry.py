@@ -246,6 +246,16 @@ class SMPLGeometry:
                 'source': 'SMPL deformed triangle-center trajectory; no measured CSV V used',
             }
 
+    @property
+    def template_vertices(self) -> np.ndarray:
+        """Neutral template vertices used to select the fixed face set."""
+        return self._asset["v_template"]
+
+    @property
+    def faces(self) -> np.ndarray:
+        """SMPL triangle indices corresponding to cached surface features."""
+        return self._asset["faces"]
+
     @staticmethod
     def _parse_frame(frame: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int | None, int | None]:
         if not isinstance(frame, Mapping):

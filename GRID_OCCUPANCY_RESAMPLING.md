@@ -66,8 +66,11 @@ JSON `projection_summary` 增加：
 - `motif_assigned_points`：由多点关联模板安排的点数。
 - `sampled_singleton_points`：来自真实单点模板的点数。
 - `singleton_fallback_points`：因空间稀疏、边界或移动限制而回退的点数。
+- `resampled_displacement_m`：启用模板库时，原始生成点到最终重采样位置的位移统计。`projection_displacement_m` 始终只保留纯逐点投影位移，不再被重采样位移覆盖，两种移动分开报告。
 
 每帧 `resampling_diagnostics` 还记录模板数、截断次数及实际满足移动上限的点比例。回退点使用原投影，因此范围外等特殊点仍可能超过 12 cm，不能把上限理解为所有异常点的硬保证；全体位移统计和异常点数继续报告。
+
+**报告兼容性（2026-11-08）**：`projection_displacement_m` 自本次修复起始终表示纯逐点投影位移；模板库模式的最终位移在 `resampled_displacement_m`。本次修复之前生成的 bank 报告曾把最终重采样位移写入 `projection_displacement_m`，新旧报告不要直接混用；旧 MP4 需要按新代码重新渲染才会产生新口径 JSON。图册格点卡片优先显示最终重采样位移，旧的非模板库格点视频继续显示投影位移。对应回归测试为 `tests/test_velocity_gallery.py`，交接说明见 [HANDOVER_20261108.md](HANDOVER_20261108.md)。
 
 `spatial_comparison` 同时计算 raw、projection_only、projected（此时代表重采样）三组对同一 GT 的 Chamfer、尾部误差、F1 和参照密度，确保空间改善不是靠破坏宏观分布获得。
 
@@ -96,4 +99,6 @@ python -u tools/render_occupancy_batch.py \
 
 manifest 更新加锁，网页只收录已完成的视频，并在每段结束时更新 `index.html`。匹配配置的已完成视频可以跳过；可以在旧串行目录中修改 workers/cpu-threads 后继续，执行并发数不改变实验配置。须先结束旧批量进程，不要同时启动两个批次写同一目录；运行中进程不会自动应用新代码。残缺文件会标记失败而不会删除。更换模型、模板或配置应使用新目录。如果需要一部分动作，可加 `--actions jumpjack walking boxing goose-step front-leg-stretch`。当前统一原点只是这轮对照设置，各场景是否匹配仍以 GT 格残差核查，不能按更好看的视频调原点。
 
-并发调度回归：`python -m pytest -q tests/test_occupancy_batch.py`。本次未在本地运行测试或启动批量任务。
+并发调度回归：`python -m pytest -q tests/test_occupancy_batch.py tests/test_velocity_gallery.py`。本次未在本地运行这两项测试或启动批量任务。
+
+交接入口和未完成事项见 [HANDOVER_20261108.md](HANDOVER_20261108.md)。

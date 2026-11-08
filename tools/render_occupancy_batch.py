@@ -25,7 +25,7 @@ def main(argv=None):
     p.add_argument('--velocity-output',choices=('mean','sample'),default='mean')
     p.add_argument('--velocity-limit',type=float,default=2.)
     p.add_argument('--actions',nargs='+',help='Optional subset; otherwise all saved actions')
-    p.add_argument('--workers',type=int,default=1,help='Concurrent isolated video processes')
+    p.add_argument('--workers',type=int,default=10,help='Concurrent isolated video processes')
     p.add_argument('--cpu-threads',type=int,default=2,help='CPU compute threads per video process')
     a=p.parse_args(argv)
     if a.frames<1:p.error('frames must be positive')
