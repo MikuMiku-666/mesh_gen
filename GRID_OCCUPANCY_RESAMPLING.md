@@ -74,3 +74,22 @@ JSON `projection_summary` 增加：
 `occupancy_comparison` 比较投影/重采样与 GT 的 26 邻域占据度直方图 TV、各方向的相邻占格比例误差及重复点比例误差，均是到 GT 的差异而非越整齐越好。逐帧原值保存在 `occupancy_diagnostics`。GT 格残差若较大，这些占格诊断也可能受到原点错位影响，应先核对标定。不能依据该 val 片段反复选出最像它的训练模板或重新拟合原点。
 
 本次仅本地实现和静态检查，没有运行本地测试、标定或渲染，没有修改现有服务器数据、权重和训练。现有无 `--occupancy-bank` 的命令继续做纯格点投影，便于保留对照。
+
+## 批量覆盖已有 20 种动作
+
+同步后执行，读取原视频目录的 manifest，保持原片段起点及顺序，不重新采样 XYZ。先处理 jumpjack、walking、boxing，其余覆盖原来的弯腰、抬腿、正步、深蹲、跑步、扫地、挥手及跌倒等。
+
+```bash
+python -u tools/render_occupancy_batch.py \
+  --source-dir runs/single_person_v3_velocity/videos/val_actions250_best_mean \
+  --occupancy-bank runs/single_person_v3_velocity/occupancy/train_motifs_v1.npz \
+  --cache data_cache/single_person_v2_surface_velocity \
+  --xyz-checkpoint runs/single_person_v3/best_generated.pt \
+  --velocity-checkpoint runs/single_person_v3_velocity/best.pt \
+  --grid-profile training-audit --resample-max-move 0.12 \
+  --velocity-output mean --velocity-limit 2 \
+  --frames 250 --seed 20261108 --device cuda:1 \
+  --output-dir runs/single_person_v3_velocity/videos/val_actions250_occupancy_v1
+```
+
+串行执行，显示总进度与当前视频的逐帧进度，每段保留日志；完成一段就更新输出目录的 `index.html`。匹配配置的已完成视频可以跳过；残缺文件会标记失败而不会删除。更换模型、模板或配置应使用新目录。如果需要一部分动作，可加 `--actions jumpjack walking boxing goose-step front-leg-stretch`。当前统一原点只是这轮对照设置，各场景是否匹配仍以 GT 格残差核查，不能按更好看的视频调原点。

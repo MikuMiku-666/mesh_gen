@@ -26,7 +26,7 @@ def number(value, digits=3, percent=False):
 def build_gallery(directory):
     directory=Path(directory).resolve()
     manifest=json.loads((directory/'manifest.json').read_text(encoding='utf-8'))
-    cards=[];epochs=set();frames=set();modes=set();actions=[]
+    cards=[];epochs=set();frames=set();modes=set();actions=[];all_grid=True
     for clip in manifest['clips']:
         name=clip['output']
         if Path(name).name!=name or '/' in name or '\\' in name:
@@ -34,26 +34,36 @@ def build_gallery(directory):
         video=directory/name
         if not video.is_file() or video.stat().st_size==0:continue
         sidecar=video.with_suffix('.json')
+        if not sidecar.is_file():continue
         metadata=json.loads(sidecar.read_text(encoding='utf-8')) if sidecar.exists() else {}
         metric=metadata.get('velocity_prediction_metrics') or {}
+        is_grid='sampling_grid' in metadata
+        all_grid=all_grid and is_grid
         action=clip['action'];label=ACTION_NAMES.get(action,action)
         actions.append(action)
-        epoch=metadata.get('velocity_epoch')
+        epoch=metadata.get('grid_velocity_epoch',metadata.get('velocity_epoch'))
         if epoch is not None:epochs.add(epoch)
         frames.add(metadata.get('frame_count',clip.get('frames',0)))
-        modes.add(metadata.get('velocity_output','unknown'))
+        display_mode=metadata.get('grid_velocity_output',metadata.get('velocity_output','unknown'))
+        modes.add(display_mode)
         poster=(f' poster="{escape(quote(video.with_suffix(".preview.png").name))}"'
                 if video.with_suffix('.preview.png').is_file() else '')
         mae=metric.get('mae_mps')
+        metric_text=(f'<span>GT 速度 MAE <b>{number(mae)}</b> m/s</span>'
+            f'<span>GT 运动点方向准确率 <b>{number(metric.get("moving_sign_accuracy"),2,True)}</b></span>')
+        if is_grid:
+            summary=metadata.get('projection_summary',{})
+            mae=(summary.get('projection_displacement_m') or {}).get('mean')
+            metric_text=(f'<span>平均移动 <b>{number(mae*100 if mae is not None else None,2)}</b> cm</span>'
+                f'<span>实际重排点数 <b>{escape(summary.get("rearranged_from_projection_points","—"))}</b></span>')
         links=f'<a href="{escape(quote(name))}" download>下载视频</a>'
         if sidecar.is_file():links+=f' · <a href="{escape(quote(sidecar.name))}" target="_blank" rel="noopener">详细指标</a>'
         cards.append(f'''<article class="clip" data-action="{escape(action)}"
  data-search="{escape(label+' '+action+' '+clip['sequence'])}" data-mae="{mae if mae is not None else 1e20}">
 <div class="heading"><h2>{escape(label)} <small>{escape(action)}</small></h2><span>{links}</span></div>
-<div class="metrics"><span>GT 速度 MAE <b>{number(mae)}</b> m/s</span>
-<span>GT 运动点方向准确率 <b>{number(metric.get('moving_sign_accuracy'),2,True)}</b></span>
+<div class="metrics">{metric_text}
 <span>帧 {clip['start_frame']}–{clip['end_frame']} · {metadata.get('frame_count',clip.get('frames','—'))} 帧</span>
-<span>速度权重第 {epoch if epoch is not None else '—'} 轮 · {escape(metadata.get('velocity_output','unknown'))}</span></div>
+<span>速度权重第 {epoch if epoch is not None else '—'} 轮 · {escape(display_mode)}</span></div>
 <video controls muted loop playsinline preload="none"{poster} src="{escape(quote(name))}"></video>
 <p class="sequence">{escape(clip['sequence'])}</p></article>''')
     if not cards:raise ValueError('No completed MP4 videos found in this directory')
@@ -99,6 +109,12 @@ videos.forEach(v=>v.addEventListener('play',()=>{v.playbackRate=Number(rate.valu
             ' / '.join(escape(m) for m in sorted(modes))]
     page=page.replace('__BADGES__',''.join(f'<span>{b}</span>' for b in badges))
     page=page.replace('__OPTIONS__',options).replace('__CARDS__','\n'.join(cards))
+    if all_grid:
+        page=page.replace('速度预测 · 动作视频预览','格点占据重采样 · 动作视频预览')
+        page=page.replace('左：GT 点＋实测速度　｜　中：同一批 GT 点＋预测速度　｜　右：生成点＋预测速度',
+                          '左：真实 GT　｜　中：原始生成点　｜　右：格点投影／占据重采样后的生成点')
+        page=page.replace('MAE 和方向准确率仅在真实 GT 点上计算。','低速点为深紫色。卡片显示平均位移和实际重排点数，不计算生成点与 GT 的伪逐点速度误差。')
+        page=page.replace('MAE 从低到高','移动距离从低到高').replace('MAE 从高到低','移动距离从高到低')
     output=directory/'index.html'
     temporary=directory/'index.html.tmp'
     temporary.write_text(page,encoding='utf-8');temporary.replace(output)

@@ -43,6 +43,7 @@ def main(argv=None):
     p.add_argument('--velocity-limit',type=float,default=2.);p.add_argument('--fps',type=float)
     p.add_argument('--width',type=int,default=1920);p.add_argument('--height',type=int,default=720)
     p.add_argument('--ffmpeg');p.add_argument('--cpu-threads',type=int,default=2)
+    p.add_argument('--progress-position',type=int,default=0)
     a=p.parse_args(argv)
     if (a.frames is not None and a.frames<1) or a.cpu_threads<1:p.error('Frames/threads must be positive')
     if not np.isfinite(a.velocity_limit) or a.velocity_limit<=0:p.error('Invalid velocity color limit')
@@ -83,7 +84,8 @@ def main(argv=None):
     spatial={'raw':[],'projected':[]}
     if bank:spatial['projection_only']=[]
     occupancy=[];resampling=[];occupancy_rows={'projection_only':[],'resampled':[]}
-    for i in tqdm(range(len(data['frame_indices'])),desc='Project saved XYZ + predict V',unit='frame'):
+    for i in tqdm(range(len(data['frame_indices'])),desc='Project saved XYZ + predict V',unit='frame',
+                  position=a.progress_position,dynamic_ncols=True):
         slot=2*i+a.source_panel;lo,hi=data['generated_offsets'][slot:slot+2]
         raw=data['generated_points'][lo:hi].astype(float)
         result=grid.project(raw);projected=result['points']
@@ -154,7 +156,7 @@ def main(argv=None):
     result=render_video(saved,output,radial_velocity=True,gt_csv_velocity=saved['gt_velocity_toward_mps'],
         gt_csv_sign='toward',predicted_velocity_toward_mps=saved['generated_velocity_toward_mps'],
         velocity_sources=('Measured V',f'Learned {mode} V',f'Grid + {mode} V'),velocity_limit_mps=a.velocity_limit,
-        fps=a.fps,width=a.width,height=a.height,ffmpeg=encoder,frame_annotations=captions,
+        fps=a.fps,width=a.width,height=a.height,ffmpeg=encoder,frame_annotations=captions,progress_position=a.progress_position,
         velocity_comparison_note=('GT | raw generated XYZ | correlated occupancy resampling; fixed N, train-only motifs'
             if bank else 'GT | same raw generated XYZ | sampling-grid projected XYZ; no pointwise GT V labels for generated points'))
     def stats(x):
