@@ -326,32 +326,44 @@ def _two_sample_tests(reference, generated, seed, permutations, max_samples):
     )
 
 
-def _chamfer_nn_votes(clouds, class_size):
-    """Expected same-label votes under uniform tie-breaking, without a distance matrix."""
+def _chamfer_distance_matrix(clouds):
+    """Pairwise symmetric mean squared-L2 Chamfer distances between whole clouds."""
     trees = [cKDTree(cloud) for cloud in clouds]
-    nearest = np.full(len(trees), np.inf)
-    tied = np.zeros(len(trees), dtype=np.int64)
-    same_label = np.zeros_like(tied)
+    distances = np.full((len(trees), len(trees)), np.inf)
     for left, right in combinations(range(len(trees)), 2):
         forward = trees[right].query(trees[left].data, k=1)[0]
         backward = trees[left].query(trees[right].data, k=1)[0]
-        distance = np.square(forward).mean() + np.square(backward).mean()
-        same_class = int((left < class_size) == (right < class_size))
-        for index in (left, right):
-            if distance < nearest[index]:
-                nearest[index] = distance
-                tied[index] = 1
-                same_label[index] = same_class
-            elif distance == nearest[index]:
-                tied[index] += 1
-                same_label[index] += same_class
+        value = np.square(forward).mean() + np.square(backward).mean()
+        distances[left, right] = distances[right, left] = value
+    return distances
+
+
+def _nearest_votes(distances, class_size, exclude_matched=False):
+    """Fractional same-class votes for each cloud's nearest neighbours.
+
+    Clouds are ordered GT first, then one generated cloud per GT condition.
+    ``exclude_matched`` removes each query's same-condition counterpart from
+    the candidate set, turning the score into a two-sample test.
+    """
+    distance = distances.copy()
+    np.fill_diagonal(distance, np.inf)
+    if exclude_matched:
+        index = np.arange(class_size)
+        distance[index, index + class_size] = np.inf
+        distance[index + class_size, index] = np.inf
+    nearest = distance.min(axis=1)
+    is_nearest = distance == nearest[:, None]
+    tied = is_nearest.sum(axis=1)
+    labels = np.arange(len(distance)) < class_size
+    same_class = labels[:, None] == labels[None, :]
+    same_label = (is_nearest & same_class).sum(axis=1)
     return same_label / tied, int((tied > 1).sum())
 
 
 def one_nna_cd_summary(references, generated, repeats):
-    """PointFlow-style leave-one-out accuracy with one generated cloud per condition per draw."""
+    """Per-draw paired retrieval and unmatched two-sample 1-NNA-CD."""
     conditions = sorted(references)
-    draws = []
+    paired_draws, unmatched_draws = [], []
     for sample_id in range(repeats):
         gt_empty = generated_empty = 0
         reference_clouds, generated_clouds, included = [], [], []
@@ -365,23 +377,44 @@ def one_nna_cd_summary(references, generated, repeats):
                 generated_clouds.append(sample)
                 included.append(condition_id)
         size = len(included)
-        draw = dict(sample_id=sample_id, conditions_per_class=size, condition_ids=included,
+        base = dict(sample_id=sample_id, conditions_per_class=size, condition_ids=included,
                     excluded_conditions=len(conditions) - size,
                     empty_gt_clouds=gt_empty, empty_generated_clouds=generated_empty,
                     accuracy=None, gt_accuracy=None, generated_accuracy=None,
                     chance_accuracy=None, tied_queries=None,
                     status='insufficient_nonempty_conditions')
+        paired, unmatched = dict(base), dict(base)
         if size >= 2:
-            votes, tied_queries = _chamfer_nn_votes(reference_clouds + generated_clouds, size)
-            draw.update(status='ok', accuracy=float(votes.mean()),
-                        gt_accuracy=float(votes[:size].mean()),
-                        generated_accuracy=float(votes[size:].mean()),
-                        chance_accuracy=(size - 1) / (2 * size - 1), tied_queries=tied_queries)
-        draws.append(draw)
-    return dict(version='one_nna_cd_v1', distance='symmetric squared-L2 Chamfer in world m^2',
-                empty_policy='exclude the condition from both classes if either cloud is empty',
-                ties='fractional same-label vote among equally close clouds',
-                draws=draws)
+            clouds = reference_clouds + generated_clouds
+            distances = _chamfer_distance_matrix(clouds)
+            votes, tied_queries = _nearest_votes(distances, size)
+            paired.update(status='ok', accuracy=float(votes.mean()),
+                          gt_accuracy=float(votes[:size].mean()),
+                          generated_accuracy=float(votes[size:].mean()),
+                          chance_accuracy=(size - 1) / (2 * size - 1),
+                          tied_queries=tied_queries)
+            votes, tied_queries = _nearest_votes(distances, size, exclude_matched=True)
+            unmatched.update(status='ok', accuracy=float(votes.mean()),
+                             gt_accuracy=float(votes[:size].mean()),
+                             generated_accuracy=float(votes[size:].mean()),
+                             chance_accuracy=0.5, tied_queries=tied_queries)
+        paired_draws.append(paired)
+        unmatched_draws.append(unmatched)
+    return dict(
+        version='one_nna_cd_v2', distance='symmetric squared-L2 Chamfer in world m^2',
+        empty_policy='exclude the condition from both classes if either cloud is empty',
+        ties='fractional same-label vote among equally close clouds',
+        paired=dict(direction='lower_is_better',
+                    interpretation=('matched GT/generated counterpart included; near zero means '
+                                    'each draw is closest to its own condition GT, so do not '
+                                    'compare with 0.5'),
+                    draws=paired_draws),
+        unmatched=dict(direction='closer_to_chance_is_better',
+                       interpretation=('matched counterpart excluded; chance is 0.5, above 0.5 '
+                                       'means generated clouds cluster together, below 0.5 means '
+                                       'they are less mutually similar than GT clouds'),
+                       draws=unmatched_draws),
+    )
 
 
 def _pooled_voxel_mass(clouds, size):

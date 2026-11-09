@@ -188,7 +188,7 @@ def _parse_args(argv=None):
     parser.add_argument("--samples-per-condition", type=int, default=2,
                         help="Independent generated samples for each selected frame")
     parser.add_argument("--one-nna-cd", action="store_true",
-                        help="Offline geometric 1-NNA per draw; requires --sample-steps and --max-examples")
+                        help="Offline paired and unmatched 1-NNA-CD per draw; requires --sample-steps and --max-examples")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="Generation seed; independent of cohort selection")
     parser.add_argument("--cohort-seed", type=int, default=DEFAULT_SEED, help="Fixed frame selection seed")
     parser.add_argument("--device", default="auto")
@@ -555,8 +555,12 @@ def main(argv=None) -> int:
                if k not in {"true_count_histogram", "generated_count_histogram",
                             "overflow_details_first_25", "spatial_metrics", "generation_validation"}}
     if args.one_nna_cd:
-        console['one_nna_cd'] = [{k: v for k, v in draw.items() if k != 'condition_ids'}
-                                 for draw in generated_protocol['one_nna_cd']['draws']]
+        payload = generated_protocol['one_nna_cd']
+        console['one_nna_cd'] = {
+            name: dict(payload[name], draws=[
+                {k: v for k, v in draw.items() if k != 'condition_ids'}
+                for draw in payload[name]['draws']])
+            for name in ('paired', 'unmatched')}
     if args.output:
         console["report_file"] = str(args.output)
     print(json.dumps(console, indent=2, sort_keys=True, allow_nan=False))

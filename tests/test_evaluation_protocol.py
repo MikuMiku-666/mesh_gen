@@ -115,16 +115,27 @@ def test_online_offline_match_and_changed_protocol_archives_previous_champion(tm
         assert offline['selection_score']==online['selection_score']
         assert offline['set_level']==online['set_level']
         assert [{k:r[k] for k in online['condition_samples'][0]} for r in offline['condition_samples']] == online['condition_samples']
-        assert len(offline['one_nna_cd']['draws']) == 2
-        assert all(draw['accuracy'] is None for draw in offline['one_nna_cd']['draws'])
+        payload = offline['one_nna_cd']
+        assert payload['version'] == 'one_nna_cd_v2'
+        assert payload['paired']['direction'] == 'lower_is_better'
+        assert payload['unmatched']['direction'] == 'closer_to_chance_is_better'
+        assert len(payload['paired']['draws']) == 2
+        assert len(payload['unmatched']['draws']) == 2
+        assert all(draw['accuracy'] is None for draw in payload['paired']['draws'])
+        assert all(draw['accuracy'] is None for draw in payload['unmatched']['draws'])
     assert a['generation_validation']['one_nna_cd'] == b['generation_validation']['one_nna_cd']
     assert a['generation_validation']['condition_samples']==b['generation_validation']['condition_samples']
     comparison = compare_reports([a,b])
     assert comparison['paired_vs_first'][0]['sequence_macro_difference']==0.
-    assert comparison['set_level_version']==online['set_level']['version']
-    different_band = copy.deepcopy(b)
+    # The tiny val cohort has one frame, so set_level cannot be compared.
+    assert online['set_level']['status']=='insufficient_conditions'
+    assert comparison['set_level_version'] is None
+    comparable=copy.deepcopy(a)
+    comparable['generation_validation']['set_level']['status']='ok'
+    assert compare_reports([comparable,copy.deepcopy(comparable)])['set_level_version']=='set_level_v2'
+    different_band=copy.deepcopy(comparable)
     different_band['generation_validation']['set_level']['max_band_pairs'] += 1
-    comparison = compare_reports([a,different_band])
+    comparison = compare_reports([comparable,different_band])
     assert comparison['set_level_version'] is None
     assert comparison['paired_vs_first'][0]['sequence_macro_difference']==0.
     mismatch=copy.deepcopy(b);mismatch['generation_validation']['protocol_fingerprint']='wrong'
