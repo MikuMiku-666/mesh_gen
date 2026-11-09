@@ -101,6 +101,52 @@ bash tools/train_visibility_v4.sh --surface-points 96 \
 
 生成质量用同条件的 V4-48 / V4-96 对照评估。联合报告 F1、尾部 Chamfer、点数误差和 5/10/20 cm 的 GT 参照密度指标。局部回波归属率用于诊断锚点覆盖。
 
+## 双卡 DDP（2026-11-09）
+
+`torchrun` 入口把同一份代码切成两个 rank；`--batch-size` 是**每张卡**的 batch，全局 batch 为 `batch_size * world_size`。rank 0 负责验证、生成验证、日志和 checkpoint；其余 rank 只参与训练并在验证点等待。checkpoint 保存未包装的模型/EMA/优化器，因此 `evaluate`、`sample` 和旧单卡脚本仍可读取。
+
+启动前确认：
+
+- 两张卡对当前进程可见（`CUDA_VISIBLE_DEVICES` 不要只留一张）。
+- 48 使用 `data_cache/single_person_v4_visibility_training`；96 先执行 `bash tools/prepare_visibility_v4_96.sh`，再使用 `_s96` 组合缓存。
+- DDP 模式会丢弃每个 epoch 末尾不足一个全局 batch 的样本（默认 64×2=128 时约几十个，可忽略）；不丢样本需要额外的加权损失实现，当前未启用。
+- 当前 V4 train split 没有空帧；若未来缓存含空帧，DDP 的平均损失与单卡目标不完全等价，需要另行加权。若出现 DDP unused-parameter 报错，可在命令末尾追加 `--ddp-find-unused-parameters`（会略增开销）。
+
+```bash
+cd /mnt/data/lzy/workspace/mesh_gen
+
+# 48 锚点，2 卡，每卡 64 -> 全局 128
+bash tools/train_visibility_v4_ddp.sh
+
+# 96 锚点（先准备 _s96 三个缓存）
+bash tools/train_visibility_v4_ddp.sh --surface-points 96
+```
+
+默认 `NPROC_PER_NODE=2`、`BATCH_SIZE=64`、`LR=4e-4`、`WARMUP_STEPS=500`。`LR` 没有自动按 batch 缩放；4e-4 是从单卡 2e-4 的保守值，正式比较前应先用短程验证确认。需要覆盖时：
+
+```bash
+NPROC_PER_NODE=2 BATCH_SIZE=32 LR=4e-4 WARMUP_STEPS=500 \
+  bash tools/train_visibility_v4_ddp.sh --surface-points 96
+```
+
+中断恢复时所有 rank 必须使用相同的 96/48 缓存、world size 和 batch size：
+
+```bash
+bash tools/train_visibility_v4_ddp.sh --surface-points 96 \
+  --resume runs/single_person_v4_visibility_s96_ddp/last.pt
+```
+
+DDP 恢复会精确恢复模型、优化器、EMA 和 sampler 游标；rank 0 的扩散噪声 RNG 也恢复，rank>0 使用按 rank 派生的种子重新开始噪声序列。如果需要逐 rank 比特级一致的恢复，需要另行保存每个 rank 的 RNG 状态。
+
+`--dist-backend` 默认 `auto`（有 NCCL 用 NCCL，否则 gloo）；如果厂商后端有专用后端名，可追加 `--dist-backend <name>`。gloo + CUDA 可以运行但通常明显更慢；若厂商的 `is_nccl_available()` 为 False 且 gloo 不支持当前加速器张量，需要确认厂商提供的分布式后端名。`--surface-points` 必须是脚本第一个参数；其他参数在它之后追加。
+
+服务器验证命令：
+
+```bash
+python -m pytest -q tests/test_distributed_training.py
+python -m pytest -q tests/test_training_epochs.py tests/test_physics_training_cache.py
+```
+
 ## 采样与速度分支
 
 训练后的评测继续使用 `python -m radar_diffusion.evaluate`，传入组合训练缓存和 V4 检查点。生成验证的条件切片与训练共用同一组条件字段。

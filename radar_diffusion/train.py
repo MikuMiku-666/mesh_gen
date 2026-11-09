@@ -19,6 +19,8 @@ from typing import Any
 
 import numpy as np
 import torch
+import torch.distributed as dist
+from torch.nn.parallel import DistributedDataParallel
 from tqdm import tqdm
 from torch.utils.data import DataLoader
 
@@ -74,6 +76,79 @@ def resolve_device(spec: str) -> torch.device:
         if callable(available) and not available():
             raise ValueError(f"Device backend {device.type!r} is registered but unavailable")
     return device
+
+
+def _init_distributed(args) -> dict[str, Any] | None:
+    """Initialize torch.distributed when launched by torchrun with >1 process."""
+    world_size = int(os.environ.get("WORLD_SIZE", "1"))
+    if world_size <= 1:
+        return None
+    if not dist.is_available():
+        raise RuntimeError("torch.distributed is unavailable; cannot start multi-process training")
+    local_rank = args.local_rank
+    if local_rank is None:
+        local_rank = int(os.environ.get("LOCAL_RANK", "0"))
+    if args.device == "cpu":
+        device = torch.device("cpu")
+    elif args.device == "auto" or args.device == "cuda" or args.device.startswith("cuda:"):
+        if not torch.cuda.is_available():
+            raise ValueError("Distributed CUDA training requested, but CUDA is unavailable")
+        if not 0 <= local_rank < torch.cuda.device_count():
+            raise ValueError(
+                f"LOCAL_RANK {local_rank} is outside available CUDA device count "
+                f"{torch.cuda.device_count()}"
+            )
+        device = torch.device("cuda", local_rank)
+        torch.cuda.set_device(local_rank)
+        expected = f"cuda:{local_rank}"
+        if args.device.startswith("cuda:") and args.device != expected:
+            print(
+                f"Ignoring --device {args.device}; distributed rank {local_rank} uses {expected}",
+                flush=True,
+            )
+    else:
+        raise ValueError("Distributed training supports --device auto, cuda, cuda:N, or cpu")
+    backend = args.dist_backend
+    if backend == "auto":
+        backend = (
+            "nccl"
+            if device.type == "cuda" and dist.is_nccl_available()
+            else "gloo"
+        )
+    if backend == "nccl" and device.type != "cuda":
+        raise ValueError("The nccl backend requires CUDA devices")
+    if backend == "gloo" and device.type == "cuda":
+        print("Warning: gloo with CUDA tensors is slow; use nccl when available", flush=True)
+    dist.init_process_group(backend=backend)
+    rank = dist.get_rank()
+    actual_world_size = dist.get_world_size()
+    if actual_world_size != world_size:
+        raise RuntimeError(
+            f"WORLD_SIZE={world_size} disagrees with initialized world size {actual_world_size}"
+        )
+    return dict(device=device, rank=rank, world_size=world_size,
+                local_rank=local_rank, backend=backend)
+
+
+class _DDPTrainingModule(torch.nn.Module):
+    """Expose ``model.loss`` as a tensor forward so DDP owns the reducer.
+
+    DDP expects a tensor (or tuple of tensors) from forward; the scalar loss is
+    returned and the full diagnostic dict is kept for rank-0 logging.
+    """
+
+    def __init__(self, model: torch.nn.Module):
+        super().__init__()
+        self.model = model
+        self.last_losses = None
+
+    def forward(self, features, points, mask, counts, generator=None, **condition_kwargs):
+        losses = self.model.loss(
+            features, points, mask, counts,
+            generator=generator, **condition_kwargs,
+        )
+        self.last_losses = losses
+        return losses["loss"]
 
 
 def load_checkpoint_file(path: str | Path) -> dict[str, Any]:
@@ -404,13 +479,22 @@ def _parse_args(argv=None):
     parser.add_argument("--output", required=True, help="Training artifact directory")
     parser.add_argument("--device", default="auto",
                         help="auto, cpu, cuda[:index], mps, or a registered vendor backend")
+    parser.add_argument("--dist-backend", default="auto",
+                        help="torch.distributed backend: auto, nccl, gloo, or a vendor backend name")
+    parser.add_argument("--ddp-find-unused-parameters", action="store_true",
+                        help="Enable DDP unused-parameter search when a condition branch is inactive")
+    parser.add_argument("--local-rank", "--local_rank", dest="local_rank", type=int,
+                        default=None, help=argparse.SUPPRESS)
     duration = parser.add_mutually_exclusive_group()
     duration.add_argument("--epochs", type=int,
                           help="Target total complete training-set passes (default: 1)")
     duration.add_argument("--steps", type=int,
                           help="Explicit total step limit for short checks; may stop mid-epoch")
-    parser.add_argument("--batch-size", type=int, default=8)
+    parser.add_argument("--batch-size", type=int, default=8,
+                        help="Per-process batch size; distributed global batch is batch_size * world_size")
     parser.add_argument("--lr", type=float, default=2e-4)
+    parser.add_argument("--warmup-steps", type=int, default=0,
+                        help="Linear learning-rate warmup over this many optimizer steps (0 disables)")
     parser.add_argument("--seed", type=int, default=1234)
     parser.add_argument("--width", type=int)
     parser.add_argument('--architecture', choices=('auto','legacy','v2','v3','v4'), default='auto',
@@ -458,11 +542,33 @@ def main(argv=None) -> int:
             or (args.epochs is not None and args.epochs < 1)
             or args.batch_size < 1 or args.lr <= 0):
         raise ValueError("steps must be nonnegative; epochs, batch-size and lr must be positive")
-    if args.num_workers < 0 or args.eval_every < 0 or args.save_every < 1 or args.validation_batch_size < 1:
-        raise ValueError("num-workers/eval-every must be nonnegative and save-every positive")
+    if (args.num_workers < 0 or args.eval_every < 0 or args.save_every < 1
+            or args.validation_batch_size < 1 or args.warmup_steps < 0):
+        raise ValueError(
+            "num-workers/eval-every/warmup-steps must be nonnegative and save-every positive"
+        )
+    distributed_info = _init_distributed(args)
+    if distributed_info is None:
+        distributed = False
+        device = resolve_device(args.device)
+        rank, world_size, local_rank, dist_backend = 0, 1, 0, None
+    else:
+        distributed = True
+        device = distributed_info["device"]
+        rank = distributed_info["rank"]
+        world_size = distributed_info["world_size"]
+        local_rank = distributed_info["local_rank"]
+        dist_backend = distributed_info["backend"]
+    is_main = rank == 0
     seed_everything(args.seed)
-    device = resolve_device(args.device)
-    print(f"Training device: {device}", flush=True)
+    if distributed:
+        print(
+            f"Distributed training: rank {rank}/{world_size}, device {device}, "
+            f"backend {dist_backend}",
+            flush=True,
+        )
+    else:
+        print(f"Training device: {device}", flush=True)
     root = Path(args.cache)
     index_path = root / "index.json"
     if not index_path.is_file():
@@ -500,9 +606,14 @@ def main(argv=None) -> int:
     alignment_status = index.get("alignment_status", "unknown")
 
     output = Path(args.output)
-    output.mkdir(parents=True, exist_ok=True)
-    if not args.resume and any((output/name).exists() for name in ('last.pt', 'best.pt')):
-        raise FileExistsError('Output already contains a model; use --resume or a new output directory')
+    if is_main:
+        output.mkdir(parents=True, exist_ok=True)
+        if not args.resume and any((output/name).exists() for name in ('last.pt', 'best.pt')):
+            raise FileExistsError(
+                'Output already contains a model; use --resume or a new output directory'
+            )
+    if distributed:
+        dist.barrier()
     if args.resume:
         checkpoint = load_checkpoint_file(args.resume)
         if checkpoint.get('physics') != index.get('physics'):
@@ -549,6 +660,9 @@ def main(argv=None) -> int:
             raise ValueError("Resume model feature/window dimensions do not match cache")
         if int(config_values["max_points"]) != max_points:
             raise ValueError("Resume train point-count cap differs from current train split")
+        saved_arguments = checkpoint.get("arguments") or {}
+        if "warmup_steps" in saved_arguments and int(saved_arguments["warmup_steps"]) != args.warmup_steps:
+            raise ValueError("Resume warmup-steps differs from checkpoint")
         model = create_model(config_values)
         state = checkpoint.get("model_state_dict", checkpoint.get("model_state"))
         if state is None:
@@ -616,14 +730,28 @@ def main(argv=None) -> int:
     if generation_every and args.generation_eval_steps > model.config.diffusion_steps:
         raise ValueError('Generation sampling steps exceed diffusion schedule')
 
+    train_module = model
+    if distributed:
+        ddp_kwargs = dict(
+            find_unused_parameters=(
+                args.ddp_find_unused_parameters or bool(stats.get("empty_frames", 0))
+            )
+        )
+        if device.type == 'cuda':
+            ddp_kwargs.update(device_ids=[device.index], output_device=device.index)
+        train_module = DistributedDataParallel(_DDPTrainingModule(model), **ddp_kwargs)
+
     train_data = RadarFrameDataset(root, split="train")
     if len(train_data) == 0:
         raise ValueError("Training split contains no usable frames")
-    train_sampler = FullEpochBatchSampler(len(train_data), args.batch_size, args.seed)
+    train_sampler = FullEpochBatchSampler(
+        len(train_data), args.batch_size, args.seed,
+        rank=rank, world_size=world_size, distributed=distributed,
+    )
     if args.resume:
         if checkpoint.get('train_sampler_state') is not None:
             train_sampler.load_state_dict(checkpoint['train_sampler_state'])
-        else:
+        elif is_main:
             print('Checkpoint has no full-epoch cursor: starting a complete new pass over train; '
                   'existing optimizer step count is retained.', flush=True)
     if args.epochs is not None:
@@ -634,22 +762,35 @@ def main(argv=None) -> int:
         target_step = max(start_step, args.steps)
     training_plan = dict(sampling='shuffle_without_replacement', train_samples=len(train_data),
         batches_per_epoch=train_sampler.batches_per_epoch, target_epochs=args.epochs,
-        target_step=target_step, start_step=start_step, drop_last=False,
+        target_step=target_step, start_step=start_step, drop_last=distributed,
         sampling_scope='global_across_all_train_sequences',
-        temporal_order='chronological_within_each_condition_window')
-    print(f'Global shuffle: mixing windows across all {len(train_data.names)} train sequences; '
-          'temporal order within each window is preserved.', flush=True)
-    print(f"Full training set: {len(train_data)} samples, {train_sampler.batches_per_epoch} "
-          f"batches/epoch; target={str(args.epochs)+' epochs' if args.epochs is not None else str(target_step)+' steps'}; "
-          f"{target_step-start_step} optimizer steps remaining.", flush=True)
+        temporal_order='chronological_within_each_condition_window',
+        distributed=distributed, world_size=world_size,
+        device=str(device),
+        per_rank_batch_size=args.batch_size,
+        global_batch_size=train_sampler.global_batch_size,
+        dropped_samples_per_epoch=train_sampler.dropped_samples,
+        dist_backend=dist_backend if distributed else None,
+        warmup_steps=args.warmup_steps)
+    if is_main:
+        print(f'Global shuffle: mixing windows across all {len(train_data.names)} train sequences; '
+              'temporal order within each window is preserved.', flush=True)
+        print(f"Full training set: {len(train_data)} samples, {train_sampler.batches_per_epoch} "
+              f"local batches/epoch; target={str(args.epochs)+' epochs' if args.epochs is not None else str(target_step)+' steps'}; "
+              f"{target_step-start_step} optimizer steps remaining.", flush=True)
+        if distributed:
+            print(f"DDP effective batch: {train_sampler.global_batch_size} "
+                  f"({args.batch_size} per rank x {world_size}); "
+                  f"{train_sampler.dropped_samples} tail samples dropped per epoch.", flush=True)
     train_loader = _loader(train_data, args.batch_size, args.num_workers, device,
                            batch_sampler=train_sampler, seed=args.seed)
+    val_available = bool(index.get("splits", {}).get("val"))
     val_loader, val_data = None, None
-    if (args.eval_every or generation_every) and index.get("splits", {}).get("val"):
+    if is_main and (args.eval_every or generation_every) and val_available:
         val_data = RadarFrameDataset(root, split="val")
         if len(val_data):
             val_loader = _loader(val_data, args.validation_batch_size, args.num_workers, device)
-    if not partial and val_loader is None and args.eval_every:
+    if is_main and not partial and val_loader is None and args.eval_every:
         print("No validation frames found; best.pt will not be produced.", file=sys.stderr)
 
     loss_validation_protocol = dict(version='loss_proxy_v2_fixed_batch',batch_size=args.validation_batch_size,
@@ -683,37 +824,49 @@ def main(argv=None) -> int:
         "arguments": vars(args),
         "training_plan": training_plan,
     }
-    (output / "config.json").write_text(
-        json.dumps(config_record, indent=2, sort_keys=True, allow_nan=False) + "\n",
-        encoding="utf-8")
+    if is_main:
+        (output / "config.json").write_text(
+            json.dumps(config_record, indent=2, sort_keys=True, allow_nan=False) + "\n",
+            encoding="utf-8")
+    if distributed:
+        dist.barrier()
 
     metrics_path = output / "metrics.jsonl"
-    best_score = float(checkpoint.get("best_score", math.inf)) if args.resume else math.inf
-    if args.resume and not (output / "best_loss.pt").exists():
-        # A resumed run may target a new artifact directory with no saved best
-        # model; let its next validation establish a best checkpoint there.
-        best_score = math.inf
-    best_generation_score = float(checkpoint.get('best_generation_score',-math.inf)) if args.resume else -math.inf
-    if not (output/'best_generated.pt').exists():
-        best_generation_score = -math.inf
-    best_generation_protocol = checkpoint.get('best_generation_protocol') if args.resume else None
-    if args.resume and (output/'best_generated.pt').exists():
-        # The champion file is authoritative; last.pt can predate its save.
-        champion = load_checkpoint_file(output/'best_generated.pt')
-        if (champion.get('cache_manifest',{}).get('fingerprint') != manifest['fingerprint']
-                or champion.get('model_config') != checkpoint.get('model_config')):
-            raise ValueError('Existing generation champion belongs to another model/cache')
-        best_generation_score = float(champion.get('best_generation_score', -math.inf))
-        best_generation_protocol = champion.get('best_generation_protocol')
-        del champion
-    best_loss_protocol = (checkpoint.get('best_loss_protocol',checkpoint.get('loss_validation_protocol'))
-                          if args.resume else None)
-    loss_protocol_changed = bool(args.resume and best_loss_protocol != loss_validation_protocol)
-    if loss_protocol_changed:
-        best_score = math.inf
-        print('Loss validation protocol changed: resetting proxy best score; previous champion is archived on replacement.', flush=True)
-    diffusion_generator = make_generator(device, args.seed + 9001)
-    if args.resume and checkpoint.get("diffusion_generator_rng_state") is not None:
+    best_score = math.inf
+    best_generation_score = -math.inf
+    best_generation_protocol = None
+    best_loss_protocol = None
+    loss_protocol_changed = False
+    if is_main:
+        best_score = float(checkpoint.get("best_score", math.inf)) if args.resume else math.inf
+        if args.resume and not (output / "best_loss.pt").exists():
+            # A resumed run may target a new artifact directory with no saved best
+            # model; let its next validation establish a best checkpoint there.
+            best_score = math.inf
+        best_generation_score = float(checkpoint.get('best_generation_score',-math.inf)) if args.resume else -math.inf
+        if not (output/'best_generated.pt').exists():
+            best_generation_score = -math.inf
+        best_generation_protocol = checkpoint.get('best_generation_protocol') if args.resume else None
+        if args.resume and (output/'best_generated.pt').exists():
+            # The champion file is authoritative; last.pt can predate its save.
+            champion = load_checkpoint_file(output/'best_generated.pt')
+            if (champion.get('cache_manifest',{}).get('fingerprint') != manifest['fingerprint']
+                    or champion.get('model_config') != checkpoint.get('model_config')):
+                raise ValueError('Existing generation champion belongs to another model/cache')
+            best_generation_score = float(champion.get('best_generation_score', -math.inf))
+            best_generation_protocol = champion.get('best_generation_protocol')
+            del champion
+        best_loss_protocol = (checkpoint.get('best_loss_protocol',checkpoint.get('loss_validation_protocol'))
+                              if args.resume else None)
+        loss_protocol_changed = bool(args.resume and best_loss_protocol != loss_validation_protocol)
+        if loss_protocol_changed:
+            best_score = math.inf
+            print('Loss validation protocol changed: resetting proxy best score; previous champion is archived on replacement.', flush=True)
+    diffusion_generator = make_generator(
+        device, args.seed + 9001 + (rank if distributed else 0)
+    )
+    if (args.resume and checkpoint.get("diffusion_generator_rng_state") is not None
+            and (not distributed or is_main)):
         diffusion_generator.set_state(checkpoint["diffusion_generator_rng_state"].cpu())
 
     def make_checkpoint(step: int) -> dict[str, Any]:
@@ -752,7 +905,8 @@ def main(argv=None) -> int:
             'physics': config_record.get('physics'),
             "resume_reproducibility": (
                 "model, optimizer, EMA, global RNG, explicit diffusion RNG, and consumed-batch "
-                "epoch cursor are restored; worker prefetch does not advance the saved cursor"
+                "epoch cursor are restored; worker prefetch does not advance the saved cursor; "
+                "DDP ranks > 0 reseed their diffusion generator instead of restoring rank-0 RNG"
             ),
             "rng_state": _rng_snapshot(),
             "diffusion_generator_rng_state": diffusion_generator.get_state(),
@@ -831,123 +985,208 @@ def main(argv=None) -> int:
                       selection_scope='highest fixed-protocol generation F1 among evaluated steps; confirm top candidates and last together')
         (output/'training_status.json').write_text(json.dumps(report,indent=2)+'\n')
 
-    if generation_every and args.resume and (output/'best.pt').exists():
-        old_meaning = checkpoint.get('checkpoint_meanings',{}).get('best.pt','')
-        if old_meaning != config_record['checkpoint_meanings']['best.pt']:
-            archive_champion(output/'best.pt',start_step)
-    if generation_every and (output/'best_generated.pt').exists() and not (output/'best.pt').exists():
-        shutil.copy2(output/'best_generated.pt',output/'best.pt')
+    if is_main:
+        if generation_every and args.resume and (output/'best.pt').exists():
+            old_meaning = checkpoint.get('checkpoint_meanings',{}).get('best.pt','')
+            if old_meaning != config_record['checkpoint_meanings']['best.pt']:
+                archive_champion(output/'best.pt',start_step)
+        if generation_every and (output/'best_generated.pt').exists() and not (output/'best.pt').exists():
+            shutil.copy2(output/'best_generated.pt',output/'best.pt')
 
     step = start_step
     last_eval_step = start_step
     last_generation_step = start_step
     stream_mode = "a" if args.resume and metrics_path.exists() else "w"
-    with metrics_path.open(stream_mode, encoding="utf-8") as stream, tqdm(
-            total=target_step, initial=start_step,
-            desc=f"Train [{device}]", unit="step", dynamic_ncols=True,
-            mininterval=0.5, disable=args.no_progress) as progress:
-        iterator = iter(train_loader)
-        model.train()
-        for step in range(start_step + 1, target_step + 1):
-            epoch, batch_number = train_sampler.epoch, train_sampler.batch_in_epoch
-            epoch_label = f'{epoch+1}/{args.epochs}' if args.epochs is not None else str(epoch+1)
-            progress.set_description(f'Train [{device}] epoch {epoch_label}', refresh=False)
-            try:
-                raw = next(iterator)
-            except StopIteration:
-                iterator = iter(train_loader)
-                raw = next(iterator)
-            batch = _to_device(raw, device)
-            optimizer.zero_grad(set_to_none=True)
-            losses = model.loss(batch["features"], batch["points"][:, :max_points],
-                                batch["mask"][:, :max_points], batch["counts"],
-                                generator=diffusion_generator, **model_geometry_kwargs(batch))
-            loss = losses["loss"]
-            if loss.ndim != 0 or not bool(torch.isfinite(loss).item()):
-                raise FloatingPointError(f"Nonfinite or nonscalar training loss at step {step}")
-            loss.backward()
-            grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-            if not bool(torch.isfinite(torch.as_tensor(grad_norm)).item()):
-                raise FloatingPointError(f"Nonfinite gradient norm at step {step}")
-            optimizer.step()
-            train_sampler.advance()
-            if ema_model is not None:
-                with torch.no_grad():
-                    for target,source in zip(ema_model.parameters(),model.parameters()):
-                        target.mul_(ema_decay).add_(source,alpha=1-ema_decay)
-                    for target,source in zip(ema_model.buffers(),model.buffers()):
-                        target.copy_(source)
-            train_event = {"step": step, "split": "train", "epoch": epoch+1,
-                           "batch_in_epoch": batch_number+1,
-                           "batches_per_epoch": train_sampler.batches_per_epoch,
-                           "samples_in_batch": len(batch['counts']),
-                           "epoch_complete": train_sampler.batch_in_epoch == 0}
-            for key, value in losses.items():
-                if isinstance(value, torch.Tensor) and value.numel() == 1:
-                    train_event[key] = float(value.detach().float().item())
-            train_event["grad_norm"] = float(torch.as_tensor(grad_norm).detach().cpu().item())
-            _write_json_line(stream, train_event)
-            progress.set_postfix(
-                loss=f"{train_event['loss']:.4f}",
-                count=f"{train_event['count_loss']:.4f}",
-                denoise=f"{train_event['diffusion_loss']:.4f}", refresh=False)
-            progress.update(1)
+    stream = (metrics_path.open(stream_mode, encoding="utf-8")
+              if is_main else open(os.devnull, "w", encoding="utf-8"))
+    try:
+        with stream, tqdm(
+                total=target_step, initial=start_step,
+                desc=f"Train [{device}]", unit="step", dynamic_ncols=True,
+                mininterval=0.5,
+                disable=args.no_progress or not is_main) as progress:
+            iterator = iter(train_loader)
+            train_module.train()
+            for step in range(start_step + 1, target_step + 1):
+                epoch, batch_number = train_sampler.epoch, train_sampler.batch_in_epoch
+                epoch_label = (f'{epoch+1}/{args.epochs}' if args.epochs is not None
+                               else str(epoch+1))
+                if is_main:
+                    progress.set_description(
+                        f'Train [{device}] epoch {epoch_label}', refresh=False)
+                try:
+                    raw = next(iterator)
+                except StopIteration:
+                    iterator = iter(train_loader)
+                    raw = next(iterator)
+                batch = _to_device(raw, device)
+                optimizer.zero_grad(set_to_none=True)
+                if distributed:
+                    loss = train_module(
+                        batch["features"], batch["points"][:, :max_points],
+                        batch["mask"][:, :max_points], batch["counts"],
+                        generator=diffusion_generator,
+                        **model_geometry_kwargs(batch),
+                    )
+                    losses = train_module.module.last_losses
+                    if losses is None:
+                        raise RuntimeError("DDP training module did not retain its loss dictionary")
+                else:
+                    losses = model.loss(
+                        batch["features"], batch["points"][:, :max_points],
+                        batch["mask"][:, :max_points], batch["counts"],
+                        generator=diffusion_generator,
+                        **model_geometry_kwargs(batch),
+                    )
+                    loss = losses["loss"]
+                if loss.ndim != 0:
+                    raise ValueError(f"Training loss must be scalar at step {step}")
+                if not distributed and not bool(torch.isfinite(loss).item()):
+                    raise FloatingPointError(
+                        f"Nonfinite training loss at step {step}")
+                loss.backward()
+                grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+                if not bool(torch.isfinite(torch.as_tensor(grad_norm)).item()):
+                    raise FloatingPointError(
+                        f"Nonfinite gradient norm at step {step}")
+                if args.warmup_steps:
+                    warmup_scale = min(1.0, step / args.warmup_steps)
+                    for group in optimizer.param_groups:
+                        group["lr"] = args.lr * warmup_scale
+                optimizer.step()
+                train_sampler.advance()
+                if ema_model is not None:
+                    with torch.no_grad():
+                        for target, source in zip(ema_model.parameters(), model.parameters()):
+                            target.mul_(ema_decay).add_(source, alpha=1-ema_decay)
+                        for target, source in zip(ema_model.buffers(), model.buffers()):
+                            target.copy_(source)
 
-            if val_loader is not None and args.eval_every and step % args.eval_every == 0:
-                measured = validation_metrics(validation_model, val_loader, max_points, device,
-                                              args.validation_seed, show_progress=not args.no_progress)
-                event = {"step": step, "split": "val",
-                         "validation_scope": "partial" if partial else "full",
-                         **(measured or {})}
-                _write_json_line(stream, event)
-                if measured and measured.get("selection_score") is not None:
-                    if not partial and math.isfinite(measured["selection_score"]):
-                        if measured["selection_score"] < best_score:
-                            best_score = measured["selection_score"]
-                            save_loss_best(step)
-                last_eval_step = step
-                tqdm.write(f"step {step}: train loss={train_event.get('loss', float('nan')):.6g}; "
-                           f"val={measured}")
+                if is_main:
+                    train_event = {"step": step, "split": "train", "epoch": epoch+1,
+                                   "batch_in_epoch": batch_number+1,
+                                   "batches_per_epoch": train_sampler.batches_per_epoch,
+                                   "samples_in_batch": len(batch['counts']),
+                                   "world_size": world_size,
+                                   "global_batch_size": train_sampler.global_batch_size,
+                                   "epoch_complete": train_sampler.batch_in_epoch == 0}
+                    for key, value in losses.items():
+                        if isinstance(value, torch.Tensor) and value.numel() == 1:
+                            train_event[key] = float(value.detach().float().item())
+                    train_event["grad_norm"] = float(
+                        torch.as_tensor(grad_norm).detach().cpu().item())
+                    _write_json_line(stream, train_event)
+                    progress.set_postfix(
+                        loss=f"{train_event['loss']:.4f}",
+                        count=f"{train_event['count_loss']:.4f}",
+                        denoise=f"{train_event['diffusion_loss']:.4f}", refresh=False)
+                progress.update(1)
 
-            if generation_every and val_data is not None and step % generation_every == 0:
-                from .quality import generation_validation
-                quality = generation_validation(validation_model,val_data,device,
-                    args.generation_eval_samples,args.generation_eval_steps,args.generation_eval_seed,
-                    repeats=args.generation_eval_repeats,cohort_seed=args.generation_eval_cohort_seed)
-                _write_json_line(stream,dict(step=step,split='val_generation',partial=partial,**(quality or {})))
-                consider_generation(step,quality,stream)
-                last_generation_step=step
-                tqdm.write(f"step {step}: generated validation sequence-macro empty-aware F1@10cm={quality['selection_score'] if quality else None}")
+                eval_due = bool(args.eval_every and step % args.eval_every == 0
+                                and val_available)
+                if eval_due:
+                    if is_main and val_loader is not None:
+                        measured = validation_metrics(
+                            validation_model, val_loader, max_points, device,
+                            args.validation_seed, show_progress=not args.no_progress)
+                        event = {"step": step, "split": "val",
+                                 "validation_scope": "partial" if partial else "full",
+                                 **(measured or {})}
+                        _write_json_line(stream, event)
+                        if measured and measured.get("selection_score") is not None:
+                            if not partial and math.isfinite(measured["selection_score"]):
+                                if measured["selection_score"] < best_score:
+                                    best_score = measured["selection_score"]
+                                    save_loss_best(step)
+                        tqdm.write(
+                            f"step {step}: train loss="
+                            f"{train_event.get('loss', float('nan')):.6g}; val={measured}")
+                    last_eval_step = step
+                    if distributed:
+                        dist.barrier()
 
-            if step % args.save_every == 0 or train_sampler.batch_in_epoch == 0:
-                _atomic_torch_save(make_checkpoint(step), output / "last.pt")
+                generation_due = bool(generation_every and val_available
+                                      and step % generation_every == 0)
+                if generation_due:
+                    if is_main and val_data is not None:
+                        from .quality import generation_validation
+                        quality = generation_validation(
+                            validation_model, val_data, device,
+                            args.generation_eval_samples, args.generation_eval_steps,
+                            args.generation_eval_seed,
+                            repeats=args.generation_eval_repeats,
+                            cohort_seed=args.generation_eval_cohort_seed)
+                        _write_json_line(
+                            stream, dict(step=step, split='val_generation',
+                                        partial=partial, **(quality or {})))
+                        consider_generation(step, quality, stream)
+                        tqdm.write(
+                            f"step {step}: generated validation sequence-macro "
+                            f"empty-aware F1@10cm="
+                            f"{quality['selection_score'] if quality else None}")
+                    last_generation_step = step
+                    if distributed:
+                        dist.barrier()
 
-        final_step = target_step
-        if (val_loader is not None and args.eval_every and final_step > start_step
-                and last_eval_step != final_step):
-            measured = validation_metrics(validation_model, val_loader, max_points, device,
-                                          args.validation_seed, show_progress=not args.no_progress)
-            _write_json_line(stream, {
-                "step": final_step, "split": "val",
-                "validation_scope": "partial" if partial else "full",
-                **(measured or {}),
-            })
-            if (measured and measured.get("selection_score") is not None and not partial
-                    and math.isfinite(measured["selection_score"])
-                    and measured["selection_score"] < best_score):
-                best_score = measured["selection_score"]
-                save_loss_best(final_step)
-            tqdm.write(f"step {final_step}: final val={measured}")
-        if generation_every and val_data is not None and final_step > start_step and last_generation_step != final_step:
-            from .quality import generation_validation
-            quality=generation_validation(validation_model,val_data,device,
-                args.generation_eval_samples,args.generation_eval_steps,args.generation_eval_seed,
-                    repeats=args.generation_eval_repeats,cohort_seed=args.generation_eval_cohort_seed)
-            _write_json_line(stream,dict(step=final_step,split='val_generation',partial=partial,**(quality or {})))
-            consider_generation(final_step,quality,stream)
-        _atomic_torch_save(make_checkpoint(final_step), output / "last.pt")
-    print(f"Training stopped at step {target_step}; complete epochs={train_sampler.epoch}, "
-          f"batches into next epoch={train_sampler.batch_in_epoch}; artifacts: {output}")
+                if step % args.save_every == 0 or train_sampler.batch_in_epoch == 0:
+                    if is_main:
+                        _atomic_torch_save(make_checkpoint(step), output / "last.pt")
+
+            final_step = target_step
+            final_eval_due = bool(val_available and args.eval_every
+                                  and final_step > start_step
+                                  and last_eval_step != final_step)
+            if final_eval_due:
+                if is_main and val_loader is not None:
+                    measured = validation_metrics(
+                        validation_model, val_loader, max_points, device,
+                        args.validation_seed, show_progress=not args.no_progress)
+                    _write_json_line(stream, {
+                        "step": final_step, "split": "val",
+                        "validation_scope": "partial" if partial else "full",
+                        **(measured or {}),
+                    })
+                    if (measured and measured.get("selection_score") is not None
+                            and not partial
+                            and math.isfinite(measured["selection_score"])
+                            and measured["selection_score"] < best_score):
+                        best_score = measured["selection_score"]
+                        save_loss_best(final_step)
+                    tqdm.write(f"step {final_step}: final val={measured}")
+                last_eval_step = final_step
+                if distributed:
+                    dist.barrier()
+
+            final_generation_due = bool(generation_every and val_available
+                                        and final_step > start_step
+                                        and last_generation_step != final_step)
+            if final_generation_due:
+                if is_main and val_data is not None:
+                    from .quality import generation_validation
+                    quality = generation_validation(
+                        validation_model, val_data, device,
+                        args.generation_eval_samples, args.generation_eval_steps,
+                        args.generation_eval_seed,
+                        repeats=args.generation_eval_repeats,
+                        cohort_seed=args.generation_eval_cohort_seed)
+                    _write_json_line(
+                        stream, dict(step=final_step, split='val_generation',
+                                    partial=partial, **(quality or {})))
+                    consider_generation(final_step, quality, stream)
+                last_generation_step = final_step
+                if distributed:
+                    dist.barrier()
+
+            if is_main:
+                _atomic_torch_save(make_checkpoint(final_step), output / "last.pt")
+            if distributed:
+                dist.barrier()
+    finally:
+        if distributed and dist.is_initialized():
+            dist.destroy_process_group()
+    if is_main:
+        print(f"Training stopped at step {target_step}; complete epochs={train_sampler.epoch}, "
+              f"batches into next epoch={train_sampler.batch_in_epoch}; artifacts: {output}")
     return 0
 
 
