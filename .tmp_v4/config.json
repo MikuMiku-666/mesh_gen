@@ -1,0 +1,3811 @@
+{
+  "alignment_status": "row_order_pending_confirmation",
+  "arguments": {
+    "architecture": "v4",
+    "batch_size": 16,
+    "blocks": 6,
+    "cache": "data_cache/single_person_v4_visibility_training",
+    "device": "cuda:1",
+    "diffusion_steps": 1000,
+    "ema_decay": 0.999,
+    "epochs": 10,
+    "eval_every": 5000,
+    "generation_eval_cohort_seed": 20261103,
+    "generation_eval_every": 5000,
+    "generation_eval_repeats": 2,
+    "generation_eval_samples": 128,
+    "generation_eval_seed": 20261103,
+    "generation_eval_steps": 50,
+    "generation_keep_best": 3,
+    "heads": 6,
+    "inducing": 32,
+    "lr": 0.0002,
+    "no_progress": false,
+    "num_workers": 4,
+    "output": "runs/single_person_v4_visibility",
+    "resume": null,
+    "save_every": 1000,
+    "seed": 1234,
+    "steps": null,
+    "v3_density_bandwidth_m": null,
+    "v3_density_conditioning": null,
+    "v3_density_weight": null,
+    "v3_local_count_weight": null,
+    "v3_local_radius_m": null,
+    "v3_motion_prior": null,
+    "v3_occupancy_weight": null,
+    "v3_radial_threshold_mps": null,
+    "v3_radial_transition_mps": null,
+    "validation_batch_size": 8,
+    "validation_seed": 20261103,
+    "width": 192
+  },
+  "cache_manifest": {
+    "alignment_status": "row_order_pending_confirmation",
+    "files": [
+      {
+        "file": "../single_person_v1/sequences/fall_fzz_people1_fast_move_backfall_001.npz",
+        "sequence": "fall_fzz_people1_fast_move_backfall_001",
+        "size": 4270532
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/fall_fzz_people1_fast_move_backfall_001.npz",
+        "sequence": "fall_fzz_people1_fast_move_backfall_001",
+        "sha256": "31f12e448e47c2a4673bdc97677e7ba9c626fcbeae3447a051bbfbf7a5f207a9"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/fall_fzz_people1_fast_move_backfall_001.npz",
+        "sequence": "fall_fzz_people1_fast_move_backfall_001",
+        "size": 9111288
+      },
+      {
+        "file": "../single_person_v1/sequences/fall_fzz_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_fzz_people1_fast_move_frontfall_001",
+        "size": 2787582
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/fall_fzz_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_fzz_people1_fast_move_frontfall_001",
+        "sha256": "423e532765d6ef6241b32f51bc5c64c4aec45466a57ced92ce0019c3c7efe400"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/fall_fzz_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_fzz_people1_fast_move_frontfall_001",
+        "size": 7148858
+      },
+      {
+        "file": "../single_person_v1/sequences/fall_fzz_people1_fast_move_sidefall_001.npz",
+        "sequence": "fall_fzz_people1_fast_move_sidefall_001",
+        "size": 3378570
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/fall_fzz_people1_fast_move_sidefall_001.npz",
+        "sequence": "fall_fzz_people1_fast_move_sidefall_001",
+        "sha256": "e545e21ae24abf453aecda59006b1e2ad500998eec5ef37146cdab8ce11d153e"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/fall_fzz_people1_fast_move_sidefall_001.npz",
+        "sequence": "fall_fzz_people1_fast_move_sidefall_001",
+        "size": 7629214
+      },
+      {
+        "file": "../single_person_v1/sequences/fall_ljz_people1_fast_move_backfall_001.npz",
+        "sequence": "fall_ljz_people1_fast_move_backfall_001",
+        "size": 4516470
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/fall_ljz_people1_fast_move_backfall_001.npz",
+        "sequence": "fall_ljz_people1_fast_move_backfall_001",
+        "sha256": "b7376ef369d6f501c693594fc4eb823436d4af31e47fa3eee393ef1f97a23179"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/fall_ljz_people1_fast_move_backfall_001.npz",
+        "sequence": "fall_ljz_people1_fast_move_backfall_001",
+        "size": 9304602
+      },
+      {
+        "file": "../single_person_v1/sequences/fall_ljz_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_ljz_people1_fast_move_frontfall_001",
+        "size": 4117166
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/fall_ljz_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_ljz_people1_fast_move_frontfall_001",
+        "sha256": "44b19e40ec29c431e4f47e665cd63a87fda1712a77fdf69eb04402000805f7b5"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/fall_ljz_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_ljz_people1_fast_move_frontfall_001",
+        "size": 7804954
+      },
+      {
+        "file": "../single_person_v1/sequences/fall_lzh_people1_fast_move_backfall_001.npz",
+        "sequence": "fall_lzh_people1_fast_move_backfall_001",
+        "size": 3775066
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/fall_lzh_people1_fast_move_backfall_001.npz",
+        "sequence": "fall_lzh_people1_fast_move_backfall_001",
+        "sha256": "9ad619ca39b154ce05e9fff55668780f3243c967ab1c27adb14f2331b2de5ac0"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/fall_lzh_people1_fast_move_backfall_001.npz",
+        "sequence": "fall_lzh_people1_fast_move_backfall_001",
+        "size": 8613358
+      },
+      {
+        "file": "../single_person_v1/sequences/fall_lzh_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_lzh_people1_fast_move_frontfall_001",
+        "size": 3377658
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/fall_lzh_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_lzh_people1_fast_move_frontfall_001",
+        "sha256": "daf663dd7e64ceb88356f6025e7bb5c0806b464f50fe613ed337c24fc50d8263"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/fall_lzh_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_lzh_people1_fast_move_frontfall_001",
+        "size": 7980694
+      },
+      {
+        "file": "../single_person_v1/sequences/fall_lzh_people1_fast_move_sidefall_001.npz",
+        "sequence": "fall_lzh_people1_fast_move_sidefall_001",
+        "size": 3659598
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/fall_lzh_people1_fast_move_sidefall_001.npz",
+        "sequence": "fall_lzh_people1_fast_move_sidefall_001",
+        "sha256": "d8250f799c24adf7dcc31e60b4d1eb661ad1a6572e293d6a8f933db036dbbbbc"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/fall_lzh_people1_fast_move_sidefall_001.npz",
+        "sequence": "fall_lzh_people1_fast_move_sidefall_001",
+        "size": 8671938
+      },
+      {
+        "file": "../single_person_v1/sequences/fall_lzy_people1_fast_move_backfall_001.npz",
+        "sequence": "fall_lzy_people1_fast_move_backfall_001",
+        "size": 4510000
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/fall_lzy_people1_fast_move_backfall_001.npz",
+        "sequence": "fall_lzy_people1_fast_move_backfall_001",
+        "sha256": "e2e08df1d6e2b73677185eb069718f768d965960f4fa040ccb9bb764f1ba57a3"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/fall_lzy_people1_fast_move_backfall_001.npz",
+        "sequence": "fall_lzy_people1_fast_move_backfall_001",
+        "size": 9287028
+      },
+      {
+        "file": "../single_person_v1/sequences/fall_lzy_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_lzy_people1_fast_move_frontfall_001",
+        "size": 4325216
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/fall_lzy_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_lzy_people1_fast_move_frontfall_001",
+        "sha256": "466140e2197a53486cb8c56a5514e08fd174b09890329dc87fe1d45bd7c77f8e"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/fall_lzy_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_lzy_people1_fast_move_frontfall_001",
+        "size": 9263596
+      },
+      {
+        "file": "../single_person_v1/sequences/fall_lzy_people1_fast_move_sidefall_001.npz",
+        "sequence": "fall_lzy_people1_fast_move_sidefall_001",
+        "size": 4281552
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/fall_lzy_people1_fast_move_sidefall_001.npz",
+        "sequence": "fall_lzy_people1_fast_move_sidefall_001",
+        "sha256": "bf8109cb866d37f15b6cc68b456a1dd35b8f60c3c3644a6f675478d6a9b47ae0"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/fall_lzy_people1_fast_move_sidefall_001.npz",
+        "sequence": "fall_lzy_people1_fast_move_sidefall_001",
+        "size": 9052708
+      },
+      {
+        "file": "../single_person_v1/sequences/fall_qm_people1_fast_move_backfall_001.npz",
+        "sequence": "fall_qm_people1_fast_move_backfall_001",
+        "size": 3206588
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/fall_qm_people1_fast_move_backfall_001.npz",
+        "sequence": "fall_qm_people1_fast_move_backfall_001",
+        "sha256": "969c1b1092c2c0ff86fc53446d965ea9c4381956c830a225f309aa4347f3318c"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/fall_qm_people1_fast_move_backfall_001.npz",
+        "sequence": "fall_qm_people1_fast_move_backfall_001",
+        "size": 8220872
+      },
+      {
+        "file": "../single_person_v1/sequences/fall_qm_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_qm_people1_fast_move_frontfall_001",
+        "size": 4311046
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/fall_qm_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_qm_people1_fast_move_frontfall_001",
+        "sha256": "ceceb434b1bca6baa6ea071045da0cfd5453616dc5613db9573c9e4ec76aeb60"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/fall_qm_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_qm_people1_fast_move_frontfall_001",
+        "size": 11214310
+      },
+      {
+        "file": "../single_person_v1/sequences/fall_qm_people1_fast_move_sidefall_001.npz",
+        "sequence": "fall_qm_people1_fast_move_sidefall_001",
+        "size": 3308502
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/fall_qm_people1_fast_move_sidefall_001.npz",
+        "sequence": "fall_qm_people1_fast_move_sidefall_001",
+        "sha256": "3bf5427e0b3cb04ed6f6894eaa6c32b9d071a6c7e295bf4af5aedae7d82c5d58"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/fall_qm_people1_fast_move_sidefall_001.npz",
+        "sequence": "fall_qm_people1_fast_move_sidefall_001",
+        "size": 8812530
+      },
+      {
+        "file": "../single_person_v1/sequences/fall_sjy_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_sjy_people1_fast_move_frontfall_001",
+        "size": 5300102
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/fall_sjy_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_sjy_people1_fast_move_frontfall_001",
+        "sha256": "8934d2fae2f64569f52535c9112cf95d5ab1baa99671f49acc200437fb93f00f"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/fall_sjy_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_sjy_people1_fast_move_frontfall_001",
+        "size": 13627806
+      },
+      {
+        "file": "../single_person_v1/sequences/fall_wjz_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_wjz_people1_fast_move_frontfall_001",
+        "size": 3048820
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/fall_wjz_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_wjz_people1_fast_move_frontfall_001",
+        "sha256": "460754976c807b3b16e67e66ea7cc2dbb3c2c158516f5ece00ac2735c797d05f"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/fall_wjz_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_wjz_people1_fast_move_frontfall_001",
+        "size": 7541344
+      },
+      {
+        "file": "../single_person_v1/sequences/fall_zjr_people1_fast_move_backfall_001.npz",
+        "sequence": "fall_zjr_people1_fast_move_backfall_001",
+        "size": 2659154
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/fall_zjr_people1_fast_move_backfall_001.npz",
+        "sequence": "fall_zjr_people1_fast_move_backfall_001",
+        "sha256": "99238d587d660f71a9eea0726f38cbfd75e9f00dcd24dd35901964b7d854927a"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/fall_zjr_people1_fast_move_backfall_001.npz",
+        "sequence": "fall_zjr_people1_fast_move_backfall_001",
+        "size": 6504478
+      },
+      {
+        "file": "../single_person_v1/sequences/fall_zjr_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_zjr_people1_fast_move_frontfall_001",
+        "size": 2584168
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/fall_zjr_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_zjr_people1_fast_move_frontfall_001",
+        "sha256": "93f61101df06a3f61e1050c7ab5d6a6bf8702d10507dbb859d35e1a0284563f0"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/fall_zjr_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_zjr_people1_fast_move_frontfall_001",
+        "size": 6147140
+      },
+      {
+        "file": "../single_person_v1/sequences/fall_zxs_people1_fast_move_backfall_001.npz",
+        "sequence": "fall_zxs_people1_fast_move_backfall_001",
+        "size": 1731936
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/fall_zxs_people1_fast_move_backfall_001.npz",
+        "sequence": "fall_zxs_people1_fast_move_backfall_001",
+        "sha256": "ba4556234e8f36123c45078a9f2b77e0bbf9dd7f7c9955514a80b5323f5eedb5"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/fall_zxs_people1_fast_move_backfall_001.npz",
+        "sequence": "fall_zxs_people1_fast_move_backfall_001",
+        "size": 4764652
+      },
+      {
+        "file": "../single_person_v1/sequences/fall_zxs_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_zxs_people1_fast_move_frontfall_001",
+        "size": 4001160
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/fall_zxs_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_zxs_people1_fast_move_frontfall_001",
+        "sha256": "456deba22ca63f7bce09edc84e777eae13f3b9da6726f431f17992ed20445232"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/fall_zxs_people1_fast_move_frontfall_001.npz",
+        "sequence": "fall_zxs_people1_fast_move_frontfall_001",
+        "size": 10540640
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_fzz_people1_fast_move_bend_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_bend_001",
+        "size": 3824876
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_fzz_people1_fast_move_bend_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_bend_001",
+        "sha256": "2928d1a9890bd7794984599b347306141186a4dd6c6a021decf930e656408979"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_fzz_people1_fast_move_bend_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_bend_001",
+        "size": 8525488
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_fzz_people1_fast_move_boxing_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_boxing_001",
+        "size": 3813060
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_fzz_people1_fast_move_boxing_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_boxing_001",
+        "sha256": "79c307aefd70dea04d9b0c64d1860a1ab6e2ac5909014e86b4b79d79fec01d38"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_fzz_people1_fast_move_boxing_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_boxing_001",
+        "size": 6299448
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_fzz_people1_fast_move_drink_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_drink_001",
+        "size": 2559248
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_fzz_people1_fast_move_drink_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_drink_001",
+        "sha256": "62485ed7f7ba107ac5d677f74fffb5a8710891cdc11546e8b028c220ccd94040"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_fzz_people1_fast_move_drink_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_drink_001",
+        "size": 6498620
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_fzz_people1_fast_move_jogging_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_jogging_001",
+        "size": 3867516
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_fzz_people1_fast_move_jogging_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_jogging_001",
+        "sha256": "0f34685dd1478dc6eb7f4b10cb8ff4a2a7c2a2ec631403923f35363704e45db0"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_fzz_people1_fast_move_jogging_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_jogging_001",
+        "size": 7705368
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_fzz_people1_fast_move_jumpjack_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_jumpjack_001",
+        "size": 4453242
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_fzz_people1_fast_move_jumpjack_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_jumpjack_001",
+        "sha256": "317d77c8a2412d430181c95583fb15a62f5fb551e84001f78fbcaa7b14f9f1e9"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_fzz_people1_fast_move_jumpjack_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_jumpjack_001",
+        "size": 7301166
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_fzz_people1_fast_move_lie_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_lie_001",
+        "size": 4784148
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_fzz_people1_fast_move_lie_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_lie_001",
+        "sha256": "93ecac39008d3839ae2445fa7f278bbf7c3b6d92150a764cedca8af850ac89ef"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_fzz_people1_fast_move_lie_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_lie_001",
+        "size": 10107148
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_fzz_people1_fast_move_sit_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_sit_001",
+        "size": 3241918
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_fzz_people1_fast_move_sit_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_sit_001",
+        "sha256": "3168df8065e4cd07f5c225a785ddfcc8b482a67fff9ed14be6dd271dd1688e93"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_fzz_people1_fast_move_sit_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_sit_001",
+        "size": 7383178
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_fzz_people1_fast_move_squart_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_squart_001",
+        "size": 3220252
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_fzz_people1_fast_move_squart_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_squart_001",
+        "sha256": "b274311852f70474abd182218868f6a2845ee0592aabc2d97550edee1a3b95c0"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_fzz_people1_fast_move_squart_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_squart_001",
+        "size": 7963120
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_fzz_people1_fast_move_sweeping_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_sweeping_001",
+        "size": 3319356
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_fzz_people1_fast_move_sweeping_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_sweeping_001",
+        "sha256": "49385b5831c1f21c13a56465b7a16376d2b0f16f5d98352b2559eb2fd61413f0"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_fzz_people1_fast_move_sweeping_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_sweeping_001",
+        "size": 7353888
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_fzz_people1_fast_move_walking_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_walking_001",
+        "size": 3420176
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_fzz_people1_fast_move_walking_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_walking_001",
+        "sha256": "e0206b03991dd023d7d02c17b6903eabba16d7cfeaf42195a966144c2fad30dd"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_fzz_people1_fast_move_walking_001.npz",
+        "sequence": "normal_fzz_people1_fast_move_walking_001",
+        "size": 7107852
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_jcq_people1_fast_move_drink_001.npz",
+        "sequence": "normal_jcq_people1_fast_move_drink_001",
+        "size": 4460802
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_jcq_people1_fast_move_drink_001.npz",
+        "sequence": "normal_jcq_people1_fast_move_drink_001",
+        "sha256": "7fc7291759646e52c0f1c528d9ec463845b945fb2d283b96056ff5fac586dd10"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_jcq_people1_fast_move_drink_001.npz",
+        "sequence": "normal_jcq_people1_fast_move_drink_001",
+        "size": 10757386
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_jcq_people1_fast_move_sit_001.npz",
+        "sequence": "normal_jcq_people1_fast_move_sit_001",
+        "size": 3052174
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_jcq_people1_fast_move_sit_001.npz",
+        "sequence": "normal_jcq_people1_fast_move_sit_001",
+        "sha256": "5b8bbdedd17bac4e073a5530d805f5a5b44fa7e1ccc427b020e1b49496cb4dfd"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_jcq_people1_fast_move_sit_001.npz",
+        "sequence": "normal_jcq_people1_fast_move_sit_001",
+        "size": 7687794
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_jcq_people1_fast_move_walking_001.npz",
+        "sequence": "normal_jcq_people1_fast_move_walking_001",
+        "size": 3121686
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_jcq_people1_fast_move_walking_001.npz",
+        "sequence": "normal_jcq_people1_fast_move_walking_001",
+        "sha256": "b5ab0a488abc088ebfd196c876e005de761e23f2eff0cedb52bb26d9e3995aca"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_jcq_people1_fast_move_walking_001.npz",
+        "sequence": "normal_jcq_people1_fast_move_walking_001",
+        "size": 7359746
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_jcq_people1_fast_move_waving_001.npz",
+        "sequence": "normal_jcq_people1_fast_move_waving_001",
+        "size": 4847680
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_jcq_people1_fast_move_waving_001.npz",
+        "sequence": "normal_jcq_people1_fast_move_waving_001",
+        "sha256": "405f1295d1ddbc0063fc429f924b02d8c36f22fa1c06c74518c5db923c59b8ea"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_jcq_people1_fast_move_waving_001.npz",
+        "sequence": "normal_jcq_people1_fast_move_waving_001",
+        "size": 9931408
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_ljz_people1_fast_move_sit_001.npz",
+        "sequence": "normal_ljz_people1_fast_move_sit_001",
+        "size": 3615768
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_ljz_people1_fast_move_sit_001.npz",
+        "sequence": "normal_ljz_people1_fast_move_sit_001",
+        "sha256": "f90c712b2805a7f4bda2e1ad1676cef3d9cf3994445f65c240cb6685f971162e"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_ljz_people1_fast_move_sit_001.npz",
+        "sequence": "normal_ljz_people1_fast_move_sit_001",
+        "size": 7365604
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzh_people1_fast_move_bend_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_bend_001",
+        "size": 3743656
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzh_people1_fast_move_bend_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_bend_001",
+        "sha256": "2499d4c1ca8ff11aab4a2f8db2d3c5b9d493a5cb34d2879a5584fea87d4b801a"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzh_people1_fast_move_bend_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_bend_001",
+        "size": 8607500
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzh_people1_fast_move_boxing_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_boxing_001",
+        "size": 5482828
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzh_people1_fast_move_boxing_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_boxing_001",
+        "sha256": "38d403b2495929af29641dcf795d1b8608ba19026b0f05aa3d5013f7396d64d9"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzh_people1_fast_move_boxing_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_boxing_001",
+        "size": 8607500
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzh_people1_fast_move_drink_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_drink_001",
+        "size": 4139208
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzh_people1_fast_move_drink_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_drink_001",
+        "sha256": "9f43827323009f74162bad2c2483dfbb7e4de7f7480347afe51e803210e4deb8"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzh_people1_fast_move_drink_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_drink_001",
+        "size": 7974836
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzh_people1_fast_move_gym_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_gym_001",
+        "size": 4806108
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzh_people1_fast_move_gym_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_gym_001",
+        "sha256": "bf31bb028463da9da387a527b7fb0685a487af8737b9eae59ebad432af2b7154"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzh_people1_fast_move_gym_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_gym_001",
+        "size": 8361464
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzh_people1_fast_move_jogging_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_jogging_001",
+        "size": 3496214
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzh_people1_fast_move_jogging_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_jogging_001",
+        "sha256": "5bcd53d095b11d77d8ca72919e46afa929c9b3f12f934b2a5df68faebb677de2"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzh_people1_fast_move_jogging_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_jogging_001",
+        "size": 7734658
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzh_people1_fast_move_jumpjack_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_jumpjack_001",
+        "size": 7527760
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzh_people1_fast_move_jumpjack_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_jumpjack_001",
+        "sha256": "ee5922efaf1ef529804162181ea4dbca9204c65a404e2cce282d99c5dad1d73c"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzh_people1_fast_move_jumpjack_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_jumpjack_001",
+        "size": 7916256
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzh_people1_fast_move_sit_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_sit_001",
+        "size": 2582866
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzh_people1_fast_move_sit_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_sit_001",
+        "sha256": "42b73d0350f65d51f0e26e9d1ba8c4a3a3e104046a4a4586011aec572f0d6526"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzh_people1_fast_move_sit_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_sit_001",
+        "size": 5450038
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzh_people1_fast_move_situp_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_situp_001",
+        "size": 3494348
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzh_people1_fast_move_situp_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_situp_001",
+        "sha256": "ea726e760157633b165208025ab2d3ea7c882d7020d1987b38378d4459583c64"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzh_people1_fast_move_situp_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_situp_001",
+        "size": 8548920
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzh_people1_fast_move_squart_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_squart_001",
+        "size": 3043090
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzh_people1_fast_move_squart_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_squart_001",
+        "sha256": "d613128ded8ce872d995c7edc81debbe63e1431cbf882086025af72fb880585f"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzh_people1_fast_move_squart_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_squart_001",
+        "size": 8168150
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzh_people1_fast_move_sweeping_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_sweeping_001",
+        "size": 3861486
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzh_people1_fast_move_sweeping_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_sweeping_001",
+        "sha256": "2b8c77024948cf5976b3b789015c3a024ba89defec04942ccde02814b05448c7"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzh_people1_fast_move_sweeping_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_sweeping_001",
+        "size": 8062706
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzh_people1_fast_move_walking_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_walking_001",
+        "size": 1995772
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzh_people1_fast_move_walking_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_walking_001",
+        "sha256": "155e2b43f3f5f8e8c75b995743e82bfe367d2a3e09b55d76d4d162e788cfa54a"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzh_people1_fast_move_walking_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_walking_001",
+        "size": 5034120
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzh_people1_fast_move_waving_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_waving_001",
+        "size": 3996424
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzh_people1_fast_move_waving_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_waving_001",
+        "sha256": "16501bc09392d5b248661b3a24ea79b939e08174d28c6622e91408623707bb29"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzh_people1_fast_move_waving_001.npz",
+        "sequence": "normal_lzh_people1_fast_move_waving_001",
+        "size": 5373884
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_backwalk_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_backwalk_001",
+        "size": 3896980
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_backwalk_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_backwalk_001",
+        "sha256": "f998e4a2b9986600217eddff552e11277b4be40ba733190569b96671d6fb49ee"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_backwalk_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_backwalk_001",
+        "size": 9017560
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_backwalk_003.npz",
+        "sequence": "normal_lzy_people1_fast_move_backwalk_003",
+        "size": 9651580
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_backwalk_003.npz",
+        "sequence": "normal_lzy_people1_fast_move_backwalk_003",
+        "sha256": "9f8fd1f777d63cd9159701346e03a3d41b021132b3e80d2ac894db124704624f"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_backwalk_003.npz",
+        "sequence": "normal_lzy_people1_fast_move_backwalk_003",
+        "size": 22397232
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_bend_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_bend_001",
+        "size": 3978102
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_bend_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_bend_001",
+        "sha256": "34473c7ace7db473107b940f506162bcc117d1edfbbc0fa9125308f249d1017e"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_bend_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_bend_001",
+        "size": 9023418
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_bend_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_bend_002",
+        "size": 5670242
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_bend_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_bend_002",
+        "sha256": "afdc5cfce6fd19702262cc32385b6dc8703c98286e790f4221649bb11cba4a9f"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_bend_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_bend_002",
+        "size": 12374194
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_boxing_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_boxing_001",
+        "size": 5088074
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_boxing_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_boxing_001",
+        "sha256": "acb53fb9743edd39a0a34dd6673cc649c0d6d4c38f883f38447463e8df561b15"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_boxing_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_boxing_001",
+        "size": 8941406
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_boxing_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_boxing_002",
+        "size": 8077660
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_boxing_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_boxing_002",
+        "sha256": "ea59f2944dc771978c927cbb4da6f40d24d066ebd8b3bb5fb9d4cb0bc7de27f4"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_boxing_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_boxing_002",
+        "size": 12251176
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_drink_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_drink_001",
+        "size": 4342776
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_drink_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_drink_001",
+        "sha256": "40853e178ea4f82062765de91124ad14699ac9bc9d38cdb1a15ca00a96e46fad"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_drink_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_drink_001",
+        "size": 9146436
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_drink_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_drink_002",
+        "size": 6148380
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_drink_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_drink_002",
+        "sha256": "b4dc703d757d9d35a1f5931286b8a83bc083e54a1b469fa781ec21fe0f59ec79"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_drink_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_drink_002",
+        "size": 12743248
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_front-leg-stretch_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_front-leg-stretch_001",
+        "size": 3750232
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_front-leg-stretch_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_front-leg-stretch_001",
+        "sha256": "c5e86ab4f2a7c73307b9f757bc73e7b3893f40c75d8c4adbec602578db735056"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_front-leg-stretch_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_front-leg-stretch_001",
+        "size": 8958980
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_goose-step_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_goose-step_001",
+        "size": 3901692
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_goose-step_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_goose-step_001",
+        "sha256": "a4cae4c0283ef79e759c45f6c84de16fd8aa5cc5570d5d106732af9b06e1d43c"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_goose-step_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_goose-step_001",
+        "size": 9040992
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_goose-step_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_goose-step_002",
+        "size": 5833718
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_goose-step_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_goose-step_002",
+        "sha256": "13d94b1862292e4eba8e880df8b79dfefdf3a3ed4f04ba7bb09170a50cdd9ada"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_goose-step_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_goose-step_002",
+        "size": 12186738
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_goose-step_003.npz",
+        "sequence": "normal_lzy_people1_fast_move_goose-step_003",
+        "size": 13500156
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_goose-step_003.npz",
+        "sequence": "normal_lzy_people1_fast_move_goose-step_003",
+        "sha256": "b2714239a5bad2b7a20290596d40a422d8f14e390f160902ece3ee82b299085e"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_goose-step_003.npz",
+        "sequence": "normal_lzy_people1_fast_move_goose-step_003",
+        "size": 21764568
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_gym_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_gym_001",
+        "size": 5580890
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_gym_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_gym_001",
+        "sha256": "9153cf738743bd27438d79f418490ab233bbcd3fc52f04c1418f5248730ffa4a"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_gym_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_gym_001",
+        "size": 8953122
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_jogging_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_jogging_001",
+        "size": 4449808
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_jogging_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_jogging_001",
+        "sha256": "e54789195d9587b618711ec81115055193852855b78ae499d410f17abf873669"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_jogging_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_jogging_001",
+        "size": 8982412
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_jogging_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_jogging_002",
+        "size": 5928044
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_jogging_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_jogging_002",
+        "sha256": "3b8113c1fa92d4f51b21f621ec6065c5e393819c38ac85f8ca9417714d5ef641"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_jogging_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_jogging_002",
+        "size": 12438632
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_jumpjack_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_jumpjack_001",
+        "size": 8530744
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_jumpjack_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_jumpjack_001",
+        "sha256": "0d2af440d508e3b11bfb3608865428a797f016291b5fc417e6d3b6596baad17b"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_jumpjack_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_jumpjack_001",
+        "size": 8970696
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_jumpjack_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_jumpjack_002",
+        "size": 9864440
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_jumpjack_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_jumpjack_002",
+        "sha256": "b9d9126bf35681b7bfc79eae371410ca25c503c04c6238d0967d03ff41480ff6"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_jumpjack_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_jumpjack_002",
+        "size": 12192596
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_lie_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_lie_001",
+        "size": 4955670
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_lie_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_lie_001",
+        "sha256": "cf9f299a932b881574763acec00257e995a2a99e810228b2bd2bcb16be6188c8"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_lie_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_lie_001",
+        "size": 8999986
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_lie_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_lie_002",
+        "size": 6017420
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_lie_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_lie_002",
+        "sha256": "545150c492b31da3c9239a9306d5a4b10ca18a6b5b152fbd904c34247a9af7b1"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_lie_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_lie_002",
+        "size": 12883840
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_side-leg-stretch_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_side-leg-stretch_001",
+        "size": 3762288
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_side-leg-stretch_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_side-leg-stretch_001",
+        "sha256": "1220e3a54f464fbb7a54bf3ba9beb4fed03894adcea688e8dc70bd3e4a9bbed4"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_side-leg-stretch_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_side-leg-stretch_001",
+        "size": 9052708
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_sidebend_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_sidebend_001",
+        "size": 5180394
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_sidebend_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_sidebend_001",
+        "sha256": "43f9e5516ccbd9fef63bd6ae85a597c2434158a556f9026028a65953621afeb7"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_sidebend_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_sidebend_001",
+        "size": 8941406
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_sidebend_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_sidebend_002",
+        "size": 9800066
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_sidebend_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_sidebend_002",
+        "sha256": "9d4513159faabeedfe80fcb7988c9b2e0bf8592e57808e3455e52b9cef8a73ee"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_sidebend_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_sidebend_002",
+        "size": 12737390
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_sidewalk_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_sidewalk_001",
+        "size": 3517974
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_sidewalk_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_sidewalk_001",
+        "sha256": "8aa0df8f9f4f18776c8ea0b1b5c3c6ed5da605c632de52ff9c2b744796820821"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_sidewalk_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_sidewalk_001",
+        "size": 9117146
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_sit_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_sit_002",
+        "size": 5396702
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_sit_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_sit_002",
+        "sha256": "b9fe6659e166df8b7a0d49835c873fb420e455194d4e9f84035d92f9d5c004e3"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_sit_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_sit_002",
+        "size": 12010998
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_sit_004.npz",
+        "sequence": "normal_lzy_people1_fast_move_sit_004",
+        "size": 3933566
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_sit_004.npz",
+        "sequence": "normal_lzy_people1_fast_move_sit_004",
+        "sha256": "1d805c2ab16e02912bd08ad48fcf8bf5390df484d3f893a910889672e29a8cdf"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_sit_004.npz",
+        "sequence": "normal_lzy_people1_fast_move_sit_004",
+        "size": 9023418
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_situp_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_situp_001",
+        "size": 4313986
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_situp_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_situp_001",
+        "sha256": "84feac4abd0bc18515871ce30ddb74b640a31dc733c11049adac9273e66402bf"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_situp_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_situp_001",
+        "size": 8988270
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_situp_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_situp_002",
+        "size": 6428270
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_situp_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_situp_002",
+        "sha256": "78f256381bd24f6be55fa19ba1175df75c58960f366a6d2df38dec307c37c204"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_situp_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_situp_002",
+        "size": 12889698
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_squart_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_squart_001",
+        "size": 3586248
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_squart_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_squart_001",
+        "sha256": "209217ab4bda29f1335af361a72ea77286fe3f932f35d7216d77033a91a4786a"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_squart_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_squart_001",
+        "size": 7389036
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_squart_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_squart_002",
+        "size": 5659106
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_squart_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_squart_002",
+        "sha256": "4cf368a20c1ca74991106f04cd4e0dfdc7d100ba6128401f1c8908956d903a99"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_squart_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_squart_002",
+        "size": 12655378
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_sweeping_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_sweeping_001",
+        "size": 4126118
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_sweeping_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_sweeping_001",
+        "sha256": "014511ff246dc16d8b7a9c61476cfc89337fd805e645719327f265510b142448"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_sweeping_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_sweeping_001",
+        "size": 9117146
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_sweeping_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_sweeping_002",
+        "size": 5326096
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_sweeping_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_sweeping_002",
+        "sha256": "96b8a0ae1c40d0f1d940b30da44e324e820a92070991cdbaf6310ebfd8748367"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_sweeping_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_sweeping_002",
+        "size": 12555792
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_walking_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_walking_001",
+        "size": 3280376
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_walking_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_walking_001",
+        "sha256": "2dfc14380064131a207496bc803f49ec0d285f77faa62ed7396127f7c95c0d7b"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_walking_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_walking_001",
+        "size": 9005844
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_walking_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_walking_002",
+        "size": 5009704
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_walking_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_walking_002",
+        "sha256": "6150d9730607ca6962c636389f47fc9b2a4048013beca1e4f22e76d918b7babf"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_walking_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_walking_002",
+        "size": 12649520
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_waving_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_waving_001",
+        "size": 5572814
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_waving_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_waving_001",
+        "sha256": "1e9e0229d8b1fac3e048cd2a108442f45a872539c8bffea25906069fc6df722c"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_waving_001.npz",
+        "sequence": "normal_lzy_people1_fast_move_waving_001",
+        "size": 9081998
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_waving_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_waving_002",
+        "size": 8268338
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_waving_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_waving_002",
+        "sha256": "ca34e98ef0e2724728158f9574e9a8405bb29a34bf3838b449889f6809dbdcb1"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_waving_002.npz",
+        "sequence": "normal_lzy_people1_fast_move_waving_002",
+        "size": 14658814
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_lzy_people1_fast_move_waving_003.npz",
+        "sequence": "normal_lzy_people1_fast_move_waving_003",
+        "size": 9894336
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_lzy_people1_fast_move_waving_003.npz",
+        "sequence": "normal_lzy_people1_fast_move_waving_003",
+        "sha256": "cb23c280b54c3ccfae55daa4a839925caa73395c0bf2b9314fc7309e64cb1c3b"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_lzy_people1_fast_move_waving_003.npz",
+        "sequence": "normal_lzy_people1_fast_move_waving_003",
+        "size": 13926564
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_backwalk_001.npz",
+        "sequence": "normal_qm_people1_fast_move_backwalk_001",
+        "size": 3057284
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_backwalk_001.npz",
+        "sequence": "normal_qm_people1_fast_move_backwalk_001",
+        "sha256": "043a4ff4db03125dd6fc5f7f8c2c44cd5a2ac2a36dfa1ab5760fd45c17c512c4"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_backwalk_001.npz",
+        "sequence": "normal_qm_people1_fast_move_backwalk_001",
+        "size": 9134720
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_backwalk_003.npz",
+        "sequence": "normal_qm_people1_fast_move_backwalk_003",
+        "size": 6849558
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_backwalk_003.npz",
+        "sequence": "normal_qm_people1_fast_move_backwalk_003",
+        "sha256": "6d847f0908098211747c72365e7faffbe144e1a5053e7a9a8c9c1096bd4277f7"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_backwalk_003.npz",
+        "sequence": "normal_qm_people1_fast_move_backwalk_003",
+        "size": 16474794
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_bend_001.npz",
+        "sequence": "normal_qm_people1_fast_move_bend_001",
+        "size": 3293100
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_bend_001.npz",
+        "sequence": "normal_qm_people1_fast_move_bend_001",
+        "sha256": "d9ff9acf074b57ce75d18941e2b7be42b6c6186348c0cce91ed85e02e21b4927"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_bend_001.npz",
+        "sequence": "normal_qm_people1_fast_move_bend_001",
+        "size": 8806672
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_bend_002.npz",
+        "sequence": "normal_qm_people1_fast_move_bend_002",
+        "size": 4223824
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_bend_002.npz",
+        "sequence": "normal_qm_people1_fast_move_bend_002",
+        "sha256": "489948bffd66bfc104ddb41e4bf0f9cef337e479a5c29287e40cefa0c9b0225b"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_bend_002.npz",
+        "sequence": "normal_qm_people1_fast_move_bend_002",
+        "size": 12391768
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_bend_003.npz",
+        "sequence": "normal_qm_people1_fast_move_bend_003",
+        "size": 5891062
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_bend_003.npz",
+        "sequence": "normal_qm_people1_fast_move_bend_003",
+        "sha256": "9b397a7c07dad22c96c68f1f1513224d7fe050d8b7ee4488e248c584d50ee0e9"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_bend_003.npz",
+        "sequence": "normal_qm_people1_fast_move_bend_003",
+        "size": 13838694
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_boxing_001.npz",
+        "sequence": "normal_qm_people1_fast_move_boxing_001",
+        "size": 4556210
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_boxing_001.npz",
+        "sequence": "normal_qm_people1_fast_move_boxing_001",
+        "sha256": "4e90abca3157245cd09c85e2c8569cfa325b0e170c1a4a2beefc365033cdbb1e"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_boxing_001.npz",
+        "sequence": "normal_qm_people1_fast_move_boxing_001",
+        "size": 8894542
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_boxing_002.npz",
+        "sequence": "normal_qm_people1_fast_move_boxing_002",
+        "size": 5882792
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_boxing_002.npz",
+        "sequence": "normal_qm_people1_fast_move_boxing_002",
+        "sha256": "8112c7742c4784b0aa3251f1bf63180ddb95bc8867f4bf423704c6959fa11ca8"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_boxing_002.npz",
+        "sequence": "normal_qm_people1_fast_move_boxing_002",
+        "size": 10247740
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_drink_001.npz",
+        "sequence": "normal_qm_people1_fast_move_drink_001",
+        "size": 3376318
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_drink_001.npz",
+        "sequence": "normal_qm_people1_fast_move_drink_001",
+        "sha256": "1c1ed171a783a7bc927880847cd76a897ffa6b8172ec93f9fd694f61733f44e7"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_drink_001.npz",
+        "sequence": "normal_qm_people1_fast_move_drink_001",
+        "size": 9374898
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_drink_002.npz",
+        "sequence": "normal_qm_people1_fast_move_drink_002",
+        "size": 4956756
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_drink_002.npz",
+        "sequence": "normal_qm_people1_fast_move_drink_002",
+        "sha256": "68e7e84102b6bc309efbf346de51d22fdc3f64e5c38044225a8eb52147960338"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_drink_002.npz",
+        "sequence": "normal_qm_people1_fast_move_drink_002",
+        "size": 12380052
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_front-leg-stretch_001.npz",
+        "sequence": "normal_qm_people1_fast_move_front-leg-stretch_001",
+        "size": 3526740
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_front-leg-stretch_001.npz",
+        "sequence": "normal_qm_people1_fast_move_front-leg-stretch_001",
+        "sha256": "42eb55c6a92d137171d9dcdf72bf8f2c6be36ade269df01cdfd256698b236f27"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_front-leg-stretch_001.npz",
+        "sequence": "normal_qm_people1_fast_move_front-leg-stretch_001",
+        "size": 9158152
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_front-leg-stretch_002.npz",
+        "sequence": "normal_qm_people1_fast_move_front-leg-stretch_002",
+        "size": 3796320
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_front-leg-stretch_002.npz",
+        "sequence": "normal_qm_people1_fast_move_front-leg-stretch_002",
+        "sha256": "a6f9f6071a1b25db95c4af8741b5f9284cd42f8654872396d1563f855f708b62"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_front-leg-stretch_002.npz",
+        "sequence": "normal_qm_people1_fast_move_front-leg-stretch_002",
+        "size": 11337328
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_front-leg-stretch_003.npz",
+        "sequence": "normal_qm_people1_fast_move_front-leg-stretch_003",
+        "size": 6473160
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_front-leg-stretch_003.npz",
+        "sequence": "normal_qm_people1_fast_move_front-leg-stretch_003",
+        "sha256": "032bb77b8425b511ec1a1d6b9ea42df2568e16bd80df821c9c3fef27e2d1d6a9"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_front-leg-stretch_003.npz",
+        "sequence": "normal_qm_people1_fast_move_front-leg-stretch_003",
+        "size": 11677092
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_goose-step_001.npz",
+        "sequence": "normal_qm_people1_fast_move_goose-step_001",
+        "size": 4584368
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_goose-step_001.npz",
+        "sequence": "normal_qm_people1_fast_move_goose-step_001",
+        "sha256": "8d9e045b856c66f6aa9267d7713508b8c2bf8883e72b131e6700e5181a69e92e"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_goose-step_001.npz",
+        "sequence": "normal_qm_people1_fast_move_goose-step_001",
+        "size": 11548216
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_goose-step_002.npz",
+        "sequence": "normal_qm_people1_fast_move_goose-step_002",
+        "size": 6319904
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_goose-step_002.npz",
+        "sequence": "normal_qm_people1_fast_move_goose-step_002",
+        "sha256": "8a0628691f49dd7375de06dfd0bec9132b9d00893781ad9eb0f79ade3989775b"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_goose-step_002.npz",
+        "sequence": "normal_qm_people1_fast_move_goose-step_002",
+        "size": 18437224
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_goose-step_003.npz",
+        "sequence": "normal_qm_people1_fast_move_goose-step_003",
+        "size": 10114302
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_goose-step_003.npz",
+        "sequence": "normal_qm_people1_fast_move_goose-step_003",
+        "sha256": "196f423be6591d0229c2e63da800f479ee2bced6ed4d9dd529ec37006206ec97"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_goose-step_003.npz",
+        "sequence": "normal_qm_people1_fast_move_goose-step_003",
+        "size": 17927578
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_gym_001.npz",
+        "sequence": "normal_qm_people1_fast_move_gym_001",
+        "size": 4753072
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_gym_001.npz",
+        "sequence": "normal_qm_people1_fast_move_gym_001",
+        "sha256": "bd14a3f6b0aabaa761ce20549ea9bb5709b0f4fd8e7f6bfd79bfb659905c4e29"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_gym_001.npz",
+        "sequence": "normal_qm_people1_fast_move_gym_001",
+        "size": 9029276
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_jogging_001.npz",
+        "sequence": "normal_qm_people1_fast_move_jogging_001",
+        "size": 3438722
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_jogging_001.npz",
+        "sequence": "normal_qm_people1_fast_move_jogging_001",
+        "sha256": "5ae2889f63fb643a1e0b55c9020c2c1eacd4e17fbb2b0540bf83eb1e05462521"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_jogging_001.npz",
+        "sequence": "normal_qm_people1_fast_move_jogging_001",
+        "size": 8917974
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_jogging_002.npz",
+        "sequence": "normal_qm_people1_fast_move_jogging_002",
+        "size": 5913750
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_jogging_002.npz",
+        "sequence": "normal_qm_people1_fast_move_jogging_002",
+        "sha256": "02f769e8401752de31ce2299a6d0cfd4acee002369f906a20f1f30901e5db22e"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_jogging_002.npz",
+        "sequence": "normal_qm_people1_fast_move_jogging_002",
+        "size": 12561650
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_jumping-rope_001.npz",
+        "sequence": "normal_qm_people1_fast_move_jumping-rope_001",
+        "size": 6008046
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_jumping-rope_001.npz",
+        "sequence": "normal_qm_people1_fast_move_jumping-rope_001",
+        "sha256": "6881ac8d5dbdbb467cc511cb7ab5358c7742796b935d337cdf691a553492b10d"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_jumping-rope_001.npz",
+        "sequence": "normal_qm_people1_fast_move_jumping-rope_001",
+        "size": 8074422
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_jumpjack_001.npz",
+        "sequence": "normal_qm_people1_fast_move_jumpjack_001",
+        "size": 5430970
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_jumpjack_001.npz",
+        "sequence": "normal_qm_people1_fast_move_jumpjack_001",
+        "sha256": "e7fbf8603ec229ad807fbb0a4926ec7bcbbcd5e90e62f9fb1bcd97ce63a84b27"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_jumpjack_001.npz",
+        "sequence": "normal_qm_people1_fast_move_jumpjack_001",
+        "size": 7687794
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_jumpjack_002.npz",
+        "sequence": "normal_qm_people1_fast_move_jumpjack_002",
+        "size": 10901556
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_jumpjack_002.npz",
+        "sequence": "normal_qm_people1_fast_move_jumpjack_002",
+        "sha256": "3559a1c7aaa48757b2a9a3a17be7bdf15be6c7730f0c06e2089374baeb52dd92"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_jumpjack_002.npz",
+        "sequence": "normal_qm_people1_fast_move_jumpjack_002",
+        "size": 11969992
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_lie_001.npz",
+        "sequence": "normal_qm_people1_fast_move_lie_001",
+        "size": 4601674
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_lie_001.npz",
+        "sequence": "normal_qm_people1_fast_move_lie_001",
+        "sha256": "78b2b33a93cf04252555c5b080a5117c5f1135826312cbf06e567fd41ec030da"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_lie_001.npz",
+        "sequence": "normal_qm_people1_fast_move_lie_001",
+        "size": 10288746
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_lie_002.npz",
+        "sequence": "normal_qm_people1_fast_move_lie_002",
+        "size": 6183770
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_lie_002.npz",
+        "sequence": "normal_qm_people1_fast_move_lie_002",
+        "sha256": "cc722314cb154946e79a48d05a9428764ed7da6d3aaecb177a9db1fb198e02b7"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_lie_002.npz",
+        "sequence": "normal_qm_people1_fast_move_lie_002",
+        "size": 14213606
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_lie_003.npz",
+        "sequence": "normal_qm_people1_fast_move_lie_003",
+        "size": 5148064
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_lie_003.npz",
+        "sequence": "normal_qm_people1_fast_move_lie_003",
+        "sha256": "67a725d558f9c67ef7f41a4e18ff2b2d455acd790bb222af403de0ffb9a98c7b"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_lie_003.npz",
+        "sequence": "normal_qm_people1_fast_move_lie_003",
+        "size": 14172600
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_side-leg-stretch_001.npz",
+        "sequence": "normal_qm_people1_fast_move_side-leg-stretch_001",
+        "size": 4158908
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_side-leg-stretch_001.npz",
+        "sequence": "normal_qm_people1_fast_move_side-leg-stretch_001",
+        "sha256": "38aeeb0179a3485d728109cfdc20d07c60ddbaf3da00879863caa950c3546a94"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_side-leg-stretch_001.npz",
+        "sequence": "normal_qm_people1_fast_move_side-leg-stretch_001",
+        "size": 11067860
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_sidebend_001.npz",
+        "sequence": "normal_qm_people1_fast_move_sidebend_001",
+        "size": 5851418
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_sidebend_001.npz",
+        "sequence": "normal_qm_people1_fast_move_sidebend_001",
+        "sha256": "ad049c9f747242944a6b010ae7cae673178f8a446932847ac78e5b96fb55c1ae"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_sidebend_001.npz",
+        "sequence": "normal_qm_people1_fast_move_sidebend_001",
+        "size": 11846974
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_sidebend_002.npz",
+        "sequence": "normal_qm_people1_fast_move_sidebend_002",
+        "size": 6749472
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_sidebend_002.npz",
+        "sequence": "normal_qm_people1_fast_move_sidebend_002",
+        "sha256": "7cee74b2856e6dcf92b1fc0e981a3547718a887ea24aa2acdbd8eb59a30bbaee"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_sidebend_002.npz",
+        "sequence": "normal_qm_people1_fast_move_sidebend_002",
+        "size": 12098868
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_sidebend_003.npz",
+        "sequence": "normal_qm_people1_fast_move_sidebend_003",
+        "size": 6992918
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_sidebend_003.npz",
+        "sequence": "normal_qm_people1_fast_move_sidebend_003",
+        "sha256": "0e3ea477e06d6873572ad7a0bf95b8ff153b16307f24e5e219bd3902b876ac4f"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_sidebend_003.npz",
+        "sequence": "normal_qm_people1_fast_move_sidebend_003",
+        "size": 12819402
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_sidewalk_001.npz",
+        "sequence": "normal_qm_people1_fast_move_sidewalk_001",
+        "size": 2134386
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_sidewalk_001.npz",
+        "sequence": "normal_qm_people1_fast_move_sidewalk_001",
+        "sha256": "35899fd55eb5232393d696edf266f530c5c57c76013e78ce5a163a85ddd9c17d"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_sidewalk_001.npz",
+        "sequence": "normal_qm_people1_fast_move_sidewalk_001",
+        "size": 7066846
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_sit_001.npz",
+        "sequence": "normal_qm_people1_fast_move_sit_001",
+        "size": 3810246
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_sit_001.npz",
+        "sequence": "normal_qm_people1_fast_move_sit_001",
+        "sha256": "81d20b5ef2cc7381ff0d881fd037899c0cb5227f02b6db8ec1bc668cc50c1de3"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_sit_001.npz",
+        "sequence": "normal_qm_people1_fast_move_sit_001",
+        "size": 9902118
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_sit_002.npz",
+        "sequence": "normal_qm_people1_fast_move_sit_002",
+        "size": 4839618
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_sit_002.npz",
+        "sequence": "normal_qm_people1_fast_move_sit_002",
+        "sha256": "339f3f5b105792eb38c232612e99c1b41e842be08998b2c73c5a9f0a02d83c93"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_sit_002.npz",
+        "sequence": "normal_qm_people1_fast_move_sit_002",
+        "size": 12421058
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_sit_003.npz",
+        "sequence": "normal_qm_people1_fast_move_sit_003",
+        "size": 5501964
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_sit_003.npz",
+        "sequence": "normal_qm_people1_fast_move_sit_003",
+        "sha256": "8926180918334b0a04b5b1af65e717f39589830be7fad57546801b9ea580e754"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_sit_003.npz",
+        "sequence": "normal_qm_people1_fast_move_sit_003",
+        "size": 11958276
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_situp_001.npz",
+        "sequence": "normal_qm_people1_fast_move_situp_001",
+        "size": 3619994
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_situp_001.npz",
+        "sequence": "normal_qm_people1_fast_move_situp_001",
+        "sha256": "42cf6e63d28db3321b5323d0109cede1ef09b4603675a33d86f8b8ba467e3ace"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_situp_001.npz",
+        "sequence": "normal_qm_people1_fast_move_situp_001",
+        "size": 9128862
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_situp_002.npz",
+        "sequence": "normal_qm_people1_fast_move_situp_002",
+        "size": 4456114
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_situp_002.npz",
+        "sequence": "normal_qm_people1_fast_move_situp_002",
+        "sha256": "d6dafad359a27a052dfce1119a7408e776dd26830e0bebfefaf7ae8446d525b6"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_situp_002.npz",
+        "sequence": "normal_qm_people1_fast_move_situp_002",
+        "size": 12655378
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_situp_003.npz",
+        "sequence": "normal_qm_people1_fast_move_situp_003",
+        "size": 4962968
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_situp_003.npz",
+        "sequence": "normal_qm_people1_fast_move_situp_003",
+        "sha256": "5cbe82b196b2f6b90152d0c3c2f6d19cee10ca729799d7f55d21f87f7153ae3a"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_situp_003.npz",
+        "sequence": "normal_qm_people1_fast_move_situp_003",
+        "size": 13844552
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_squart_001.npz",
+        "sequence": "normal_qm_people1_fast_move_squart_001",
+        "size": 3166974
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_squart_001.npz",
+        "sequence": "normal_qm_people1_fast_move_squart_001",
+        "sha256": "2b6e4d9003cb8b746306a60e3da76f768aeda9cc1a51b24da97fef52d3f2576c"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_squart_001.npz",
+        "sequence": "normal_qm_people1_fast_move_squart_001",
+        "size": 9187442
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_squart_002.npz",
+        "sequence": "normal_qm_people1_fast_move_squart_002",
+        "size": 4758522
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_squart_002.npz",
+        "sequence": "normal_qm_people1_fast_move_squart_002",
+        "sha256": "c56882c61b2c3847159618cf95e9d0752f39e1f13f35229d5885edd186ffd418"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_squart_002.npz",
+        "sequence": "normal_qm_people1_fast_move_squart_002",
+        "size": 13030290
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_sweeping_001.npz",
+        "sequence": "normal_qm_people1_fast_move_sweeping_001",
+        "size": 3138298
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_sweeping_001.npz",
+        "sequence": "normal_qm_people1_fast_move_sweeping_001",
+        "sha256": "298508bb92fc6c5307f225a83644e13586e3e0bbee80cf0ed1666810ce2d2b0d"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_sweeping_001.npz",
+        "sequence": "normal_qm_people1_fast_move_sweeping_001",
+        "size": 8824246
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_sweeping_002.npz",
+        "sequence": "normal_qm_people1_fast_move_sweeping_002",
+        "size": 3915072
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_sweeping_002.npz",
+        "sequence": "normal_qm_people1_fast_move_sweeping_002",
+        "sha256": "3474bfc0b9977d4b6aef55e73dcdee469663e3012e163edf34e55cfddfddc618"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_sweeping_002.npz",
+        "sequence": "normal_qm_people1_fast_move_sweeping_002",
+        "size": 10704664
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_waving_001.npz",
+        "sequence": "normal_qm_people1_fast_move_waving_001",
+        "size": 4645226
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_waving_001.npz",
+        "sequence": "normal_qm_people1_fast_move_waving_001",
+        "sha256": "fb5b14dac95cf5f86a64c9c8c31f3d57f4ac4692daa5fbcf85c52a020e5ecce6"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_waving_001.npz",
+        "sequence": "normal_qm_people1_fast_move_waving_001",
+        "size": 8683654
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_waving_002.npz",
+        "sequence": "normal_qm_people1_fast_move_waving_002",
+        "size": 4970746
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_waving_002.npz",
+        "sequence": "normal_qm_people1_fast_move_waving_002",
+        "sha256": "1fecbbfdf440fb024f619faccfc5bbaf01dc5753a33210197dff41a5e329c40b"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_waving_002.npz",
+        "sequence": "normal_qm_people1_fast_move_waving_002",
+        "size": 12514786
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qm_people1_fast_move_waving_003.npz",
+        "sequence": "normal_qm_people1_fast_move_waving_003",
+        "size": 7344516
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qm_people1_fast_move_waving_003.npz",
+        "sequence": "normal_qm_people1_fast_move_waving_003",
+        "sha256": "3557cd54b2be6e6eb8fa03a8be58eab8bc7736d49fcc51a7e44e77a227d7dc7b"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qm_people1_fast_move_waving_003.npz",
+        "sequence": "normal_qm_people1_fast_move_waving_003",
+        "size": 15156744
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qqx_people1_fast_move_drink_001.npz",
+        "sequence": "normal_qqx_people1_fast_move_drink_001",
+        "size": 3663392
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qqx_people1_fast_move_drink_001.npz",
+        "sequence": "normal_qqx_people1_fast_move_drink_001",
+        "sha256": "077fa6a374007b56448836f525062b2946b8dc0090099575befc4924423a58bb"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qqx_people1_fast_move_drink_001.npz",
+        "sequence": "normal_qqx_people1_fast_move_drink_001",
+        "size": 10985848
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qqx_people1_fast_move_goose-step_001.npz",
+        "sequence": "normal_qqx_people1_fast_move_goose-step_001",
+        "size": 3736092
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qqx_people1_fast_move_goose-step_001.npz",
+        "sequence": "normal_qqx_people1_fast_move_goose-step_001",
+        "sha256": "1630c8a5af015534446547ce9fafb1d7f73ffd30980ced01eb9ec1746ae67194"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qqx_people1_fast_move_goose-step_001.npz",
+        "sequence": "normal_qqx_people1_fast_move_goose-step_001",
+        "size": 9134720
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qqx_people1_fast_move_sit_001.npz",
+        "sequence": "normal_qqx_people1_fast_move_sit_001",
+        "size": 3782700
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qqx_people1_fast_move_sit_001.npz",
+        "sequence": "normal_qqx_people1_fast_move_sit_001",
+        "sha256": "d99d89d9665afc55c2b35fce7f21641508f72abe7703392dff2384974916ff7b"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qqx_people1_fast_move_sit_001.npz",
+        "sequence": "normal_qqx_people1_fast_move_sit_001",
+        "size": 9989988
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qqx_people1_fast_move_walking_001.npz",
+        "sequence": "normal_qqx_people1_fast_move_walking_001",
+        "size": 3720108
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qqx_people1_fast_move_walking_001.npz",
+        "sequence": "normal_qqx_people1_fast_move_walking_001",
+        "sha256": "ef246adec178c6d99449f4f9f43813ccc84759f94296c80a9d5ea627f2c40dd6"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qqx_people1_fast_move_walking_001.npz",
+        "sequence": "normal_qqx_people1_fast_move_walking_001",
+        "size": 10786676
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_qqx_people1_fast_move_waving_001.npz",
+        "sequence": "normal_qqx_people1_fast_move_waving_001",
+        "size": 4914372
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_qqx_people1_fast_move_waving_001.npz",
+        "sequence": "normal_qqx_people1_fast_move_waving_001",
+        "sha256": "dbfbc848a56da7268b62a2e33454e755c7db8fbc6b483837c5ce0a57cd9e4ce1"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_qqx_people1_fast_move_waving_001.npz",
+        "sequence": "normal_qqx_people1_fast_move_waving_001",
+        "size": 11255316
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_sjy_people1_fast_move_backwalk_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_backwalk_001",
+        "size": 4138320
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_sjy_people1_fast_move_backwalk_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_backwalk_001",
+        "sha256": "ff553c0cf68d7bcbef9b7d0bf64c8ed080de629b0f5a05a731db81f88be0e8dc"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_sjy_people1_fast_move_backwalk_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_backwalk_001",
+        "size": 11665376
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_sjy_people1_fast_move_bend_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_bend_001",
+        "size": 4141980
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_sjy_people1_fast_move_bend_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_bend_001",
+        "sha256": "23e634bf8767c45ee26d0802a7a8974f355fcce6d333af06ab1d8af33ce1fec6"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_sjy_people1_fast_move_bend_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_bend_001",
+        "size": 11419340
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_sjy_people1_fast_move_boxing_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_boxing_001",
+        "size": 5520976
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_sjy_people1_fast_move_boxing_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_boxing_001",
+        "sha256": "ff82178e11956b1f61710b90a68ff524ea03c563ba7b7068f2ef8731b7b623a6"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_sjy_people1_fast_move_boxing_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_boxing_001",
+        "size": 11993424
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_sjy_people1_fast_move_drink_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_drink_001",
+        "size": 5146434
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_sjy_people1_fast_move_drink_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_drink_001",
+        "sha256": "f69ba9b6c15c2c1aa3fae792f6a676e228a5a9ae9901d285a7a7b620b890488a"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_sjy_people1_fast_move_drink_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_drink_001",
+        "size": 11460346
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_sjy_people1_fast_move_front-leg-stretch_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_front-leg-stretch_001",
+        "size": 4432708
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_sjy_people1_fast_move_front-leg-stretch_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_front-leg-stretch_001",
+        "sha256": "bd865e1ab9f0a2fa184fb60067f040dde8b156d5dfd5617c3f3d9c21af91e8e2"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_sjy_people1_fast_move_front-leg-stretch_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_front-leg-stretch_001",
+        "size": 11185020
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_sjy_people1_fast_move_goose-step_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_goose-step_001",
+        "size": 4933446
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_sjy_people1_fast_move_goose-step_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_goose-step_001",
+        "sha256": "b6384d1dedcbb06869648285c9533067b228f156ff7cf3043c5b8d3ae6b4281f"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_sjy_people1_fast_move_goose-step_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_goose-step_001",
+        "size": 12245318
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_sjy_people1_fast_move_jogging_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_jogging_001",
+        "size": 4298244
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_sjy_people1_fast_move_jogging_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_jogging_001",
+        "sha256": "8746dcdeed0c6f06ad2374977ab57e41cb7a1a5ab6774c35cd59f11d4de34d7e"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_sjy_people1_fast_move_jogging_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_jogging_001",
+        "size": 11466204
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_sjy_people1_fast_move_jumpjack_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_jumpjack_001",
+        "size": 8635866
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_sjy_people1_fast_move_jumpjack_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_jumpjack_001",
+        "sha256": "ba44035786f3cb763b434863486218c99a0d31e81b1edc34ddb7ba0ce518c49c"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_sjy_people1_fast_move_jumpjack_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_jumpjack_001",
+        "size": 9445194
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_sjy_people1_fast_move_lie_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_lie_001",
+        "size": 5213704
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_sjy_people1_fast_move_lie_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_lie_001",
+        "sha256": "9691008f5901417f71bf2a32c4d0e54a7707711cb23b7312541daabf2909be05"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_sjy_people1_fast_move_lie_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_lie_001",
+        "size": 11337328
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_sjy_people1_fast_move_side-leg-stretch_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_side-leg-stretch_001",
+        "size": 3641550
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_sjy_people1_fast_move_side-leg-stretch_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_side-leg-stretch_001",
+        "sha256": "cb5ca8526706be80ced99555f0d44279a85f17d8b962760aa127edfd51ec7401"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_sjy_people1_fast_move_side-leg-stretch_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_side-leg-stretch_001",
+        "size": 10769102
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_sjy_people1_fast_move_sidebend_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_sidebend_001",
+        "size": 6665106
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_sjy_people1_fast_move_sidebend_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_sidebend_001",
+        "sha256": "13d2f9ad2dd26bcbd76ebe5c25ca5a908d4d0b9324852b0d9bf80b5e233858d8"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_sjy_people1_fast_move_sidebend_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_sidebend_001",
+        "size": 10394190
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_sjy_people1_fast_move_sit_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_sit_001",
+        "size": 4052622
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_sjy_people1_fast_move_sit_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_sit_001",
+        "sha256": "61ba62210140b1917c2459c13dab38835a7e55836296e4699e6072090e14b46c"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_sjy_people1_fast_move_sit_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_sit_001",
+        "size": 9890402
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_sjy_people1_fast_move_situp_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_situp_001",
+        "size": 4791388
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_sjy_people1_fast_move_situp_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_situp_001",
+        "sha256": "33f346dea621cd5a93eaed2e46c56e8767cb8aa72f7a358aac46a89f8f6af477"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_sjy_people1_fast_move_situp_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_situp_001",
+        "size": 10880404
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_sjy_people1_fast_move_squart_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_squart_001",
+        "size": 5901148
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_sjy_people1_fast_move_squart_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_squart_001",
+        "sha256": "40dc06e67acfb4766f88a7e2d8ae9725eaef428089046628437d9cafc50754d0"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_sjy_people1_fast_move_squart_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_squart_001",
+        "size": 10892120
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_sjy_people1_fast_move_sweeping_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_sweeping_001",
+        "size": 5243678
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_sjy_people1_fast_move_sweeping_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_sweeping_001",
+        "sha256": "f217528471bde1a16636e0afe31e3261edca22522c9c0a640a07a324a62d4bde"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_sjy_people1_fast_move_sweeping_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_sweeping_001",
+        "size": 11940702
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_sjy_people1_fast_move_walking_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_walking_001",
+        "size": 3554224
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_sjy_people1_fast_move_walking_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_walking_001",
+        "sha256": "8bde06c5cc8f658880520cfa48bebf6faad015b628b7f35260fd951f7f76c9ae"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_sjy_people1_fast_move_walking_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_walking_001",
+        "size": 11313896
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_sjy_people1_fast_move_waving_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_waving_001",
+        "size": 6308216
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_sjy_people1_fast_move_waving_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_waving_001",
+        "sha256": "d720d7bbb018c823772019677d88e1d804ab1974296daf940882c243aa51554e"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_sjy_people1_fast_move_waving_001.npz",
+        "sequence": "normal_sjy_people1_fast_move_waving_001",
+        "size": 13551652
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_wjz_people1_fast_move_bend_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_bend_001",
+        "size": 3080948
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_wjz_people1_fast_move_bend_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_bend_001",
+        "sha256": "4d83eec9e75574e874938bb104e9dada7eb9304a8ce6238941441611503c7c0c"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_wjz_people1_fast_move_bend_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_bend_001",
+        "size": 7002408
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_wjz_people1_fast_move_drink_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_drink_001",
+        "size": 2627696
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_wjz_people1_fast_move_drink_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_drink_001",
+        "sha256": "1d07067340781a7bd7e4f57b279a496acf3c5a90fe4178c7ea38ac4d38ddf0f6"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_wjz_people1_fast_move_drink_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_drink_001",
+        "size": 5983116
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_wjz_people1_fast_move_jogging_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_jogging_001",
+        "size": 3691020
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_wjz_people1_fast_move_jogging_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_jogging_001",
+        "sha256": "514bdbc446c38d13f1d86db3fa9b0a936b7103cf69ef572f611112c9218bd679"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_wjz_people1_fast_move_jogging_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_jogging_001",
+        "size": 7517912
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_wjz_people1_fast_move_jumpjack_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_jumpjack_001",
+        "size": 5882360
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_wjz_people1_fast_move_jumpjack_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_jumpjack_001",
+        "sha256": "b5c0c3153f8bf1d96005e450505527f9473f94a951ec7bc7ffa10be98dc3251d"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_wjz_people1_fast_move_jumpjack_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_jumpjack_001",
+        "size": 4799800
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_wjz_people1_fast_move_lie_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_lie_001",
+        "size": 3859562
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_wjz_people1_fast_move_lie_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_lie_001",
+        "sha256": "13c4867a65c834be777898c07bdd0072ca56ba283bfbeffb3fb2651fcb574089"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_wjz_people1_fast_move_lie_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_lie_001",
+        "size": 8308742
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_wjz_people1_fast_move_sit_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_sit_001",
+        "size": 2691408
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_wjz_people1_fast_move_sit_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_sit_001",
+        "sha256": "892eb26b041b0347319703869cf57345b3bea558ec7ca4571109eb2179222b8b"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_wjz_people1_fast_move_sit_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_sit_001",
+        "size": 6498620
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_wjz_people1_fast_move_situp_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_situp_001",
+        "size": 2769390
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_wjz_people1_fast_move_situp_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_situp_001",
+        "sha256": "65e90a79c446eda2e2c4b37b8accc0a024ed677d5d404855f31ac6cf000e20b5"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_wjz_people1_fast_move_situp_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_situp_001",
+        "size": 5414890
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_wjz_people1_fast_move_squart_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_squart_001",
+        "size": 3904736
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_wjz_people1_fast_move_squart_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_squart_001",
+        "sha256": "12361a48f68de8c4fd2f12d3307f1e60ae9d4a9ec5a23aa5218c1fb0ef64831e"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_wjz_people1_fast_move_squart_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_squart_001",
+        "size": 5678500
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_wjz_people1_fast_move_sweeping_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_sweeping_001",
+        "size": 3466068
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_wjz_people1_fast_move_sweeping_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_sweeping_001",
+        "sha256": "413342c75b4c7cc20673114ebeaefac9613f529f65f675083885ea2f5868db56"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_wjz_people1_fast_move_sweeping_001.npz",
+        "sequence": "normal_wjz_people1_fast_move_sweeping_001",
+        "size": 8127144
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_yhl_people1_fast_move_backwalk_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_backwalk_001",
+        "size": 3030258
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_yhl_people1_fast_move_backwalk_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_backwalk_001",
+        "sha256": "4ba4211f648be6cebbd4cf093ad5dbef25f01874fea2dd463ca73f3a471eacfb"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_yhl_people1_fast_move_backwalk_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_backwalk_001",
+        "size": 7512054
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_yhl_people1_fast_move_bend_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_bend_001",
+        "size": 4086050
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_yhl_people1_fast_move_bend_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_bend_001",
+        "sha256": "3245bcea643d56cd96ba3a88107fbc07c81fd8feeaaadd49b63bef355dda01c0"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_yhl_people1_fast_move_bend_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_bend_001",
+        "size": 9749810
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_yhl_people1_fast_move_drink_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_drink_001",
+        "size": 4125902
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_yhl_people1_fast_move_drink_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_drink_001",
+        "sha256": "b0c3c11e8edcb668f045172b2b2fb750eb67728d240f4cfd4cf4c2163c855de3"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_yhl_people1_fast_move_drink_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_drink_001",
+        "size": 10792534
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_yhl_people1_fast_move_front-leg-stretch_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_front-leg-stretch_001",
+        "size": 3076338
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_yhl_people1_fast_move_front-leg-stretch_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_front-leg-stretch_001",
+        "sha256": "12b4f2f30730746b530f970969bca91b14a594dd3877afa1caa1c13a1b451ae3"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_yhl_people1_fast_move_front-leg-stretch_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_front-leg-stretch_001",
+        "size": 9081998
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_yhl_people1_fast_move_goose-step_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_goose-step_001",
+        "size": 5198220
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_yhl_people1_fast_move_goose-step_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_goose-step_001",
+        "sha256": "07fccb640f4eb0f4e088ef0e72f7ca7e4d998c63c2bb758453caf7373a6aa37c"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_yhl_people1_fast_move_goose-step_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_goose-step_001",
+        "size": 12216028
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_yhl_people1_fast_move_side-leg-stretch_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_side-leg-stretch_001",
+        "size": 4230028
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_yhl_people1_fast_move_side-leg-stretch_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_side-leg-stretch_001",
+        "sha256": "054db6b5b680ff6c217ecc3b8bde5adebc5b2ae67e99ea8adcfb5a40149bcf72"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_yhl_people1_fast_move_side-leg-stretch_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_side-leg-stretch_001",
+        "size": 10716380
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_yhl_people1_fast_move_sidebend_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_sidebend_001",
+        "size": 5105558
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_yhl_people1_fast_move_sidebend_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_sidebend_001",
+        "sha256": "6af89bd99f02f0b10c1a4bab59688354b2aa42093f6a359eb6245cdd4285ea48"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_yhl_people1_fast_move_sidebend_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_sidebend_001",
+        "size": 9995846
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_yhl_people1_fast_move_sidewalk_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_sidewalk_001",
+        "size": 2922450
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_yhl_people1_fast_move_sidewalk_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_sidewalk_001",
+        "sha256": "102c2ee199350fd0251c80fb283c586cb4a3102ca8fb8f34047973a3b8a5c331"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_yhl_people1_fast_move_sidewalk_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_sidewalk_001",
+        "size": 8027558
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_yhl_people1_fast_move_sit_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_sit_001",
+        "size": 4180666
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_yhl_people1_fast_move_sit_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_sit_001",
+        "sha256": "8b181f42ec3e09707032c4d411ae81a99d178bc96bec4fe0b56635404e26e888"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_yhl_people1_fast_move_sit_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_sit_001",
+        "size": 10687090
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_yhl_people1_fast_move_squart_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_squart_001",
+        "size": 3128404
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_yhl_people1_fast_move_squart_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_squart_001",
+        "sha256": "29d898895c4f998bdee78c3144f648325a68579568b4c169d82ab4817010afa9"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_yhl_people1_fast_move_squart_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_squart_001",
+        "size": 8502056
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_yhl_people1_fast_move_walking_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_walking_001",
+        "size": 3328246
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_yhl_people1_fast_move_walking_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_walking_001",
+        "sha256": "c7ead1c336eecf52d1a58bb28b722bcf9e3cd2490110eba7392432157215ab28"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_yhl_people1_fast_move_walking_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_walking_001",
+        "size": 8906258
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_yhl_people1_fast_move_waving_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_waving_001",
+        "size": 4291298
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_yhl_people1_fast_move_waving_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_waving_001",
+        "sha256": "5ff6fcaaa8ea8bbef2b0d68f0f74080cde785529ad186cafb6093894ad2d34b1"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_yhl_people1_fast_move_waving_001.npz",
+        "sequence": "normal_yhl_people1_fast_move_waving_001",
+        "size": 8636790
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_yzh_people1_fast_move_bend_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_bend_001",
+        "size": 3359770
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_yzh_people1_fast_move_bend_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_bend_001",
+        "sha256": "06eccbe41d08420bd2a51ab2b46f217fa67497abbab2d315d5d4b7bf084f9a62"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_yzh_people1_fast_move_bend_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_bend_001",
+        "size": 7418326
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_yzh_people1_fast_move_boxing_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_boxing_001",
+        "size": 3264024
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_yzh_people1_fast_move_boxing_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_boxing_001",
+        "sha256": "50784c94921684e1752b9db7e72c76c0a844cff7a5540878c696f47d5cd2cf23"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_yzh_people1_fast_move_boxing_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_boxing_001",
+        "size": 6732940
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_yzh_people1_fast_move_drink_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_drink_001",
+        "size": 2289234
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_yzh_people1_fast_move_drink_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_drink_001",
+        "sha256": "1172ce21c960d9e77bbbcd8dbc66a53b15016feb2943b24885cfd2fe9b616bb2"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_yzh_people1_fast_move_drink_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_drink_001",
+        "size": 6082702
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_yzh_people1_fast_move_jogging_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_jogging_001",
+        "size": 2667186
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_yzh_people1_fast_move_jogging_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_jogging_001",
+        "sha256": "38428cc08744b098ed06d23c68ee022195db16d8fad54db2707b419084c55755"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_yzh_people1_fast_move_jogging_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_jogging_001",
+        "size": 5801518
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_yzh_people1_fast_move_jumping-rope_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_jumping-rope_001",
+        "size": 4281380
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_yzh_people1_fast_move_jumping-rope_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_jumping-rope_001",
+        "sha256": "7beb4cbc9d7d0eedf7952f7af9836a770b1e3ce6d83fc7ab275e4b1bd13395e8"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_yzh_people1_fast_move_jumping-rope_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_jumping-rope_001",
+        "size": 7845960
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_yzh_people1_fast_move_jumpjack_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_jumpjack_001",
+        "size": 7369566
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_yzh_people1_fast_move_jumpjack_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_jumpjack_001",
+        "sha256": "ced4731efd0a6527e91b447305c73a19e894a9af9bfa735aedc2c307e0761747"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_yzh_people1_fast_move_jumpjack_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_jumpjack_001",
+        "size": 9035134
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_yzh_people1_fast_move_lie_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_lie_001",
+        "size": 4347820
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_yzh_people1_fast_move_lie_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_lie_001",
+        "sha256": "0caf8a9e6e8f56e9257d62232fd7637d756f4ff986e11744d558599a09e4fdf7"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_yzh_people1_fast_move_lie_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_lie_001",
+        "size": 9111288
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_yzh_people1_fast_move_sit_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_sit_001",
+        "size": 2633916
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_yzh_people1_fast_move_sit_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_sit_001",
+        "sha256": "87560772e0a96cb7b20ab5c507deeebd4c2b97a024474c047672f608c379e454"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_yzh_people1_fast_move_sit_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_sit_001",
+        "size": 7096136
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_yzh_people1_fast_move_situp_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_situp_001",
+        "size": 4768880
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_yzh_people1_fast_move_situp_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_situp_001",
+        "sha256": "8a566839f4c4f64f214cea12a9d3f92e11603b180f17f632bd0bafd608bb3257"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_yzh_people1_fast_move_situp_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_situp_001",
+        "size": 9169868
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_yzh_people1_fast_move_squart_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_squart_001",
+        "size": 2957614
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_yzh_people1_fast_move_squart_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_squart_001",
+        "sha256": "5eb419681b6f10f183036310c5adc698af7753dde7d95847c7872aecf9651971"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_yzh_people1_fast_move_squart_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_squart_001",
+        "size": 4829090
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_yzh_people1_fast_move_sweeping_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_sweeping_001",
+        "size": 1588382
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_yzh_people1_fast_move_sweeping_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_sweeping_001",
+        "sha256": "c9cf731743b48a035d4b662b985497650b3928af8ce85fe733cc492f00c728f8"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_yzh_people1_fast_move_sweeping_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_sweeping_001",
+        "size": 4149562
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_yzh_people1_fast_move_walking_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_walking_001",
+        "size": 2466232
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_yzh_people1_fast_move_walking_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_walking_001",
+        "sha256": "dfbc7173cf96680dcc5b7199fdb4ed750ac41dc53d56ee8331c26cc49d171d8d"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_yzh_people1_fast_move_walking_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_walking_001",
+        "size": 6943828
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_yzh_people1_fast_move_waving_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_waving_001",
+        "size": 2857144
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_yzh_people1_fast_move_waving_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_waving_001",
+        "sha256": "8286f260c9ab23818233a210b08359257f91b421e84ffb8aac24442ded946646"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_yzh_people1_fast_move_waving_001.npz",
+        "sequence": "normal_yzh_people1_fast_move_waving_001",
+        "size": 6217436
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_zjr_people1_fast_move_bend_001.npz",
+        "sequence": "normal_zjr_people1_fast_move_bend_001",
+        "size": 2057454
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_zjr_people1_fast_move_bend_001.npz",
+        "sequence": "normal_zjr_people1_fast_move_bend_001",
+        "sha256": "1f8ae25b201966416b7f9e4e81731411f9a5e49c0dc8d08b927f8654f25a8266"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_zjr_people1_fast_move_bend_001.npz",
+        "sequence": "normal_zjr_people1_fast_move_bend_001",
+        "size": 5297730
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_zjr_people1_fast_move_drink_001.npz",
+        "sequence": "normal_zjr_people1_fast_move_drink_001",
+        "size": 2500262
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_zjr_people1_fast_move_drink_001.npz",
+        "sequence": "normal_zjr_people1_fast_move_drink_001",
+        "sha256": "eeb6aca177e7902c5ac449090e39451f0f3fad8d8650347b4f278190f2412daa"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_zjr_people1_fast_move_drink_001.npz",
+        "sequence": "normal_zjr_people1_fast_move_drink_001",
+        "size": 5766370
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_zjr_people1_fast_move_lie_001.npz",
+        "sequence": "normal_zjr_people1_fast_move_lie_001",
+        "size": 2576404
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_zjr_people1_fast_move_lie_001.npz",
+        "sequence": "normal_zjr_people1_fast_move_lie_001",
+        "sha256": "b06c691647074da19419691e0011e1d2bd30cc45781fa601b7c3f7bbb51a59bf"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_zjr_people1_fast_move_lie_001.npz",
+        "sequence": "normal_zjr_people1_fast_move_lie_001",
+        "size": 6135424
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_zjr_people1_fast_move_sit_001.npz",
+        "sequence": "normal_zjr_people1_fast_move_sit_001",
+        "size": 2732262
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_zjr_people1_fast_move_sit_001.npz",
+        "sequence": "normal_zjr_people1_fast_move_sit_001",
+        "sha256": "51053169dee783b6a4194d3934c1709220e494917c8a367ff79bf9e8b1946d1e"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_zjr_people1_fast_move_sit_001.npz",
+        "sequence": "normal_zjr_people1_fast_move_sit_001",
+        "size": 7875250
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_zjr_people1_fast_move_situp_001.npz",
+        "sequence": "normal_zjr_people1_fast_move_situp_001",
+        "size": 2321770
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_zjr_people1_fast_move_situp_001.npz",
+        "sequence": "normal_zjr_people1_fast_move_situp_001",
+        "sha256": "c670f751d47e025e342c5f60d4846c6a7a324918012c9d6c2e7d6cd762b4a582"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_zjr_people1_fast_move_situp_001.npz",
+        "sequence": "normal_zjr_people1_fast_move_situp_001",
+        "size": 5942110
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_zxs_people1_fast_move_jumpjack_001.npz",
+        "sequence": "normal_zxs_people1_fast_move_jumpjack_001",
+        "size": 5106208
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_zxs_people1_fast_move_jumpjack_001.npz",
+        "sequence": "normal_zxs_people1_fast_move_jumpjack_001",
+        "sha256": "0faec3bab2673505ebe645e8cecd1c4ad17a41024df8d6d587eeb9dd78f60a5f"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_zxs_people1_fast_move_jumpjack_001.npz",
+        "sequence": "normal_zxs_people1_fast_move_jumpjack_001",
+        "size": 6615780
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_zxs_people1_fast_move_sit_001.npz",
+        "sequence": "normal_zxs_people1_fast_move_sit_001",
+        "size": 3750426
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_zxs_people1_fast_move_sit_001.npz",
+        "sequence": "normal_zxs_people1_fast_move_sit_001",
+        "sha256": "dccecace07694190ed0a9ee5291a2274f997252f381eb0733e998b1d549a28a8"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_zxs_people1_fast_move_sit_001.npz",
+        "sequence": "normal_zxs_people1_fast_move_sit_001",
+        "size": 9339750
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_zxs_people1_fast_move_walking_001.npz",
+        "sequence": "normal_zxs_people1_fast_move_walking_001",
+        "size": 4028000
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_zxs_people1_fast_move_walking_001.npz",
+        "sequence": "normal_zxs_people1_fast_move_walking_001",
+        "sha256": "05baae7aa4bedbe2231c96f4781500929b4cf55b6f1bba7ae18d83e32c063e9e"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_zxs_people1_fast_move_walking_001.npz",
+        "sequence": "normal_zxs_people1_fast_move_walking_001",
+        "size": 10142296
+      },
+      {
+        "file": "../single_person_v1/sequences/normal_zxs_people1_fast_move_waving_001.npz",
+        "sequence": "normal_zxs_people1_fast_move_waving_001",
+        "size": 5780710
+      },
+      {
+        "physics_file": "../single_person_v3_visibility_v2/visibility/normal_zxs_people1_fast_move_waving_001.npz",
+        "sequence": "normal_zxs_people1_fast_move_waving_001",
+        "sha256": "2cc2ef58b127d0f3f33034bd81d29442e1b726b90127f2f596a68946120e54f0"
+      },
+      {
+        "geometry_file": "../single_person_v2_surface_velocity/geometry/normal_zxs_people1_fast_move_waving_001.npz",
+        "sequence": "normal_zxs_people1_fast_move_waving_001",
+        "size": 9199158
+      }
+    ],
+    "fingerprint": "848a46df8d8b6b28415fe598eadd7687c60b4333e2c750295ef9445603f7978d",
+    "index_sha256": "78f94a7f6dda7f69085906794daafd1e9ae7685775741de137b5f8ebe920e445",
+    "partial": false,
+    "splits": {
+      "test": [
+        "fall_lzh_people1_fast_move_backfall_001",
+        "fall_lzh_people1_fast_move_frontfall_001",
+        "fall_lzh_people1_fast_move_sidefall_001",
+        "normal_lzh_people1_fast_move_bend_001",
+        "normal_lzh_people1_fast_move_boxing_001",
+        "normal_lzh_people1_fast_move_drink_001",
+        "normal_lzh_people1_fast_move_gym_001",
+        "normal_lzh_people1_fast_move_jogging_001",
+        "normal_lzh_people1_fast_move_jumpjack_001",
+        "normal_lzh_people1_fast_move_sit_001",
+        "normal_lzh_people1_fast_move_situp_001",
+        "normal_lzh_people1_fast_move_squart_001",
+        "normal_lzh_people1_fast_move_sweeping_001",
+        "normal_lzh_people1_fast_move_walking_001",
+        "normal_lzh_people1_fast_move_waving_001",
+        "normal_yhl_people1_fast_move_backwalk_001",
+        "normal_yhl_people1_fast_move_bend_001",
+        "normal_yhl_people1_fast_move_drink_001",
+        "normal_yhl_people1_fast_move_front-leg-stretch_001",
+        "normal_yhl_people1_fast_move_goose-step_001",
+        "normal_yhl_people1_fast_move_side-leg-stretch_001",
+        "normal_yhl_people1_fast_move_sidebend_001",
+        "normal_yhl_people1_fast_move_sidewalk_001",
+        "normal_yhl_people1_fast_move_sit_001",
+        "normal_yhl_people1_fast_move_squart_001",
+        "normal_yhl_people1_fast_move_walking_001",
+        "normal_yhl_people1_fast_move_waving_001"
+      ],
+      "train": [
+        "fall_ljz_people1_fast_move_backfall_001",
+        "fall_ljz_people1_fast_move_frontfall_001",
+        "fall_lzy_people1_fast_move_backfall_001",
+        "fall_lzy_people1_fast_move_frontfall_001",
+        "fall_lzy_people1_fast_move_sidefall_001",
+        "fall_qm_people1_fast_move_backfall_001",
+        "fall_qm_people1_fast_move_frontfall_001",
+        "fall_qm_people1_fast_move_sidefall_001",
+        "fall_wjz_people1_fast_move_frontfall_001",
+        "fall_zjr_people1_fast_move_backfall_001",
+        "fall_zjr_people1_fast_move_frontfall_001",
+        "fall_zxs_people1_fast_move_backfall_001",
+        "fall_zxs_people1_fast_move_frontfall_001",
+        "normal_jcq_people1_fast_move_drink_001",
+        "normal_jcq_people1_fast_move_sit_001",
+        "normal_jcq_people1_fast_move_walking_001",
+        "normal_jcq_people1_fast_move_waving_001",
+        "normal_ljz_people1_fast_move_sit_001",
+        "normal_lzy_people1_fast_move_backwalk_001",
+        "normal_lzy_people1_fast_move_backwalk_003",
+        "normal_lzy_people1_fast_move_bend_001",
+        "normal_lzy_people1_fast_move_bend_002",
+        "normal_lzy_people1_fast_move_boxing_001",
+        "normal_lzy_people1_fast_move_boxing_002",
+        "normal_lzy_people1_fast_move_drink_001",
+        "normal_lzy_people1_fast_move_drink_002",
+        "normal_lzy_people1_fast_move_front-leg-stretch_001",
+        "normal_lzy_people1_fast_move_goose-step_001",
+        "normal_lzy_people1_fast_move_goose-step_002",
+        "normal_lzy_people1_fast_move_goose-step_003",
+        "normal_lzy_people1_fast_move_gym_001",
+        "normal_lzy_people1_fast_move_jogging_001",
+        "normal_lzy_people1_fast_move_jogging_002",
+        "normal_lzy_people1_fast_move_jumpjack_001",
+        "normal_lzy_people1_fast_move_jumpjack_002",
+        "normal_lzy_people1_fast_move_lie_001",
+        "normal_lzy_people1_fast_move_lie_002",
+        "normal_lzy_people1_fast_move_side-leg-stretch_001",
+        "normal_lzy_people1_fast_move_sidebend_001",
+        "normal_lzy_people1_fast_move_sidebend_002",
+        "normal_lzy_people1_fast_move_sidewalk_001",
+        "normal_lzy_people1_fast_move_sit_002",
+        "normal_lzy_people1_fast_move_sit_004",
+        "normal_lzy_people1_fast_move_situp_001",
+        "normal_lzy_people1_fast_move_situp_002",
+        "normal_lzy_people1_fast_move_squart_001",
+        "normal_lzy_people1_fast_move_squart_002",
+        "normal_lzy_people1_fast_move_sweeping_001",
+        "normal_lzy_people1_fast_move_sweeping_002",
+        "normal_lzy_people1_fast_move_walking_001",
+        "normal_lzy_people1_fast_move_walking_002",
+        "normal_lzy_people1_fast_move_waving_001",
+        "normal_lzy_people1_fast_move_waving_002",
+        "normal_lzy_people1_fast_move_waving_003",
+        "normal_qm_people1_fast_move_backwalk_001",
+        "normal_qm_people1_fast_move_backwalk_003",
+        "normal_qm_people1_fast_move_bend_001",
+        "normal_qm_people1_fast_move_bend_002",
+        "normal_qm_people1_fast_move_bend_003",
+        "normal_qm_people1_fast_move_boxing_001",
+        "normal_qm_people1_fast_move_boxing_002",
+        "normal_qm_people1_fast_move_drink_001",
+        "normal_qm_people1_fast_move_drink_002",
+        "normal_qm_people1_fast_move_front-leg-stretch_001",
+        "normal_qm_people1_fast_move_front-leg-stretch_002",
+        "normal_qm_people1_fast_move_front-leg-stretch_003",
+        "normal_qm_people1_fast_move_goose-step_001",
+        "normal_qm_people1_fast_move_goose-step_002",
+        "normal_qm_people1_fast_move_goose-step_003",
+        "normal_qm_people1_fast_move_gym_001",
+        "normal_qm_people1_fast_move_jogging_001",
+        "normal_qm_people1_fast_move_jogging_002",
+        "normal_qm_people1_fast_move_jumping-rope_001",
+        "normal_qm_people1_fast_move_jumpjack_001",
+        "normal_qm_people1_fast_move_jumpjack_002",
+        "normal_qm_people1_fast_move_lie_001",
+        "normal_qm_people1_fast_move_lie_002",
+        "normal_qm_people1_fast_move_lie_003",
+        "normal_qm_people1_fast_move_side-leg-stretch_001",
+        "normal_qm_people1_fast_move_sidebend_001",
+        "normal_qm_people1_fast_move_sidebend_002",
+        "normal_qm_people1_fast_move_sidebend_003",
+        "normal_qm_people1_fast_move_sidewalk_001",
+        "normal_qm_people1_fast_move_sit_001",
+        "normal_qm_people1_fast_move_sit_002",
+        "normal_qm_people1_fast_move_sit_003",
+        "normal_qm_people1_fast_move_situp_001",
+        "normal_qm_people1_fast_move_situp_002",
+        "normal_qm_people1_fast_move_situp_003",
+        "normal_qm_people1_fast_move_squart_001",
+        "normal_qm_people1_fast_move_squart_002",
+        "normal_qm_people1_fast_move_sweeping_001",
+        "normal_qm_people1_fast_move_sweeping_002",
+        "normal_qm_people1_fast_move_waving_001",
+        "normal_qm_people1_fast_move_waving_002",
+        "normal_qm_people1_fast_move_waving_003",
+        "normal_qqx_people1_fast_move_drink_001",
+        "normal_qqx_people1_fast_move_goose-step_001",
+        "normal_qqx_people1_fast_move_sit_001",
+        "normal_qqx_people1_fast_move_walking_001",
+        "normal_qqx_people1_fast_move_waving_001",
+        "normal_wjz_people1_fast_move_bend_001",
+        "normal_wjz_people1_fast_move_drink_001",
+        "normal_wjz_people1_fast_move_jogging_001",
+        "normal_wjz_people1_fast_move_jumpjack_001",
+        "normal_wjz_people1_fast_move_lie_001",
+        "normal_wjz_people1_fast_move_sit_001",
+        "normal_wjz_people1_fast_move_situp_001",
+        "normal_wjz_people1_fast_move_squart_001",
+        "normal_wjz_people1_fast_move_sweeping_001",
+        "normal_yzh_people1_fast_move_bend_001",
+        "normal_yzh_people1_fast_move_boxing_001",
+        "normal_yzh_people1_fast_move_drink_001",
+        "normal_yzh_people1_fast_move_jogging_001",
+        "normal_yzh_people1_fast_move_jumping-rope_001",
+        "normal_yzh_people1_fast_move_jumpjack_001",
+        "normal_yzh_people1_fast_move_lie_001",
+        "normal_yzh_people1_fast_move_sit_001",
+        "normal_yzh_people1_fast_move_situp_001",
+        "normal_yzh_people1_fast_move_squart_001",
+        "normal_yzh_people1_fast_move_sweeping_001",
+        "normal_yzh_people1_fast_move_walking_001",
+        "normal_yzh_people1_fast_move_waving_001",
+        "normal_zjr_people1_fast_move_bend_001",
+        "normal_zjr_people1_fast_move_drink_001",
+        "normal_zjr_people1_fast_move_lie_001",
+        "normal_zjr_people1_fast_move_sit_001",
+        "normal_zjr_people1_fast_move_situp_001",
+        "normal_zxs_people1_fast_move_jumpjack_001",
+        "normal_zxs_people1_fast_move_sit_001",
+        "normal_zxs_people1_fast_move_walking_001",
+        "normal_zxs_people1_fast_move_waving_001"
+      ],
+      "val": [
+        "fall_fzz_people1_fast_move_backfall_001",
+        "fall_fzz_people1_fast_move_frontfall_001",
+        "fall_fzz_people1_fast_move_sidefall_001",
+        "fall_sjy_people1_fast_move_frontfall_001",
+        "normal_fzz_people1_fast_move_bend_001",
+        "normal_fzz_people1_fast_move_boxing_001",
+        "normal_fzz_people1_fast_move_drink_001",
+        "normal_fzz_people1_fast_move_jogging_001",
+        "normal_fzz_people1_fast_move_jumpjack_001",
+        "normal_fzz_people1_fast_move_lie_001",
+        "normal_fzz_people1_fast_move_sit_001",
+        "normal_fzz_people1_fast_move_squart_001",
+        "normal_fzz_people1_fast_move_sweeping_001",
+        "normal_fzz_people1_fast_move_walking_001",
+        "normal_sjy_people1_fast_move_backwalk_001",
+        "normal_sjy_people1_fast_move_bend_001",
+        "normal_sjy_people1_fast_move_boxing_001",
+        "normal_sjy_people1_fast_move_drink_001",
+        "normal_sjy_people1_fast_move_front-leg-stretch_001",
+        "normal_sjy_people1_fast_move_goose-step_001",
+        "normal_sjy_people1_fast_move_jogging_001",
+        "normal_sjy_people1_fast_move_jumpjack_001",
+        "normal_sjy_people1_fast_move_lie_001",
+        "normal_sjy_people1_fast_move_side-leg-stretch_001",
+        "normal_sjy_people1_fast_move_sidebend_001",
+        "normal_sjy_people1_fast_move_sit_001",
+        "normal_sjy_people1_fast_move_situp_001",
+        "normal_sjy_people1_fast_move_squart_001",
+        "normal_sjy_people1_fast_move_sweeping_001",
+        "normal_sjy_people1_fast_move_walking_001",
+        "normal_sjy_people1_fast_move_waving_001"
+      ]
+    }
+  },
+  "checkpoint_meanings": {
+    "best.pt": "generation champion; same weights as best_generated.pt",
+    "best_generated.pt": "maximum fixed generation protocol sequence macro empty-aware F1@10cm",
+    "best_loss.pt": "minimum full-validation loss proxy, not generation champion",
+    "last.pt": "latest resumable state; participates in final generation selection"
+  },
+  "ema_decay": 0.999,
+  "feature_version": "smpl_parameters_6d_root_geometry_v1+single_person_single_radar_smpl_geometry_v2_surface_velocity_v1+human_visibility_v2",
+  "generation_evaluation_settings": {
+    "cohort_seed": 20261103,
+    "conditions": 128,
+    "repeats": 2,
+    "seed": 20261103,
+    "steps": 50
+  },
+  "geometry": {
+    "asset": "SMPL_NEUTRAL.pkl",
+    "asset_sha256": "98e65c74ad9b998783132f00880d1025a8d64b158e040e6ef13a557e5098bc42",
+    "coordinate_reference": "annotation Th; relative anchor positions stored in meters",
+    "coordinates": {
+      "easy_mocap_world_transform": "world = Rodrigues(Rh) @ LBS(poses, shapes) + Th",
+      "local_xyz": "posed world point minus frame Th; SMPL pelvis retains its regressed offset from Th",
+      "radar_direction": "unit world direction from radar toward the scene",
+      "root_pose": "poses[0:3] remains in the LBS root joint; total body-root rotation is Rodrigues(Rh) @ Rodrigues(poses[0:3])",
+      "units": "meters",
+      "world_axes": "label world axes are used unchanged; the configured sensor is at z=2.1 and points along -z"
+    },
+    "facing_semantics": "signed normal dot direction-to-radar; soft feature, not visibility truth",
+    "feature_order": {
+      "joint": [
+        "local_xyz_m[3]",
+        "joint_minus_sensor_m[3]",
+        "radar_to_joint_unit[3]",
+        "range_m",
+        "off_axis_cosine",
+        "radar_to_joint_unit_in_root_frame[3]",
+        "world_joint_velocity_mps[3]"
+      ],
+      "surface": [
+        "local_xyz_m[3]",
+        "world_normal[3]",
+        "surface_to_sensor_unit[3]",
+        "range_m",
+        "signed_facing_cosine",
+        "off_axis_cosine",
+        "radar_to_surface_unit_in_root_frame[3]",
+        "surface_minus_sensor_m[3]",
+        "world_surface_velocity_mps[3]",
+        "surface_radial_velocity_toward_radar_mps"
+      ]
+    },
+    "geometry_version": "single_person_single_radar_smpl_geometry_v2_surface_velocity_v1",
+    "joint_count": 24,
+    "joint_dim": 17,
+    "joint_feature_dim": 17,
+    "lbs_protocol": "NumPy reproduction of EasyMocap SMPL body_model.py and lbs.py: first ten shape coefficients, 207 pose blend terms, 24-joint regressor and weights; the legacy zero-filled F.pad rest-joint vector yields adjusted skin translation global_joint - R_global @ J_rest",
+    "radar_direction": [
+      0.0,
+      0.0,
+      -1.0
+    ],
+    "radar_position_m": [
+      0,
+      0,
+      2.1
+    ],
+    "surface_dim": 22,
+    "surface_feature_dim": 22,
+    "surface_points": 48,
+    "surface_sampling": {
+      "face_indices": [
+        5467,
+        12485,
+        10149,
+        3272,
+        1292,
+        436,
+        8805,
+        1858,
+        8246,
+        8121,
+        6148,
+        5476,
+        11426,
+        6635,
+        7981,
+        13016,
+        5317,
+        11883,
+        9353,
+        2488,
+        12709,
+        5573,
+        1231,
+        5023,
+        4295,
+        1133,
+        12274,
+        4957,
+        13640,
+        1382,
+        5107,
+        8517,
+        133,
+        1598,
+        9197,
+        8653,
+        8601,
+        11177,
+        1591,
+        4360,
+        8137,
+        2225,
+        13253,
+        7613,
+        5203,
+        11245,
+        10759,
+        3870
+      ],
+      "method": "deterministic farthest-point sampling over neutral SMPL face centroids",
+      "positions_and_normals": "posed triangle centers and oriented triangle normals; no visibility or occlusion claim"
+    },
+    "surface_velocity": {
+      "difference": "backward over adjacent valid geometry, equal known identity, consecutive frame_index when present, 0 < dt <= max_gap",
+      "enabled": true,
+      "radial_sign": "positive toward fixed radar; dot(world velocity, surface_to_sensor_unit)",
+      "source": "SMPL deformed triangle-center trajectory; no measured CSV V used",
+      "time_source": "timestamps supplied by caller; cache uses radar timestamps under row-order pairing assumption",
+      "validity": "surface_velocity_valid per frame; false means unknown, not measured zero motion"
+    },
+    "training_reference_relative_max_m": [
+      1.1799999475479126,
+      1.2009999752044678,
+      -0.8029999732971191
+    ],
+    "training_reference_relative_min_m": [
+      -1.0579999685287476,
+      -1.2059999704360962,
+      -2.187999963760376
+    ],
+    "version": "single_person_single_radar_smpl_geometry_v2_surface_velocity_v1"
+  },
+  "inference_weight_source": "ema",
+  "loss_validation_protocol": {
+    "batch_size": 8,
+    "model_config": {
+      "architecture": "radar_visibility_v4",
+      "blocks": 6,
+      "centroid_weight": 0.05,
+      "density_bandwidth_m": 0.08,
+      "density_conditioning": true,
+      "density_weight": 0.1,
+      "diffusion_steps": 1000,
+      "drop_absolute_translation": true,
+      "feature_dim": 173,
+      "geometry_bias": true,
+      "heads": 6,
+      "inducing": 32,
+      "joint_dim": 17,
+      "joints": 24,
+      "local_count_weight": 0.05,
+      "local_radius_m": 0.15,
+      "max_points": 1985,
+      "motion_prior": true,
+      "occupancy_weight": 0.1,
+      "physics_global_dim": 8,
+      "physics_region_dim": 13,
+      "prediction_type": "v",
+      "radial_threshold_mps": 0.1,
+      "radial_transition_mps": 0.05,
+      "surface_dim": 22,
+      "surface_points": 48,
+      "width": 192,
+      "window": 15,
+      "xyz_scale": 0.33665803959001805
+    },
+    "seed": 20261103,
+    "version": "loss_proxy_v3_local_density_v1",
+    "weight_source": "ema"
+  },
+  "model_config": {
+    "architecture": "radar_visibility_v4",
+    "blocks": 6,
+    "centroid_weight": 0.05,
+    "density_bandwidth_m": 0.08,
+    "density_conditioning": true,
+    "density_weight": 0.1,
+    "diffusion_steps": 1000,
+    "drop_absolute_translation": true,
+    "feature_dim": 173,
+    "geometry_bias": true,
+    "heads": 6,
+    "inducing": 32,
+    "joint_dim": 17,
+    "joints": 24,
+    "local_count_weight": 0.05,
+    "local_radius_m": 0.15,
+    "max_points": 1985,
+    "motion_prior": true,
+    "occupancy_weight": 0.1,
+    "physics_global_dim": 8,
+    "physics_region_dim": 13,
+    "prediction_type": "v",
+    "radial_threshold_mps": 0.1,
+    "radial_transition_mps": 0.05,
+    "surface_dim": 22,
+    "surface_points": 48,
+    "width": 192,
+    "window": 15,
+    "xyz_scale": 0.33665803959001805
+  },
+  "normalization": {
+    "feature_mean": [
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.9707345579291523,
+      -0.09165284124761972,
+      0.11394986985284111,
+      0.8666299975324498,
+      -0.05117903927227773,
+      -0.29272903184004084,
+      0.9635910450560742,
+      0.12459193355187628,
+      -0.14667933211978912,
+      0.8589030557799726,
+      0.06351137959081783,
+      -0.30054869709044196,
+      0.9986252472928152,
+      -0.0020779675808825318,
+      0.001860476077286306,
+      0.9474775958954349,
+      0.0016935141209134387,
+      0.11655308418927351,
+      0.9625113998902071,
+      0.13697547385515974,
+      -0.07949502951445787,
+      0.8062125221270617,
+      -0.15737009150225914,
+      0.33434772645728106,
+      0.9580453791809571,
+      -0.15009860065187702,
+      0.083675103374976,
+      0.7900503020190411,
+      0.1698247957142435,
+      0.35457709303921087,
+      0.9989790084910296,
+      -0.0015299388629452116,
+      0.0015629062137705691,
+      0.9955857372396759,
+      0.0011676612083300602,
+      0.02603547823693417,
+      0.9804015312970437,
+      -0.0526629025773036,
+      0.03630152222524924,
+      0.9610916584586564,
+      -0.14877443372194538,
+      -0.09289754192056039,
+      0.9787081438970311,
+      0.06049155168122132,
+      -0.04242246765661,
+      0.9621661827210861,
+      0.15765978541420633,
+      -0.10033646072675984,
+      0.9984902575946426,
+      -0.0031605202400321166,
+      0.0029933062680333727,
+      0.9947073303174949,
+      0.001318400694646132,
+      0.0486567576510835,
+      0.999999910611317,
+      -7.465771664888594e-07,
+      7.511243883916033e-07,
+      0.9999999485839558,
+      -1.4105088019162049e-05,
+      -5.3613048011841625e-06,
+      0.9999998976508278,
+      -6.894952143773506e-06,
+      6.890982337194414e-06,
+      0.9999999423791831,
+      2.035618133227548e-05,
+      -5.263454530698578e-06,
+      0.9872442127522807,
+      -0.00993273685396394,
+      0.016007281069001202,
+      0.9679361524532714,
+      0.02363686411637381,
+      -0.022523162409811576,
+      0.9888028155950487,
+      0.018585576040606358,
+      -0.017860190806047005,
+      0.9892669731924228,
+      0.003306907597460086,
+      -0.009181126275905683,
+      0.9882112469257311,
+      -0.03622212177759122,
+      0.03542189531808164,
+      0.9890220951201316,
+      -0.0033622801550467,
+      -0.008335895404162356,
+      0.9885455028875062,
+      0.03749674684328185,
+      -0.040405173349746984,
+      0.975568972425872,
+      0.006039962125117452,
+      0.10373968419928278,
+      0.4169972224545559,
+      0.7373380439521144,
+      -0.6891897129785335,
+      0.5022063317820408,
+      0.23816066078753712,
+      0.02776664058692678,
+      0.43832905282593326,
+      -0.7260346621474459,
+      0.6813165835658624,
+      0.5223803474222897,
+      -0.2479332001800019,
+      0.03637694634721694,
+      0.6876524512352998,
+      0.23901445273428432,
+      -0.21611052989192522,
+      0.9051511178873498,
+      0.4418602139470392,
+      0.042368240859588756,
+      0.7096942502955694,
+      -0.18596460041802698,
+      0.15220482317647913,
+      0.9159655962576256,
+      -0.44416129824511863,
+      0.010452408777804283,
+      0.9999999626654235,
+      6.633774585640001e-07,
+      -6.628947451608407e-07,
+      0.9999999633465072,
+      -9.940639660457123e-07,
+      -2.38566133977779e-06,
+      0.999999962271508,
+      4.945178303974056e-06,
+      -4.943215950972448e-06,
+      0.9999999601037632,
+      -3.0077593197264126e-06,
+      -1.7632278089781147e-06,
+      0.9999999643290102,
+      -6.04174423280014e-07,
+      6.048059716227485e-07,
+      0.999999962608151,
+      -1.7214099433390638e-06,
+      -1.45213890705168e-06,
+      0.9999999633155855,
+      2.791030135042102e-07,
+      -2.802758964544929e-07,
+      0.9999999608396994,
+      5.08151564408206e-07,
+      -3.3196292172349436e-06,
+      0.2599176762953972,
+      -0.023888352223660942,
+      0.01636684300946906,
+      0.006727511406169137,
+      0.011617176745789552,
+      0.8783630238395175,
+      -0.1858770542202276,
+      -0.23168581820206227,
+      0.049501173020254835,
+      0.193266193180804,
+      0.039902974601316706,
+      0.03278358773980635,
+      -0.013454897745524913,
+      -0.01546443434677428,
+      0.0069447972267354064,
+      -0.0033997807391620044,
+      0.0986852224467495,
+      0.09499730692177419,
+      0.9641918624215318,
+      0.0986852224467495,
+      0.09499730692177419,
+      -1.1358081374775149,
+      1.271161318901661,
+      0.8932845905851093,
+      -0.00028373091539814264,
+      -0.000625182350911716,
+      -0.00035285408995531413,
+      0.004404926903834394,
+      0.0657326880357212
+    ],
+    "feature_scale": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      0.06254785054645574,
+      0.13344656685249562,
+      0.15929428399768245,
+      0.22360253248763745,
+      0.11306479742517885,
+      0.2950522652206612,
+      0.08184812062500058,
+      0.13688453753973095,
+      0.16384178375404349,
+      0.23068473396287012,
+      0.11135767196817835,
+      0.29065451744990844,
+      0.005588533249091393,
+      0.04008315223855126,
+      0.03995383216476192,
+      0.1456067399048179,
+      0.03337286125889756,
+      0.2566890842277824,
+      0.08065716899152668,
+      0.1751606917690908,
+      0.13342177591864474,
+      0.32024579574719575,
+      0.13483341746658012,
+      0.29365293943171294,
+      0.0854249668306585,
+      0.1809360247916829,
+      0.14257855817758056,
+      0.3331707280717966,
+      0.13667844420731534,
+      0.28952622749338613,
+      0.002975548223481614,
+      0.029314701727230802,
+      0.029364518783840367,
+      0.01446188341743657,
+      0.034146860865431714,
+      0.08402593313688549,
+      0.028830186139201002,
+      0.06828470468763563,
+      0.04205095665648391,
+      0.047894484055963436,
+      0.11296788124807844,
+      0.24071312175564372,
+      0.030039545527692692,
+      0.07361153567074438,
+      0.05035916035217114,
+      0.04485471529613699,
+      0.10970722912195004,
+      0.2303888020456791,
+      0.004054613593713517,
+      0.043288862235272764,
+      0.042638726528088,
+      0.00939681879909964,
+      0.0342346078633072,
+      0.07885197433187624,
+      1.0,
+      0.00019686921732677156,
+      0.00019687689919052457,
+      1.0,
+      0.0003769406586321152,
+      0.0002572233523487951,
+      1.0,
+      0.0002506490885474744,
+      0.00025066021207849527,
+      1.0,
+      0.00037914228190369967,
+      0.0002332410815124234,
+      0.017956878724052966,
+      0.08122895018450875,
+      0.08392331524854513,
+      0.036478717420943045,
+      0.13102807949953155,
+      0.23359112494295892,
+      0.030392752833735017,
+      0.12941399206128565,
+      0.129400380887734,
+      0.03088929380756893,
+      0.06535208404354204,
+      0.05673633301280263,
+      0.028985758631412686,
+      0.1292545016292264,
+      0.1293411535158385,
+      0.0284436853207711,
+      0.0678469628633416,
+      0.05420330782976392,
+      0.014615400384792698,
+      0.08128279609138188,
+      0.07958731962867902,
+      0.02869004169805554,
+      0.12066887796322033,
+      0.16931402945644453,
+      0.23669027993152247,
+      0.3402212075212902,
+      0.39261502863739933,
+      0.2438610056285892,
+      0.2902438738218505,
+      0.16772525999943208,
+      0.22201129901364738,
+      0.3430574985695197,
+      0.3929276135452727,
+      0.23281038103195478,
+      0.2802201923414673,
+      0.16364607829500052,
+      0.376120917008135,
+      0.2617887334128228,
+      0.2772485972136387,
+      0.1397776772855153,
+      0.2585655965384789,
+      0.18359558074748747,
+      0.3619970088163914,
+      0.26897725536980915,
+      0.2797263943310498,
+      0.14121349852030574,
+      0.25806939766192094,
+      0.18445846423255427,
+      1.0,
+      0.00019228999812673418,
+      0.00019229940726313397,
+      1.0,
+      0.00019928159566373624,
+      0.00019568101651934813,
+      1.0,
+      0.0002000388980456119,
+      0.00020004259980169537,
+      1.0,
+      0.00019362646593061608,
+      0.00020456619047291535,
+      1.0,
+      0.0001999870211303536,
+      0.0001999893426063757,
+      1.0,
+      0.0001826495616534079,
+      0.0001917159645590281,
+      1.0,
+      0.00020416256156494868,
+      0.00020416437171350877,
+      1.0,
+      0.0001837775151456342,
+      0.00019700786710914893,
+      0.6973894449862845,
+      0.2834388022702271,
+      0.6585183148454777,
+      0.26052382090014137,
+      0.10973404344478302,
+      0.28222733681106826,
+      0.4248048048339193,
+      0.0776855015977349,
+      0.039567507805689475,
+      0.07749665960660117,
+      0.017581323418846898,
+      0.0129828240277841,
+      0.010707341161524542,
+      0.012080229964357694,
+      0.008614136086724275,
+      0.009225977543137906,
+      0.38595889097732944,
+      0.38891532027006326,
+      0.2994850295447697,
+      0.38595889097732944,
+      0.38891532027006326,
+      0.2994850299671971,
+      0.28789401206091153,
+      0.08720800584495604,
+      0.4925097687106326,
+      0.4808552507810038,
+      0.24495724208753944,
+      0.2961617537203868,
+      0.029547219091798003
+    ],
+    "fit_split": "train",
+    "xyz_reference": "SMPL Th; isotropic RMS, no target-cloud centering",
+    "xyz_scale": 0.33665803959001805
+  },
+  "normalization_source": "train",
+  "partial": false,
+  "physics": {
+    "base_index_sha256": "433ae512690f67ba1c9718cd4601733e8a0d7133e9bbb8d72cd5898f4ed0b0f7",
+    "base_radar_position_m": [
+      0,
+      0,
+      2.1
+    ],
+    "cache_reference": "../single_person_v3_visibility_v2",
+    "geometry_index_sha256": "87d1f7189403a5759954260799e7d6cd765172117c607de012a1ebf470e00cbc",
+    "global_feature_names": [
+      "visible_area_fraction",
+      "visible_area_m2",
+      "total_area_m2",
+      "visible_solid_angle_sr",
+      "visible_incidence_cos_mean",
+      "visible_range_mean_m",
+      "anchor_visible_fraction",
+      "front_area_fraction"
+    ],
+    "grid": {
+      "angle_limit_deg": 80.0,
+      "angle_step_deg": 1.0,
+      "doppler_step_mps": 0.06053073347107438,
+      "origin_csv_m": [
+        0.0,
+        0.0,
+        2.404
+      ],
+      "range_max_m": 8.0,
+      "range_min_m": 0.2,
+      "range_step_m": 0.059765625
+    },
+    "index_sha256": "6e4710b3e161a4ead22bb4ace96839cdd04198511837af9e696cebe22b932852",
+    "normalization": {
+      "fit_split": "train",
+      "global_mean": [
+        0.2724019399108215,
+        0.48872637726182405,
+        1.7943886135454639,
+        0.1042765370948259,
+        0.40765815969136787,
+        1.5513216950761304,
+        0.2869178127754545,
+        0.43694298985285607
+      ],
+      "global_scale": [
+        0.0794694544394331,
+        0.14367471815507782,
+        0.08080351217077483,
+        0.02690268081456887,
+        0.0665893126495977,
+        0.2846958835827864,
+        0.08541210919728251,
+        0.03311437656537591
+      ],
+      "region_mean": [
+        0.27523168562049233,
+        0.010181799526782657,
+        0.03738309611301551,
+        0.44375817781866994,
+        0.5562418221884993,
+        0.16852649219144208,
+        0.0021724278563217173,
+        0.2460084141468987,
+        0.048830106694665386,
+        1.1566937846093295,
+        1.1168456144427399,
+        0.28691781239056624,
+        0.45508143775027027
+      ],
+      "region_scale": [
+        0.2956212517774899,
+        0.01157219996226556,
+        0.012296962061932475,
+        0.2806970113030313,
+        0.2806970112997369,
+        0.19025243214589463,
+        0.004231429177541238,
+        0.2300481152530165,
+        0.08289470908730395,
+        0.84803535751018,
+        0.8257351049445368,
+        0.4523228728724406,
+        0.4979782352326426
+      ],
+      "sampling": "accepted train centers; regions pooled"
+    },
+    "preparation_signature": "1c83afe8a892b8cf2b3bdd42b2788156b44c83a1b5cb66358f1615cd6eec3f6b",
+    "radar_position_m": [
+      0.0,
+      0.0,
+      2.404
+    ],
+    "region_feature_names": [
+      "visible_area_fraction",
+      "visible_area_m2",
+      "total_area_m2",
+      "front_area_fraction",
+      "backface_area_fraction",
+      "occluded_area_fraction",
+      "visible_solid_angle_sr",
+      "visible_incidence_cos_mean",
+      "visible_incidence_cos_min",
+      "visible_range_mean_m",
+      "visible_range_min_m",
+      "anchor_center_visible",
+      "anchor_front_facing"
+    ],
+    "sampling": {
+      "occlusion_tolerance_m": 0.001,
+      "pixel_step_deg": 0.125,
+      "supersample": 8
+    },
+    "version": "human_visibility_v2"
+  },
+  "radar_position_m": [
+    0,
+    0,
+    2.1
+  ],
+  "training_plan": {
+    "batches_per_epoch": 13684,
+    "drop_last": false,
+    "sampling": "shuffle_without_replacement",
+    "sampling_scope": "global_across_all_train_sequences",
+    "start_step": 0,
+    "target_epochs": 10,
+    "target_step": 136840,
+    "temporal_order": "chronological_within_each_condition_window",
+    "train_samples": 218930
+  },
+  "training_point_stats": {
+    "empty_frames": 0,
+    "empty_rate": 0.0,
+    "frames": 218930,
+    "max_points": 1985,
+    "mean_points": 128.51005344173936,
+    "p50_points": 107.0,
+    "p90_points": 228.0,
+    "p99_points": 458.70999999999185,
+    "split": "train",
+    "std_points": 86.59633981522403
+  }
+}

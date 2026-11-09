@@ -1,6 +1,6 @@
 # V4 可见性条件训练
 
-V4 在 V3 的 22D 表面几何条件之外，增加独立的区域可见性编码器（13D）和全局物理编码器（8D）。表面区域仍为 48 个，原来的 24 个关节和 48 个表面几何令牌数量不变。区域物理编码进入表面令牌，全局物理编码进入全局条件；二者同时进入点数条件。原 V3 的损失、真实 GT 监督和评测协议不变。
+V4 在 V3 的 22D 表面几何条件之外，增加独立的区域可见性编码器（13D）和全局物理编码器（8D）。默认配置使用 24 个关节和 48 个表面几何令牌。区域物理编码进入表面令牌，全局物理编码进入全局条件，二者同时进入点数条件。训练沿用 V3 的损失、真实 GT 监督和评测协议。
 
 本次仅准备训练入口与验收，不启动正式训练。模型是否改善生成分布，需要训练后的留出集、多 seed 对照；缓存与代码验证通过不代表生成质量已改善。
 
@@ -64,6 +64,42 @@ bash tools/train_visibility_v4.sh \
 ```
 
 脚本末尾允许追加显式参数，例如 `--device cuda:0`。更改训练计划应记录在实验说明中；不要覆盖既有 V3 输出。
+
+## 96 锚点对照（2026-11-09）
+
+V4-96 使用 96 个 SMPL 表面锚点。每个锚点对应 22D 表面条件和 13D 可见性条件，模型共接收 24 个关节和 96 个表面几何令牌。对照使用相同的 V1 点云缓存、划分、15 cm 局部归属半径、10 轮训练计划和生成验证协议。几何原点为 2.1 m，物理原点为 2.404 m，角度子采样为 8×。
+
+同步代码后，在服务器 PT 环境执行：
+
+```bash
+cd /mnt/data/lzy/workspace/mesh_gen
+bash tools/prepare_visibility_v4_96.sh
+bash tools/train_visibility_v4.sh --surface-points 96
+```
+
+准备脚本依次构建 22D 几何缓存、物理缓存，验证所有序列，再生成组合索引。原 V1 点云通过索引引用。缓存与输出路径如下。
+
+| 用途 | 路径 |
+|---|---|
+| 22D 几何 | `data_cache/single_person_v2_surface_velocity_s96` |
+| 可见性 | `data_cache/single_person_v3_visibility_v2_s96` |
+| 组合训练索引 | `data_cache/single_person_v4_visibility_training_s96` |
+| 训练产物 | `runs/single_person_v4_visibility_s96` |
+
+可见性默认使用 16 个序列进程和 Linux native 后端。通过 `VISIBILITY_WORKERS` 调整并发，或通过 `VISIBILITY_RASTER_BACKEND=numpy` 选择 NumPy。中断后用相同配置重跑准备脚本，已完成的序列可复用。
+
+训练入口会校验组合缓存的锚点数。首次训练从随机初始化开始。恢复时使用同一 96 点缓存及其检查点：
+
+```bash
+bash tools/train_visibility_v4.sh --surface-points 96 \
+  --resume runs/single_person_v4_visibility_s96/last.pt
+```
+
+导出新 SMPL 条件时，给 `radar_diffusion.prepare condition` 传入 `--surface-points 96 --surface-velocity --physics-training-cache data_cache/single_person_v4_visibility_training_s96`，并选择对应的 SMPL 资产。评测将同一组合缓存与 96 点检查点配对。
+
+本地完整回归为 **184 passed、3 skipped**。96 点用例从合成 SMPL 构建真实 NumPy 栅格缓存，验证组合缓存、两步训练与恢复、离线评测、SMPL 条件导出和采样。两个 Bash 入口也在本地隔离目录中完成了并行准备和一轮合成训练（4 步），检查点确认为 96 锚点。另在本地 RTX 4070 SUPER 用正式模型宽度及层数检查 CUDA 前向、反向和采样，batch 为 2，包含 1,985 点样本，物理分支梯度有限且非零。3 项 Linux native 用例在本地 Windows 环境跳过。
+
+生成质量用同条件的 V4-48 / V4-96 对照评估。联合报告 F1、尾部 Chamfer、点数误差和 5/10/20 cm 的 GT 参照密度指标。局部回波归属率用于诊断锚点覆盖。
 
 ## 采样与速度分支
 

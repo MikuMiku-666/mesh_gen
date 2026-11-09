@@ -13,9 +13,9 @@ from radar_diffusion.geometry import (
 )
 
 
-def _synthetic_smpl_asset(path):
-    """A tiny 24-joint LBS model with 48 independently oriented top faces."""
-    face_count = 48
+def _synthetic_smpl_asset(path, *, columns=8):
+    """A tiny 24-joint LBS model with a grid of independent top faces."""
+    face_count = columns * 6
     vertex_count = 24 + face_count * 3
     template = np.zeros((vertex_count, 3), dtype=np.float32)
     template[1] = [1.0, 0.0, 0.0]
@@ -24,7 +24,7 @@ def _synthetic_smpl_asset(path):
         template[joint] = [0.01 * joint, 0.25 + 0.005 * joint, 0.1]
 
     faces = np.empty((face_count, 3), dtype=np.int64)
-    x_centers = np.linspace(-1.2, 1.2, 8)
+    x_centers = np.linspace(-1.2, 1.2, columns)
     y_centers = np.linspace(-0.8, 0.8, 6)
     face_index = 0
     for y in y_centers:

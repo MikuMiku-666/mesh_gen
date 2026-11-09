@@ -399,6 +399,8 @@ def _write_json_line(stream, event: dict[str, Any]) -> None:
 def _parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Train the variable-count radar diffusion model")
     parser.add_argument("--cache", required=True, help="Prepared local cache directory")
+    parser.add_argument('--expected-surface-points', type=int,
+                        help='Require this surface anchor count in the selected cache')
     parser.add_argument("--output", required=True, help="Training artifact directory")
     parser.add_argument("--device", default="auto",
                         help="auto, cpu, cuda[:index], mps, or a registered vendor backend")
@@ -466,6 +468,11 @@ def main(argv=None) -> int:
     if not index_path.is_file():
         raise FileNotFoundError(f"Prepared cache index not found: {index_path}")
     index = json.loads(index_path.read_text(encoding="utf-8"))
+    if args.expected_surface_points is not None:
+        cached_surface_points = (index.get('geometry') or {}).get('surface_points')
+        if cached_surface_points != args.expected_surface_points:
+            raise ValueError(f'Expected {args.expected_surface_points} surface anchors, '
+                             f'cache has {cached_surface_points}')
     if "train" not in index.get("splits", {}):
         raise ValueError("Cache index has no train split")
     normalization = index.get("normalization")

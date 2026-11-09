@@ -16,16 +16,28 @@ from test_geometry import _synthetic_smpl_asset
 
 
 @pytest.fixture
-def fixture(tmp_path):
+def fixture(tmp_path, request):
+    surface_points = getattr(request, 'param', 6)
     root,base,split = build_fake_dataset(tmp_path)
     # Keep held-out counts inside train support for the short pipeline test.
     val_name = json.loads(split.read_text())['splits']['val'][0]
     (root/val_name/'pointcloud/pcdata_aligned.csv').write_text(
         ''.join(f'{i*.1},1,1,0,0,1,1,.5,.5,\n' for i in range(9)))
     prepare_cache(root,split,base)
-    asset = tmp_path/'SMPL_NEUTRAL.pkl'; _synthetic_smpl_asset(asset)
-    geo=tmp_path/'geometry'; gi=augment_cache(base,root,asset,geo,surface_points=6,surface_velocity=True)
-    physical=tmp_path/'visibility';physical.mkdir()
+    asset = tmp_path/'SMPL_NEUTRAL.pkl'
+    _synthetic_smpl_asset(asset, columns=max(8, surface_points // 6))
+    geo = tmp_path/'geometry'
+    gi = augment_cache(base, root, asset, geo, surface_points=surface_points, surface_velocity=True)
+    physical = tmp_path/'visibility'
+    if surface_points == 96:
+        from tools.prepare_physics_cache import main as prepare_visibility
+        from tools.validate_physics_cache import validate
+        prepare_visibility(['--base-cache', str(base), '--root', str(root), '--smpl-model', str(asset),
+                            '--geometry-cache', str(geo), '--output', str(physical),
+                            '--surface-points', '96', '--supersample', '2'])
+        validate(physical, complete=True, verify_source=True)
+        return geo, physical, tmp_path/'combined'
+    physical.mkdir()
     pi=dict(version=VISIBILITY_VERSION, partial=False, geometry_index_sha256=digest(geo/'index.json'),
         base_index_sha256=gi['base_index_sha256'], splits=gi['splits'],
         base_radar_position_m=gi['radar_position_m'],radar_position_m=[0.,0.,2.404],
@@ -95,17 +107,25 @@ def test_physics_region_dtype_and_identity_are_strict(fixture):
         prepare_training_cache(geo,physical,combined)
 
 
+@pytest.mark.parametrize('fixture', [6, 96], indirect=True, ids=['small', 'surface96'])
 def test_v4_training_checkpoint_resume_and_evaluate(fixture, tmp_path):
     geo,physical,combined=fixture
-    prepare_training_cache(geo,physical,combined)
+    index = prepare_training_cache(geo, physical, combined)
+    surface_points = index['geometry']['surface_points']
     run=tmp_path/'run'
     common=['--cache',str(combined),'--output',str(run),'--device','cpu','--batch-size','2',
             '--no-progress','--generation-eval-every','0','--eval-every','0','--save-every','1']
+    with pytest.raises(ValueError, match='Expected 48 surface anchors'):
+        train_main([*common, '--expected-surface-points', '48'])
+    common += ['--expected-surface-points', str(surface_points)]
     train_main([*common,'--architecture','v4','--steps','1','--width','16','--heads','4',
                 '--blocks','1','--inducing','3','--diffusion-steps','8'])
     model,cp,_=load_model_checkpoint(run/'last.pt',torch.device('cpu'))
     assert cp['physics']['version']==VISIBILITY_VERSION and cp['step']==1
     batch=collate_frames([RadarFrameDataset(combined,'train')[0]])
+    assert model.config.surface_points == surface_points
+    assert batch['surface_features'].shape == (1, surface_points, 22)
+    assert batch['physics_region_features'].shape == (1, surface_points, 13)
     assert torch.isfinite(model.count_logits(batch['features'],**model_geometry_kwargs(batch))).all()
     train_main([*common,'--steps','2','--resume',str(run/'last.pt')])
     _,cp,_=load_model_checkpoint(run/'last.pt',torch.device('cpu'))
@@ -124,7 +144,7 @@ def test_v4_training_checkpoint_resume_and_evaluate(fixture, tmp_path):
     name=source['splits']['train'][0]
     condition=tmp_path/'new_condition.npz'
     export_condition(tmp_path/'source'/name/'smpl/smpl.json', condition, 4, 10,
-        window=3,smpl_model=tmp_path/'SMPL_NEUTRAL.pkl',surface_points=6,
+        window=3,smpl_model=tmp_path/'SMPL_NEUTRAL.pkl',surface_points=surface_points,
         surface_velocity=True,physics_training_cache=combined)
     sample_main(['--checkpoint',str(run/'last.pt'),'--condition',str(condition),
         '--output',str(tmp_path/'sample.npz'),'--device','cpu','--steps','2','--count','2'])
