@@ -14,7 +14,9 @@ from radar_diffusion.geometry import SMPLGeometry
 from radar_diffusion.model_v2 import ModelConfigV2,SingleFrameGeneratorV2
 from radar_diffusion.prepare import prepare_cache
 from radar_diffusion.prepare_v2 import augment_cache
-from radar_diffusion.video_render import render_video,resolve_ffmpeg,_validate_data
+from radar_diffusion.video_render import (VELOCITY_NEAR_ZERO_COLOR, VELOCITY_PALETTE,
+                                           VELOCITY_PALETTE_NAME, render_video, resolve_ffmpeg,
+                                           _validate_data)
 from tools.render_sequence_video import select_clip,main
 from tools.render_sequence_video import prediction_metrics, select_saved_frames, predict_velocity
 from radar_diffusion.velocity import VelocityBranch, VelocityConfig
@@ -33,6 +35,15 @@ def tiny_video_data():
         generated_points=np.array([[0,0,.5],[.1,0,.5],[.05,0,.5]],np.float32),
         generated_offsets=np.array([0,1,2,3,3]),
         metadata=np.asarray(json.dumps(dict(sequence='toy',checkpoint_step=12,seed=3,n_samples=2,radar_position_m=[0,0,2.1]))))
+
+
+def test_velocity_palette_uses_green_for_low_speed():
+    from matplotlib.colors import LinearSegmentedColormap, to_rgb
+    palette=LinearSegmentedColormap.from_list(VELOCITY_PALETTE_NAME,VELOCITY_PALETTE,N=257)
+    stops=dict(VELOCITY_PALETTE)
+    np.testing.assert_allclose(palette(.5)[:3],to_rgb(VELOCITY_NEAR_ZERO_COLOR),atol=1e-6)
+    assert stops[.44]==stops[.56]==VELOCITY_NEAR_ZERO_COLOR
+    assert stops[0.]!=VELOCITY_NEAR_ZERO_COLOR and stops[1.]!=VELOCITY_NEAR_ZERO_COLOR
 
 
 def test_video_bounds_retain_isolated_returns_and_shared_world_scale():
@@ -102,6 +113,8 @@ def test_learned_color_renderer_bypasses_geometric_velocity(tmp_path,monkeypatch
         frame_annotations=['GT V MAE=.2','GT V MAE=1.0'])
     assert output.stat().st_size>1000
     assert result['radial_velocity_coloring']['generated'].startswith('learned prediction')
+    assert result['radial_velocity_coloring']['palette']==VELOCITY_PALETTE_NAME
+    assert result['radial_velocity_coloring']['near_zero_color']==VELOCITY_NEAR_ZERO_COLOR
 
 
 def test_encoding_failure_leaves_no_fake_video_or_preview(tmp_path):

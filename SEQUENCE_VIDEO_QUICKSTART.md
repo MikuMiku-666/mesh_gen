@@ -21,6 +21,8 @@ python tools/render_sequence_video.py \
   --output runs/single_person_v3/videos/walking_100_249.mp4
 ```
 
+V4 使用 `--cache data_cache/single_person_v4_visibility_training --checkpoint runs/single_person_v4_visibility/best_generated.pt`，其余参数相同。加 `--radial-velocity` 可同时显示径向速度着色，近零速度为绿色。
+
 `--sequence` 是序列目录名，必须属于指定的 `--split`。`--start-frame` 指原始标注的 `frame_index`，不是划分后的样本序号。省略时从该序列第一个有效条件窗口中心开始；`--frames 0` 读取从起点到序列结束的全部有效中心帧。模型需要前后文，因此序列首尾的一部分原始帧不会成为有效中心帧。
 
 请求的区间必须连续、完整、时间戳递增且没有超过缓存阈值的时间断点。脚本不会跳过缺帧后拼接动作；遇到这种情况应选择另一段连续区间。
@@ -110,7 +112,7 @@ python -u tools/render_sequence_video.py \
   --output runs/single_person_v3/videos/backfall_49_78_radial_velocity.mp4
 ```
 
-生成点使用 15 cm 内最近的 SMPL 网格顶点估计速度，再投影到该雷达点自身的视线方向。至少需要两帧网格，首帧使用前向差分，后续使用后向差分。红色表示朝雷达，蓝色表示远离，色标固定为 ±2 m/s。无法估速的点显示为灰色并保留原坐标。
+生成点使用 15 cm 内最近的 SMPL 网格顶点估计速度，再投影到该雷达点自身的视线方向。至少需要两帧网格，首帧使用前向差分，后续使用后向差分。绿色表示接近零速度，红色表示朝雷达，蓝色表示远离，色标固定为 ±2 m/s。无法估速的点显示为灰色并保留原坐标。
 
 三栏共用一条色标。提供 `--gt-radar-csv` 时，脚本按时间戳与逐点 XYZ 核对配对，GT 使用实测 V。当前暂按 CSV 的单位为 m/s、远离为正处理，绘图前将符号转换为朝向雷达为正。若采集端确认 CSV 已是朝向为正，使用 `--gt-velocity-sign toward`。省略 `--gt-radar-csv` 时，GT 也按同一套 SMPL 几何方法着色。
 
