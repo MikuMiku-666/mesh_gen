@@ -9,7 +9,8 @@ from urllib.parse import quote
 
 
 ACTION_NAMES = dict(jumpjack='开合跳', walking='走路', boxing='拳击', jogging='慢跑',
-    backwalk='倒走', bend='弯腰', sidebend='侧弯', drink='喝水', lie='躺下', sit='坐下',
+    backwalk='倒走', sidewalk='侧走', gym='健身动作', bend='弯腰', sidebend='侧弯',
+    drink='喝水', lie='躺下', sit='坐下',
     situp='仰卧起坐', squart='深蹲', sweeping='扫地', waving='挥手',
     **{'front-leg-stretch':'前侧伸腿', 'side-leg-stretch':'侧向伸腿', 'goose-step':'正步',
        'backfall':'向后跌倒', 'frontfall':'向前跌倒', 'sidefall':'侧向跌倒'})
@@ -26,6 +27,7 @@ def number(value, digits=3, percent=False):
 def build_gallery(directory):
     directory=Path(directory).resolve()
     manifest=json.loads((directory/'manifest.json').read_text(encoding='utf-8'))
+    anchor_comparison=bool(manifest['settings'].get('compare_checkpoint'))
     cards=[];epochs=set();frames=set();modes=set();actions=[];all_grid=True
     for clip in manifest['clips']:
         if clip.get('status') not in (None,'complete'):continue
@@ -57,6 +59,11 @@ def build_gallery(directory):
             mae=(summary.get('resampled_displacement_m') or summary.get('projection_displacement_m') or {}).get('mean')
             metric_text=(f'<span>平均移动 <b>{number(mae*100 if mae is not None else None,2)}</b> cm</span>'
                 f'<span>实际重排点数 <b>{escape(summary.get("rearranged_from_projection_points","—"))}</b></span>')
+        details=f'<span>速度权重第 {epoch if epoch is not None else "—"} 轮 · {escape(display_mode)}</span>'
+        if anchor_comparison:
+            checkpoints=metadata['anchor_comparison']['checkpoints']
+            metric_text=''.join(f'<span>{c["anchors"]} 锚点 · step {c["step"]:,}</span>' for c in checkpoints)
+            details=f'<span>{escape(metadata["split"])} 划分</span>'
         links=f'<a href="{escape(quote(name))}" download>下载视频</a>'
         if sidecar.is_file():links+=f' · <a href="{escape(quote(sidecar.name))}" target="_blank" rel="noopener">详细指标</a>'
         cards.append(f'''<article class="clip" data-action="{escape(action)}"
@@ -64,7 +71,7 @@ def build_gallery(directory):
 <div class="heading"><h2>{escape(label)} <small>{escape(action)}</small></h2><span>{links}</span></div>
 <div class="metrics">{metric_text}
 <span>帧 {clip['start_frame']}–{clip['end_frame']} · {metadata.get('frame_count',clip.get('frames','—'))} 帧</span>
-<span>速度权重第 {epoch if epoch is not None else '—'} 轮 · {escape(display_mode)}</span></div>
+{details}</div>
 <video controls muted loop playsinline preload="none"{poster} src="{escape(quote(name))}"></video>
 <p class="sequence">{escape(clip['sequence'])}</p></article>''')
     if not cards:raise ValueError('No completed MP4 videos found in this directory')
@@ -105,16 +112,27 @@ action.onchange=filter;search.oninput=filter;sort.onchange=()=>{[...cards].sort(
 rate.onchange=()=>videos.forEach(v=>v.playbackRate=Number(rate.value));document.querySelector('#pause').onclick=()=>videos.forEach(v=>v.pause());
 videos.forEach(v=>v.addEventListener('play',()=>{v.playbackRate=Number(rate.value);videos.forEach(other=>{if(other!==v)other.pause()})}));filter();
 </script></body></html>'''
-    badges=[f'{len(cards)} 个视频',f'{escape(manifest["settings"].get("split","unknown"))} 划分',
-            '每段 '+', '.join(map(str,sorted(frames)))+' 帧','速度权重第 '+', '.join(map(str,sorted(epochs)))+' 轮',
-            ' / '.join(escape(m) for m in sorted(modes))]
+    split=manifest['settings'].get('split','unknown')
+    badges=[f'{len(cards)} 个视频','验证集与测试集' if split=='heldout' else f'{escape(split)} 划分',
+            '每段 '+', '.join(map(str,sorted(frames)))+' 帧']
+    if not anchor_comparison:
+        badges.extend(['速度权重第 '+', '.join(map(str,sorted(epochs)))+' 轮',
+                       ' / '.join(escape(m) for m in sorted(modes))])
     page=page.replace('__BADGES__',''.join(f'<span>{b}</span>' for b in badges))
     page=page.replace('__OPTIONS__',options).replace('__CARDS__','\n'.join(cards))
-    if all_grid:
+    if anchor_comparison:
+        page=page.replace('速度预测视频预览','V4 锚点对照').replace('速度预测 · 动作视频预览','V4 · 48 / 96 锚点动作对照')
+        page=page.replace('左：GT 点＋实测速度　｜　中：同一批 GT 点＋预测速度　｜　右：生成点＋预测速度',
+                          '左：真实 GT　｜　中：V4 48 锚点　｜　右：V4 96 锚点')
+        page=page.replace('MAE 和方向准确率仅在真实 GT 点上计算。\n当前为条件均值视频时，不能把颜色分布直接当作随机采样速度分布。',
+                          '低速为黑色，灰色表示速度不可用。三栏速度均由同一 SMPL 网格估算。'
+                          '两版使用同一帧、同一采样种子和同一视角，点数由各自模型生成。')
+        page=page.replace('<select id="sort"','<select hidden id="sort"')
+    elif all_grid:
         page=page.replace('速度预测 · 动作视频预览','格点占据重采样 · 动作视频预览')
         page=page.replace('左：GT 点＋实测速度　｜　中：同一批 GT 点＋预测速度　｜　右：生成点＋预测速度',
                           '左：真实 GT　｜　中：原始生成点　｜　右：格点投影／占据重采样后的生成点')
-        page=page.replace('MAE 和方向准确率仅在真实 GT 点上计算。','低速点为深紫色。卡片显示平均位移和实际重排点数，不计算生成点与 GT 的伪逐点速度误差。')
+        page=page.replace('MAE 和方向准确率仅在真实 GT 点上计算。','低速颜色见视频色标。卡片显示平均位移和实际重排点数，不计算生成点与 GT 的伪逐点速度误差。')
         page=page.replace('MAE 从低到高','移动距离从低到高').replace('MAE 从高到低','移动距离从高到低')
     output=directory/'index.html'
     temporary=directory/'index.html.tmp'

@@ -1,4 +1,4 @@
-"""Render synchronized 3D GT/SMPL and two independent generated-cloud videos."""
+"""Render synchronized GT/SMPL and two generated-cloud panels."""
 from __future__ import annotations
 import argparse
 import hashlib
@@ -186,6 +186,24 @@ def collect_clip(args):
     if velocity_checkpoint and file_digest(velocity_checkpoint) != velocity_digest:
         raise ValueError('Velocity checkpoint changed while loading; retry with a saved epoch copy')
     indices,rows,times=select_clip(dataset,args.sequence,args.start_frame,args.frames)
+    compare_checkpoint = getattr(args, 'compare_checkpoint', None)
+    if compare_checkpoint:
+        compare_model, compare_payload, compare_norm = load_model_checkpoint(compare_checkpoint, device)
+        compare_data = RadarFrameDataset(args.compare_cache, args.split)
+        compare_scale, compare_radar, compare_direction, _ = _validate_checkpoint_cache(
+            compare_model, compare_payload, compare_norm, compare_data.index)
+        versions = (model.config, compare_model.config)
+        if any(getattr(c, 'architecture', None) != 'radar_visibility_v4' for c in versions) or (
+                tuple(c.surface_points for c in versions) != (48, 96)):
+            raise ValueError('Anchor comparison requires V4 checkpoints with 48 and 96 anchors in that order')
+        if args.steps > compare_model.config.diffusion_steps:
+            raise ValueError('--steps exceeds the comparison checkpoint diffusion schedule')
+        other_indices, other_rows, other_times = select_clip(
+            compare_data, args.sequence, args.start_frame, args.frames)
+        if (not np.array_equal(rows, other_rows) or not np.array_equal(times, other_times)
+                or not np.array_equal(radar, compare_radar)
+                or not np.array_equal(direction, compare_direction)):
+            raise ValueError('The two caches must share the same frame rows, timestamps and radar reference')
     body=SMPLGeometry(args.smpl_model)
     geo=checkpoint.get('geometry') or {}
     if geo.get('asset_sha256') and geo['asset_sha256']!=body.metadata['asset_sha256']:
@@ -195,12 +213,18 @@ def collect_clip(args):
     expected=dataset.index['sequences'][args.sequence].get('smpl_sha256')
     if expected and expected!=source_hash:
         raise ValueError('SMPL labels changed since geometry preparation')
+    if compare_checkpoint:
+        other_geometry = compare_payload['geometry']
+        other_source = compare_data.index['sequences'][args.sequence].get('smpl_sha256')
+        if (other_geometry['asset_sha256'] != body.metadata['asset_sha256']
+                or (other_source and other_source != source_hash)):
+            raise ValueError('Comparison cache uses different SMPL geometry or labels')
     frames=json.loads(source_bytes.decode('utf-8-sig'))['frames']
     truth=[];generated=[];vertices=[];joints=[];frame_ids=[];seeds=[];faces=None
     measured_v=[];predicted_v=[]
-    for index,row in tqdm(list(zip(indices,rows)),
+    for frame_number,(index,row) in enumerate(tqdm(list(zip(indices,rows)),
             desc='Predict V + generate 1 cloud/frame' if branch else 'Generate 2 clouds/frame',unit='frame',
-            position=getattr(args,'progress_position',0),dynamic_ncols=True):
+            position=getattr(args,'progress_position',0),dynamic_ncols=True)):
         item=dataset[index];fid=item['frame_index']
         label=frames[int(row)]
         if int(label['frame_index'])!=fid:
@@ -211,6 +235,18 @@ def collect_clip(args):
         mesh=body.world_mesh(label)
         raw=collate_frames([item]);batch={k:v.to(device) if isinstance(v,torch.Tensor) else v for k,v in raw.items()}
         truth.append(relative_to_world(item['points'].numpy(),item['center'].numpy(),scale))
+        if compare_checkpoint:
+            other_item = compare_data[other_indices[frame_number]]
+            other_truth = relative_to_world(other_item['points'].numpy(),
+                                            other_item['center'].numpy(), compare_scale)
+            if (other_item['frame_index'] != fid or not torch.equal(item['center'],other_item['center'])
+                    or not np.array_equal(truth[-1], other_truth)):
+                raise ValueError(f'The two caches have different GT at frame {fid}')
+            other_batch = {k:v.to(device) if isinstance(v,torch.Tensor) else v
+                           for k,v in collate_frames([other_item]).items()}
+            draws = ((0, model, batch, scale), (0, compare_model, other_batch, compare_scale))
+        else:
+            draws = [(i, model, batch, scale) for i in ((0,) if branch else (0, 1))]
         if branch:
             with torch.no_grad():
                 encoded=model._prepare_condition(batch['features'],**model_geometry_kwargs(batch))
@@ -221,15 +257,16 @@ def collect_clip(args):
                 batch['surface_features'],device,condition_seed(args.seed,f'{args.sequence}:{fid}:V:GT',0),
                 args.velocity_output))
         draw_seeds=[]
-        for sample_id in ((0,) if branch else (0,1)):
+        for sample_id,draw_model,draw_batch,draw_scale in draws:
             seed=condition_seed(args.seed,f'{args.sequence}:{fid}',sample_id)
             with torch.no_grad():
-                result=model.sample(batch['features'],steps=args.steps,
-                    generator=make_generator(device,seed),**model_geometry_kwargs(batch))
+                result=draw_model.sample(draw_batch['features'],steps=args.steps,
+                    generator=make_generator(device,seed),**model_geometry_kwargs(draw_batch))
             cloud=result['points'][0][result['mask'][0]].cpu().numpy()
             if len(cloud)!=int(result['counts'][0]) or not np.isfinite(cloud).all():
                 raise ValueError('Invalid generated cloud/mask/count')
-            generated.append(relative_to_world(cloud,item['center'].numpy(),scale));draw_seeds.append(seed)
+            generated.append(relative_to_world(cloud,item['center'].numpy(),draw_scale))
+            draw_seeds.append(seed)
             if branch:
                 predicted_v.append(predict_velocity(branch,result['points'][0][result['mask'][0]],encoded,
                     batch['surface_features'],device,condition_seed(args.seed,f'{args.sequence}:{fid}:V:generated',0),
@@ -248,6 +285,19 @@ def collect_clip(args):
         alignment_status=dataset.index.get('alignment_status','unknown'),
         count_mode='autonomous model-predicted N; no GT count supplied to generation')
     velocity_arrays={}
+    if compare_checkpoint:
+        metadata.update(
+            generated_labels=['V4 · 48 anchors', 'V4 · 96 anchors'],
+            temporal_sampling='Same hash-seeded draw per frame for both checkpoints',
+            anchor_comparison={
+                'checkpoints': [
+                    dict(anchors=anchors, path=str(path), step=int(payload.get('step',0)),
+                         sha256=file_digest(path))
+                    for anchors,path,payload in ((48,args.checkpoint,checkpoint),
+                                                 (96,compare_checkpoint,compare_payload))
+                ],
+            },
+        )
     if branch:
         metadata.update(generated_labels=['GT XYZ + learned V','Generated XYZ + learned V'],
             velocity_checkpoint=str(velocity_checkpoint),velocity_epoch=velocity_payload['epoch'],
@@ -265,6 +315,8 @@ def collect_clip(args):
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--cache');p.add_argument('--checkpoint');p.add_argument('--data-root')
+    p.add_argument('--compare-cache',help='V4 96-anchor cache for a GT / 48 / 96 comparison')
+    p.add_argument('--compare-checkpoint',help='V4 96-anchor checkpoint for the third panel')
     p.add_argument('--smpl-model',default='assets/smpl/SMPL_NEUTRAL.pkl')
     p.add_argument('--sequence');p.add_argument('--split',choices=('train','val','test'),default='val')
     p.add_argument('--start-frame',type=int);p.add_argument('--frames',type=int)
@@ -291,6 +343,12 @@ def main(argv=None):
     p.add_argument('--mesh-alpha',type=float,default=.10);p.add_argument('--point-size',type=float,default=10.)
     p.add_argument('--ffmpeg',help='Optional ffmpeg executable path')
     args=p.parse_args(argv)
+    if bool(args.compare_cache)!=bool(args.compare_checkpoint):
+        p.error('--compare-cache and --compare-checkpoint must be provided together')
+    if args.compare_checkpoint:
+        if args.render_only or args.velocity_checkpoint:
+            p.error('Anchor comparison requires two XYZ checkpoints and a new clip')
+        args.radial_velocity=True
     if args.velocity_checkpoint:
         if args.render_only or args.comparison_rho is not None or args.gt_radar_csv:
             p.error('--velocity-checkpoint creates a new comparison; do not combine with render-only/gallery/GT CSV override')
@@ -336,12 +394,20 @@ def main(argv=None):
             args.frames = 150
         data=collect_clip(args)
         output.parent.mkdir(parents=True,exist_ok=True)
-        with output.with_suffix('.npz').open('wb') as stream:np.savez_compressed(stream,**data)
-        data_path=str(output.with_suffix('.npz').resolve())
+        archive=output.with_suffix('.npz')
+        temporary=archive.with_suffix('.npz.tmp')
+        try:
+            with temporary.open('wb') as stream:np.savez_compressed(stream,**data)
+            temporary.replace(archive)
+        finally:
+            temporary.unlink(missing_ok=True)
+        data_path=str(archive.resolve())
+    archive_metadata=json.loads(str(data['metadata']))
+    if 'anchor_comparison' in archive_metadata:
+        args.radial_velocity=True
     gt_velocity = measured_gt_velocities(data, args.gt_radar_csv) if args.gt_radar_csv else None
     prediction = data.get('generated_velocity_toward_mps')
     sources = None
-    archive_metadata=json.loads(str(data['metadata']))
     grid_comparison='sampling_grid' in archive_metadata
     metrics=prediction_metrics(data) if prediction is not None and not grid_comparison else None
     comparison_note=None
