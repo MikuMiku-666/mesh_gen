@@ -23,6 +23,8 @@ def compare_reports(reports, labels=None):
     candidates = []
     versions=[g.get('reference_distribution_standard',{}).get('version') for g in evaluations]
     density_comparable=all(versions) and len(set(versions))==1
+    set_versions=[(g.get('set_level') or {}).get('version') for g in evaluations]
+    set_comparable=all(set_versions) and len(set(set_versions))==1
     for label, r, g in zip(labels,reports,evaluations):
         if g['selection_score'] is None:
             raise ValueError('Missing selection score')
@@ -34,6 +36,7 @@ def compare_reports(reports, labels=None):
             count_mae=g['count_mae'],count_w1=g['count_w1'],
             reference_density_sequence_macro=({k:macro.get(k,{}).get('mean') for k in REFERENCE_DENSITY_KEYS}
                                                if density_comparable else None),
+            set_level=g.get('set_level') if set_comparable else None,
             repeat_selection_scores=g['repeat_selection_scores']))
     baseline = evaluations[0]
     paired = []
@@ -49,6 +52,10 @@ def compare_reports(reports, labels=None):
             sequences_degraded=sum(v<0 for v in deltas.values())))
     return dict(protocol_fingerprint=next(iter(fingerprints)),
         ranking_scope='F1 coverage candidate ranking only; assess GT-referenced density, count and position tradeoffs separately. No uniformity reward.',
+        set_level_version=set_versions[0] if set_comparable else None,
+        set_level_comparison=('descriptive reference bands and set-level tests for each candidate; '
+            'they do not change numerical_ranking' if set_comparable else
+            'unavailable: re-evaluate every candidate with the same set_level version; missing set_level is not evidence of equivalence'),
         reference_density_version=versions[0] if density_comparable else None,
         reference_density_comparison=('matched GT-referenced density version; concentration itself is not an error'
             if density_comparable else 'unavailable: re-evaluate all candidates with the same reference-density metric version; missing metrics are not zero'),

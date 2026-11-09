@@ -12,8 +12,10 @@ import numpy as np
 import torch
 from torch.utils.data import Subset
 
-from radar_diffusion.evaluation_protocol import (stratified_indices, sample_condition, generation_summary, DEFAULT_SEED)
+from radar_diffusion.evaluation_protocol import (stratified_indices, sample_condition,
+    generation_summary, to_world, DEFAULT_SEED)
 from radar_diffusion.data import RadarFrameDataset
+from radar_diffusion.set_metrics import condition_stratum, set_level_summary
 from radar_diffusion.metrics import (
     CHAMFER_TAIL_KEYS,
     CHAMFER_TAIL_PERCENTAGES,
@@ -261,6 +263,9 @@ def main(argv=None) -> int:
     metric_rows: list[dict[str, Any]] = []
     centroid_diversity_by_condition: list[float] = []
     generated_centroids_by_condition: dict[str, list[np.ndarray]] = defaultdict(list)
+    reference_world_by_condition: dict[str, np.ndarray] = {}
+    generated_world_by_condition: dict[str, list[np.ndarray]] = defaultdict(list)
+    strata_by_condition: dict[str, tuple[str, str, str]] = {}
     double_empty_pairs = one_empty_pairs = 0
     diffusion_generator = make_generator(device, args.seed + 7001)
     model_config = checkpoint.get("model_config", checkpoint.get("config", {}))
@@ -377,6 +382,14 @@ def main(argv=None) -> int:
                         row.update(action=_action_for_sequence(row['sequence']),quadrant=quadrant,
                                    range_bin=range_bin,condition_smpl_th_radar_range_m=center_radar_range)
                         metric_rows.append(row)
+                        condition_key = row['condition_id']
+                        if condition_key not in reference_world_by_condition:
+                            truth_world = to_world(batch['points'][i][batch['mask'][i]],
+                                                   batch['center'][i], xyz_scale)
+                            reference_world_by_condition[condition_key] = truth_world
+                            strata_by_condition[condition_key] = condition_stratum(
+                                row['sequence'], truth_world, radar_position)
+                        generated_world_by_condition[condition_key].append(generated_world)
                         if row['empty_match']==1. and row['chamfer_m'] is None:
                             double_empty_pairs += 1
                         elif row['empty_match']==0.:
@@ -427,6 +440,10 @@ def main(argv=None) -> int:
 
     generated_protocol = generation_summary(metric_rows,args.sample_steps,args.seed,args.cohort_seed,args.split,
         radar=radar_position,direction=radar_direction) if args.sample_steps else None
+    if generated_protocol is not None:
+        generated_protocol['set_level'] = set_level_summary(
+            metric_rows, reference_world_by_condition, generated_world_by_condition,
+            strata_by_condition, radar_position, radar_direction, seed=args.seed)
     local_generation_report = None
     if local_generation_rows:
         strata = {}

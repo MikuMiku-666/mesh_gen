@@ -68,6 +68,14 @@ def condition_seed(seed, condition_id, sample_id):
     return int.from_bytes(hashlib.sha256(data).digest()[:8], 'little') % (2**63-1)
 
 
+def to_world(points, center, xyz_scale):
+    """Selected normalized model-space points -> world meters."""
+    selected = points.detach().cpu().numpy() if isinstance(points, torch.Tensor) else points
+    origin = center.detach().cpu().numpy() if isinstance(center, torch.Tensor) else center
+    return (np.asarray(selected, dtype=np.float64) * float(xyz_scale)
+            + np.asarray(origin, dtype=np.float64))
+
+
 def sample_condition(model, batch, i, steps, seed, sample_id, normalization, radar, direction):
     """One condition per RNG stream, independent of outer batch size/order."""
     sequence = str(batch['sequence'][i])
@@ -85,10 +93,9 @@ def sample_condition(model, batch, i, steps, seed, sample_id, normalization, rad
     reference = batch['points'][i][batch['mask'][i]]
     if len(generated) != int(result['counts'][0]):
         raise ValueError('Generated mask/count disagree')
-    center = batch['center'][i].detach().cpu().numpy().astype(np.float64)
     scale = float(normalization['xyz_scale'])
-    world = generated.detach().cpu().numpy().astype(np.float64)*scale+center
-    truth = reference.detach().cpu().numpy().astype(np.float64)*scale+center
+    world = to_world(generated, batch['center'][i], scale)
+    truth = to_world(reference, batch['center'][i], scale)
     row = evaluate_cloud_pair(world,truth,radar,direction)
     digest = hashlib.sha256(np.round(truth,6).tobytes()+np.round(center,6).tobytes()).hexdigest()
     row.update(condition_id=identity,sequence=sequence,frame_index=frame,sample_id=sample_id,
