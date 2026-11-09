@@ -113,12 +113,20 @@ def test_online_offline_match_and_changed_protocol_archives_previous_champion(tm
     for offline in [a['generation_validation'],b['generation_validation']]:
         assert offline['protocol_fingerprint']==online['protocol_fingerprint']
         assert offline['selection_score']==online['selection_score']
+        assert offline['set_level']==online['set_level']
         assert [{k:r[k] for k in online['condition_samples'][0]} for r in offline['condition_samples']] == online['condition_samples']
         assert len(offline['one_nna_cd']['draws']) == 2
         assert all(draw['accuracy'] is None for draw in offline['one_nna_cd']['draws'])
     assert a['generation_validation']['one_nna_cd'] == b['generation_validation']['one_nna_cd']
     assert a['generation_validation']['condition_samples']==b['generation_validation']['condition_samples']
-    assert compare_reports([a,b])['paired_vs_first'][0]['sequence_macro_difference']==0.
+    comparison = compare_reports([a,b])
+    assert comparison['paired_vs_first'][0]['sequence_macro_difference']==0.
+    assert comparison['set_level_version']==online['set_level']['version']
+    different_band = copy.deepcopy(b)
+    different_band['generation_validation']['set_level']['max_band_pairs'] += 1
+    comparison = compare_reports([a,different_band])
+    assert comparison['set_level_version'] is None
+    assert comparison['paired_vs_first'][0]['sequence_macro_difference']==0.
     mismatch=copy.deepcopy(b);mismatch['generation_validation']['protocol_fingerprint']='wrong'
     with pytest.raises(ValueError,match='protocols differ'): compare_reports([a,mismatch])
     with pytest.raises(ValueError,match='Legacy'): compare_reports([{},{}])

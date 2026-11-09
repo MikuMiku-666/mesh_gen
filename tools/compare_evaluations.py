@@ -23,8 +23,11 @@ def compare_reports(reports, labels=None):
     candidates = []
     versions=[g.get('reference_distribution_standard',{}).get('version') for g in evaluations]
     density_comparable=all(versions) and len(set(versions))==1
-    set_versions=[(g.get('set_level') or {}).get('version') for g in evaluations]
-    set_comparable=all(set_versions) and len(set(set_versions))==1
+    set_payloads = [g.get('set_level') or {} for g in evaluations]
+    set_versions = [p.get('version') for p in set_payloads]
+    settings = ('version', 'seed', 'max_band_pairs', 'max_test_samples', 'label_shuffles', 'pooled_splits')
+    set_comparable = (all(p.get('status') == 'ok' and p.get('version') for p in set_payloads)
+                      and len({tuple(p.get(k) for k in settings) for p in set_payloads}) == 1)
     for label, r, g in zip(labels,reports,evaluations):
         if g['selection_score'] is None:
             raise ValueError('Missing selection score')
@@ -55,7 +58,7 @@ def compare_reports(reports, labels=None):
         set_level_version=set_versions[0] if set_comparable else None,
         set_level_comparison=('descriptive reference bands and set-level tests for each candidate; '
             'they do not change numerical_ranking' if set_comparable else
-            'unavailable: re-evaluate every candidate with the same set_level version; missing set_level is not evidence of equivalence'),
+            'unavailable: re-evaluate every candidate with matching set_level version and settings; missing set_level is not evidence of equivalence'),
         reference_density_version=versions[0] if density_comparable else None,
         reference_density_comparison=('matched GT-referenced density version; concentration itself is not an error'
             if density_comparable else 'unavailable: re-evaluate all candidates with the same reference-density metric version; missing metrics are not zero'),

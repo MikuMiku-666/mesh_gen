@@ -24,17 +24,17 @@
 
 单边空的网格TV为1，双空的几何TV不定义；任一云少于2点时邻域W1不定义。缺项以null和跳过数量报告，不当作零。空帧匹配继续单独报告。
 
-## 集合级与参考带指标（set_level_v1，2026-11-09）
+## 集合级与参考带指标（set_level_v2，2026-11-09）
 
-逐帧指标把每一帧生成与该帧唯一一次GT观测比较，无法区分模型误差与真实采集的随机差异。下列诊断不改变任何既有定义、协议指纹和选模规则，只提供参照尺度。实现见 `radar_diffusion/set_metrics.py`，随 `generation_validation.set_level` 输出。
+逐帧指标把每一帧生成与该帧唯一一次GT观测比较，无法区分模型误差与真实采集的随机差异。下列诊断保留原逐帧指标、主协议指纹和选模规则。实现见 `radar_diffusion/set_metrics.py`，在线验证和离线评测都输出 `generation_validation.set_level` 对应的集合诊断。
 
-- **参考带**：在同动作、点数档、距离档的层内把真实帧两两伪配对（优先不同序列），用完全相同的指标与描述子重算，得到"两次真实采集本身会差多少"。生成对GT的中位数与参考带中位数之比 `band_ratio` 接近1表示模型差异不超过真实采集差异；显著大于1表示出带。
+- **参考带**：在同动作、点数档、距离档的层内把真实帧两两伪配对（优先不同序列），模型侧只纳入配对覆盖的条件。比较两侧误差中位数，`band_ratio` 接近1表示与伪配对中位误差接近，大于1表示模型侧误差更大。F1、Precision、Recall 和 IoU 用 `1 - score` 转成误差后再求比值，Precision 和 Recall 的GT参考取两个配对方向。参考误差为零或有效配对不足时比值为 null，仍可看原始分数。
 - **描述子**：点数(log1p)、质心、斜距分位、三轴跨度、RMS半径、占据体素数、kNN平均距离、5/10/20cm邻域占比、体素质量熵、斜距/离轴/方位/高度分位。只用于比较分布，不设"均匀"目标，不因聚团本身扣分。
-- **池化空间与点数**：把所有帧的归一化体素质量、点数分布分别池化后比较（TV / W1），参照值为真实数据随机二分半集的中位数。该指标不再要求第k个生成样本对应第k帧GT。
-- **两样本检验**：描述子空间的置换MMD（p值）与1-NN两样本检验（同标签近邻比例相对置换零分布的超出量 `one_nn_excess`）。两者都免配对；显著只说明两个集合可区分，不说明模型不可用。
-- **条件内离散度**：固定条件多次采样，比较其描述子方差与参考带推出的真实方差上界。比值≈0表示模式坍缩，≫1表示过散。真实数据每条件只有一帧，上界偏大，因此比值小于1只能作为多样性缺陷的下界，且采样器随机性不等于物理方差。
+- **池化空间与点数**：把所有帧的归一化体素质量、点数分布分别池化后比较（TV / W1），参照值为真实数据随机二分半集的中位数。两边样本量不同，半集参照只用于描述波动尺度。体素质量跳过空云，点数分布保留空云。
+- **描述子集合差异**：报告 MMD 和 1-NN。等距近邻按同类比例计分。`mmd2_label_shuffle_tail_fraction` 是打乱标签后 MMD 不小于实测值的比例（含有限次修正），`one_nn_excess` 是实测同类近邻比例相对打乱标签基线的差。序列内帧和条件内重复采样有关联，这两项只作诊断，不能用于显著性或等价性判断。低于 1-NN 随机基线也可能由近似复刻或共同条件造成。
+- **条件内离散度**：在有伪配对的条件上，将多次生成的条件内描述子方差取均值，再与 GT 伪配对描述子平方差均值的一半比较。`reference_variance_proxy` 包含动作幅度、位置和个体差异，每个真实条件只有一次观测，无法据此推断真实条件内方差或判定坍缩。应看各字段、覆盖的条件数及采样次数。
 
-解释规则：`band_ratio` 接近或小于1且集合检验不显著时，才可称"与GT分布无明显差异"；集合检验显著时，按显著的具体描述子定位问题。伪配对同层内仍含受试者、解剖和动作幅度差异，参考带偏宽松。所有量均为描述性诊断，**不进入选模打分、不设综合权重、不跨 `set_level.version` 比较**；缺失表示未评估，不能当作等价值。
+所有量均为描述性诊断，**不进入选模打分、不设综合权重、不跨 `set_level.version` 比较**。参考带只代表近似条件之间的差异，不能当作同一条件下的重复采集噪声；处于带内也不足以证明模型与GT等价。对比候选时固定同一 split、条件、采样步数、seed、重复次数和诊断设置。旧报告中的 `set_level_v1` 及其 `mmd2_p_value` 不用于现版解读；复用原有权重重评即可。
 
 工具：`python tools/set_level_check.py` 用合成数据自检（iid / 平移 / 坍缩 / 过散四种已知情形）；`python tools/set_level_check.py --report <evaluate报告>...` 读取真实报告读数。
 
@@ -42,7 +42,31 @@
 
 离线评测用 `--one-nna-cd` 启用，需同时指定正数 `--sample-steps` 和 `--max-examples`。对每次采样分别混合等量的 GT 和生成点云，在世界坐标下用 PointFlow 的双向平均平方最近点距离之和作为 Chamfer 距离。保留每帧的全部点，排除查询帧自身，对等距最近邻按同类比例计分。报告 `generation_validation.one_nna_cd.draws` 给出总体及两类的留一分类准确率。准确率越接近报告中的有限样本随机基线，表示在该距离下越难区分，逐帧条件匹配继续用 F1 等指标判断。
 
-任一侧为空时，两侧同时排除该条件，报告保留的条件 ID 和空帧计数。比较模型时核对每次采样的保留条件一致。这个指标单独报告，不进入选模。
+任一侧为空时，两侧同时排除该条件，报告保留的条件 ID 和空帧计数。比较模型时核对每次采样的保留条件一致，并同时查看空帧与点数表现。有限样本基线是假设标签随机时的参考；同条件的 GT 和生成如果互为最近邻，准确率可能低于基线。这一分数不能单独排序模型。每次采样需比较所有点云对，建议先在相同的小批条件上对照。这个指标单独报告，不进入选模。
+
+### 复现和交接
+
+同步代码后，先在服务器运行合成回归。已有 V4 48/96 权重可直接使用对应的组合缓存做离线对照，示例使用两个训练目录中的 `best_generated.pt`。
+
+```bash
+cd /mnt/data/lzy/workspace/mesh_gen
+python -m pytest -q tests/test_set_metrics.py tests/test_evaluation_protocol.py tests/test_metrics.py tests/test_reference_density.py
+python tools/set_level_check.py
+
+mkdir -p runs/validation/eval_v4_set_level_v2
+for suffix in '' _s96; do
+  python -m radar_diffusion.evaluate \
+    --cache "data_cache/single_person_v4_visibility_training${suffix}" \
+    --checkpoint "runs/single_person_v4_visibility${suffix}/best_generated.pt" \
+    --split val --max-examples 128 --sample-steps 50 --samples-per-condition 2 \
+    --seed 20261103 --cohort-seed 20261103 --device cuda:1 --one-nna-cd \
+    --output "runs/validation/eval_v4_set_level_v2/v4${suffix}.json"
+done
+python tools/set_level_check.py --report runs/validation/eval_v4_set_level_v2/v4.json \
+  runs/validation/eval_v4_set_level_v2/v4_s96.json
+```
+
+优先对照序列宏 F1、Chamfer 及其尾部、点数误差，以及 5/10/20cm GT 质量差异，再用参考带和集合指标定位原因。对照表只能说明该批固定验证条件上的差异。正式结论仍用留出测试或下游任务验证。
 
 ## 选模和旧结果
 
