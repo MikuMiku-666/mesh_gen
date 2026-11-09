@@ -21,9 +21,11 @@ only no further from GT than another real capture of a similar condition.
 from __future__ import annotations
 
 from collections import defaultdict
+from itertools import combinations
 
 import numpy as np
 import torch
+from scipy.spatial import cKDTree
 
 from .metrics import (KNN_K, QUANTILE_HIGH, QUANTILE_LOW, REFERENCE_SCALE_LABELS,
                       VOXEL_SIZE_M, _knn_mean_distances, _neighbor_fractions,
@@ -320,6 +322,64 @@ def _two_sample_tests(reference, generated, seed, permutations, max_samples):
         one_nn_excess=observed_nn - float(np.median(null_nn)),
         permutations=int(permutations),
     )
+
+
+def _chamfer_nn_votes(clouds, class_size):
+    """Expected same-label votes under uniform tie-breaking, without a distance matrix."""
+    trees = [cKDTree(cloud) for cloud in clouds]
+    nearest = np.full(len(trees), np.inf)
+    tied = np.zeros(len(trees), dtype=np.int64)
+    same_label = np.zeros_like(tied)
+    for left, right in combinations(range(len(trees)), 2):
+        forward = trees[right].query(trees[left].data, k=1)[0]
+        backward = trees[left].query(trees[right].data, k=1)[0]
+        distance = np.square(forward).mean() + np.square(backward).mean()
+        same_class = int((left < class_size) == (right < class_size))
+        for index in (left, right):
+            if distance < nearest[index]:
+                nearest[index] = distance
+                tied[index] = 1
+                same_label[index] = same_class
+            elif distance == nearest[index]:
+                tied[index] += 1
+                same_label[index] += same_class
+    return same_label / tied, int((tied > 1).sum())
+
+
+def one_nna_cd_summary(references, generated, repeats):
+    """PointFlow-style leave-one-out accuracy with one generated cloud per condition per draw."""
+    conditions = sorted(references)
+    draws = []
+    for sample_id in range(repeats):
+        gt_empty = generated_empty = 0
+        reference_clouds, generated_clouds, included = [], [], []
+        for condition_id in conditions:
+            reference = references[condition_id]
+            sample = generated[condition_id][sample_id]
+            gt_empty += int(len(reference) == 0)
+            generated_empty += int(len(sample) == 0)
+            if len(reference) and len(sample):
+                reference_clouds.append(reference)
+                generated_clouds.append(sample)
+                included.append(condition_id)
+        size = len(included)
+        draw = dict(sample_id=sample_id, conditions_per_class=size, condition_ids=included,
+                    excluded_conditions=len(conditions) - size,
+                    empty_gt_clouds=gt_empty, empty_generated_clouds=generated_empty,
+                    accuracy=None, gt_accuracy=None, generated_accuracy=None,
+                    chance_accuracy=None, tied_queries=None,
+                    status='insufficient_nonempty_conditions')
+        if size >= 2:
+            votes, tied_queries = _chamfer_nn_votes(reference_clouds + generated_clouds, size)
+            draw.update(status='ok', accuracy=float(votes.mean()),
+                        gt_accuracy=float(votes[:size].mean()),
+                        generated_accuracy=float(votes[size:].mean()),
+                        chance_accuracy=(size - 1) / (2 * size - 1), tied_queries=tied_queries)
+        draws.append(draw)
+    return dict(version='one_nna_cd_v1', distance='symmetric squared-L2 Chamfer in world m^2',
+                empty_policy='exclude the condition from both classes if either cloud is empty',
+                ties='fractional same-label vote among equally close clouds',
+                draws=draws)
 
 
 def _pooled_voxel_mass(clouds, size):

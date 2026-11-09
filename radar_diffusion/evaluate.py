@@ -15,7 +15,7 @@ from torch.utils.data import Subset
 from radar_diffusion.evaluation_protocol import (stratified_indices, sample_condition,
     generation_summary, to_world, DEFAULT_SEED)
 from radar_diffusion.data import RadarFrameDataset
-from radar_diffusion.set_metrics import condition_stratum, set_level_summary
+from radar_diffusion.set_metrics import condition_stratum, one_nna_cd_summary, set_level_summary
 from radar_diffusion.metrics import (
     CHAMFER_TAIL_KEYS,
     CHAMFER_TAIL_PERCENTAGES,
@@ -187,6 +187,8 @@ def _parse_args(argv=None):
                         help="Also sample autonomously for count/spatial diagnostics; 0 disables sampling")
     parser.add_argument("--samples-per-condition", type=int, default=2,
                         help="Independent generated samples for each selected frame")
+    parser.add_argument("--one-nna-cd", action="store_true",
+                        help="Offline geometric 1-NNA per draw; requires --sample-steps and --max-examples")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="Generation seed; independent of cohort selection")
     parser.add_argument("--cohort-seed", type=int, default=DEFAULT_SEED, help="Fixed frame selection seed")
     parser.add_argument("--device", default="auto")
@@ -202,6 +204,8 @@ def main(argv=None) -> int:
         raise ValueError("batch-size and samples-per-condition must be positive")
     if args.sample_steps < 0:
         raise ValueError("sample-steps must be nonnegative")
+    if args.one_nna_cd and (args.sample_steps == 0 or args.max_examples == 0):
+        raise ValueError("--one-nna-cd requires positive --sample-steps and --max-examples")
     device = resolve_device(args.device)
     model, checkpoint, checkpoint_norm = load_model_checkpoint(args.checkpoint, device)
     root = Path(args.cache)
@@ -444,6 +448,10 @@ def main(argv=None) -> int:
         generated_protocol['set_level'] = set_level_summary(
             metric_rows, reference_world_by_condition, generated_world_by_condition,
             strata_by_condition, radar_position, radar_direction, seed=args.seed)
+        if args.one_nna_cd:
+            generated_protocol['one_nna_cd'] = one_nna_cd_summary(
+                reference_world_by_condition, generated_world_by_condition,
+                args.samples_per_condition)
     local_generation_report = None
     if local_generation_rows:
         strata = {}
@@ -546,6 +554,9 @@ def main(argv=None) -> int:
     console = {k: v for k, v in report.items()
                if k not in {"true_count_histogram", "generated_count_histogram",
                             "overflow_details_first_25", "spatial_metrics", "generation_validation"}}
+    if args.one_nna_cd:
+        console['one_nna_cd'] = [{k: v for k, v in draw.items() if k != 'condition_ids'}
+                                 for draw in generated_protocol['one_nna_cd']['draws']]
     if args.output:
         console["report_file"] = str(args.output)
     print(json.dumps(console, indent=2, sort_keys=True, allow_nan=False))

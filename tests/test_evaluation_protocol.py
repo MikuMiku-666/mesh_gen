@@ -108,12 +108,15 @@ def test_online_offline_match_and_changed_protocol_archives_previous_champion(tm
         output=tmp_path/f'eval_{batch_size}.json';paths.append(output)
         evaluate_main(['--cache',str(cache),'--checkpoint',str(run/'last.pt'),
             '--max-examples','2','--batch-size',str(batch_size),'--sample-steps','2',
-            '--output',str(output),'--device','cpu'])
+            '--one-nna-cd','--output',str(output),'--device','cpu'])
     a,b=[json.loads(p.read_text()) for p in paths]
     for offline in [a['generation_validation'],b['generation_validation']]:
         assert offline['protocol_fingerprint']==online['protocol_fingerprint']
         assert offline['selection_score']==online['selection_score']
         assert [{k:r[k] for k in online['condition_samples'][0]} for r in offline['condition_samples']] == online['condition_samples']
+        assert len(offline['one_nna_cd']['draws']) == 2
+        assert all(draw['accuracy'] is None for draw in offline['one_nna_cd']['draws'])
+    assert a['generation_validation']['one_nna_cd'] == b['generation_validation']['one_nna_cd']
     assert a['generation_validation']['condition_samples']==b['generation_validation']['condition_samples']
     assert compare_reports([a,b])['paired_vs_first'][0]['sequence_macro_difference']==0.
     mismatch=copy.deepcopy(b);mismatch['generation_validation']['protocol_fingerprint']='wrong'

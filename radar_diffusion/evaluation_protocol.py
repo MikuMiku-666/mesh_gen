@@ -94,8 +94,9 @@ def sample_condition(model, batch, i, steps, seed, sample_id, normalization, rad
     if len(generated) != int(result['counts'][0]):
         raise ValueError('Generated mask/count disagree')
     scale = float(normalization['xyz_scale'])
-    world = to_world(generated, batch['center'][i], scale)
-    truth = to_world(reference, batch['center'][i], scale)
+    center = batch['center'][i].detach().cpu().numpy().astype(np.float64)
+    world = to_world(generated, center, scale)
+    truth = to_world(reference, center, scale)
     row = evaluate_cloud_pair(world,truth,radar,direction)
     digest = hashlib.sha256(np.round(truth,6).tobytes()+np.round(center,6).tobytes()).hexdigest()
     row.update(condition_id=identity,sequence=sequence,frame_index=frame,sample_id=sample_id,

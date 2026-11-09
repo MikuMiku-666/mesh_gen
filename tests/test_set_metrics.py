@@ -7,7 +7,7 @@ import pytest
 
 from radar_diffusion.metrics import evaluate_cloud_pair
 from radar_diffusion.set_metrics import (DESCRIPTOR_FIELDS, _pseudo_pairs, condition_stratum,
-                                         describe_cloud, set_level_summary)
+                                         describe_cloud, one_nna_cd_summary, set_level_summary)
 
 RADAR = np.asarray([0.0, 0.0, 2.1])
 
@@ -148,3 +148,32 @@ def test_report_is_json_safe_and_degrades_on_a_tiny_cohort() -> None:
         {condition_id: ('walk', '1-63', '1-2m')}, RADAR)
     assert tiny['status'] == 'insufficient_conditions'
     json.dumps(tiny, allow_nan=False)
+
+
+def test_one_nna_cd_uses_squared_chamfer_and_scores_each_draw_separately() -> None:
+    references = {'a': [[0, 0, 0]], 'b': [[0, 0, 0], [3, 0, 0]]}
+    generated = {'a': [[[1, 0, 0]], [[100, 0, 0]]],
+                 'b': [[[100, 0, 0]], [[101, 0, 0]]]}
+    cross_class, same_class = one_nna_cd_summary(references, generated, 2)['draws']
+
+    # For query [0], squared Chamfer prefers [1] (2) over [0, 3] (4.5).
+    assert cross_class['accuracy'] == 0.0
+    assert cross_class['gt_accuracy'] == 0.0
+    assert cross_class['generated_accuracy'] == 0.0
+    assert same_class['accuracy'] == 1.0
+    assert same_class['conditions_per_class'] == 2
+
+
+def test_one_nna_cd_balances_empty_conditions_and_averages_tied_neighbours() -> None:
+    cloud = [[0, 0, 0]]
+    references = {'a': cloud, 'b': cloud, 'c': []}
+    generated = {'a': [cloud, []], 'b': [cloud, cloud], 'c': [cloud, []]}
+    ties, insufficient = one_nna_cd_summary(references, generated, 2)['draws']
+
+    assert ties['condition_ids'] == ['a', 'b']
+    assert ties['tied_queries'] == 4
+    assert ties['accuracy'] == ties['chance_accuracy'] == pytest.approx(1 / 3)
+    assert insufficient['status'] == 'insufficient_nonempty_conditions'
+    assert insufficient['empty_gt_clouds'] == 1
+    assert insufficient['empty_generated_clouds'] == 2
+    assert insufficient['accuracy'] is None
