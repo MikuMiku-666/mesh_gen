@@ -36,6 +36,20 @@ bash tools/train_visibility_v4_ddp.sh --surface-points 48 \
 
 拟合对照可以加 `--method fit --fit-iterations 10 --check-only`，每轮拟合最多 10 次，并打印最终网格相对映射目标的顶点误差均值和第 95 百分位。省略 `--fit-iterations` 时读取官方配置。需要建立短拟合版全量缓存时，可运行 `MMBODY_CONVERSION_METHOD=fit MMBODY_FIT_ITERATIONS=10 bash tools/prepare_mmbody_v4.sh`，默认使用带 `_fit10` 的转换目录和缓存前缀。
 
+双卡拟合可先用 `--check-only` 检查吞吐、实际批量、峰值显存和拟合误差。下面的批量上限是每张卡 2,048 帧，设备编号按当前进程可见的 CUDA 设备排列。
+
+```bash
+time python -m radar_diffusion.prepare_mmbody --method fit --fit-iterations 50 \
+  --fit-devices 0 1 --batch-size 2048 --check-only
+```
+
+去掉 `--check-only` 即可生成全量 SMPL 标签和对齐的雷达 CSV。每张卡使用一个独立进程处理序列，显存不足时减半重试。完成的序列可以用相同命令复用。生成标签后，用相同的迭代上限和批量参数准备 V4 缓存。
+
+```bash
+MMBODY_CONVERSION_METHOD=fit MMBODY_FIT_ITERATIONS=50 MMBODY_FIT_DEVICES='0 1' \
+  MMBODY_FIT_BATCH_SIZE=2048 bash tools/prepare_mmbody_v4.sh
+```
+
 训练后的正式评测用 `data_cache/mmbody_projected_v4_s48` 和新权重，按项目评测标准比较实测 GT 的点数、覆盖、Chamfer 尾部和多尺度密度。确认候选后再使用 `--split test`。[项目评测标准](EVALUATION_STANDARD.md)
 
 ```bash

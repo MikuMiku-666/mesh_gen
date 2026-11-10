@@ -12,6 +12,10 @@ fit_args=()
 if [[ -n "$fit_suffix" ]]; then
   fit_args=(--fit-iterations "$MMBODY_FIT_ITERATIONS")
 fi
+if [[ -n ${MMBODY_FIT_DEVICES:-} ]]; then
+  read -r -a fit_devices <<< "$MMBODY_FIT_DEVICES"
+  fit_args+=(--fit-devices "${fit_devices[@]}")
+fi
 if [[ "$method" == fit ]]; then
   converted_root=${MMBODY_CONVERTED_ROOT:-dataset_mmbody_v4${fit_suffix}}
   cache_prefix=${MMBODY_CACHE_PREFIX:-data_cache/mmbody${fit_suffix}}

@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from contextlib import ExitStack
 import csv
 import hashlib
 import json
+import multiprocessing
 from pathlib import Path
 import pickle
 import re
 import sys
+from time import perf_counter
 
 import numpy as np
 from scipy import sparse
@@ -215,9 +219,37 @@ def _convert_batch(batch, convert, identity, crop_margin, *, projected):
     return convert(vertices, identity), radars, None
 
 
+def _converted_batches(pairs, convert, identity, crop_margin, *, batch_size, projected, device=None):
+    if device is not None:
+        import torch
+
+    start = 0
+    while start < len(pairs):
+        batch = pairs[start:start + batch_size]
+        try:
+            converted = _convert_batch(batch, convert, identity, crop_margin, projected=projected)
+        except RuntimeError as error:
+            if device is None or len(batch) == 1:
+                raise
+            oom_messages = ('cuda out of memory', 'ppu out of memory', 'cuda error: out of memory')
+            if not (isinstance(error, torch.cuda.OutOfMemoryError)
+                    or any(message in str(error).lower() for message in oom_messages)):
+                raise
+        else:
+            yield batch, converted
+            start += len(batch)
+            continue
+        # Leave the exception scope before releasing memory held by its traceback.
+        torch.cuda.empty_cache()
+        batch_size = len(batch) // 2
+        print(f'[{device}] Batch of {len(batch)} frames ran out of memory; '
+              f'retrying with {batch_size} frames per batch', flush=True)
+
+
 def _convert_sequence(pairs, output, convert, *, identity, batch_size, fps, crop_margin,
-                      geometry_rows, asset_sha256):
+                      geometry_rows, asset_sha256, device=None):
     frames = []
+    batch_sizes = []
     radar_path = output / RADAR_FILE
     temporary_radar = radar_path.with_suffix('.csv.tmp')
     radar_path.parent.mkdir(parents=True, exist_ok=True)
@@ -229,13 +261,15 @@ def _convert_sequence(pairs, output, convert, *, identity, batch_size, fps, crop
         temporary_geometry = geometry_path.with_suffix('.npy.tmp')
         sidecar = np.lib.format.open_memmap(temporary_geometry, mode='w+', dtype=np.float32,
                                            shape=(len(pairs), geometry_rows, 3))
-    with temporary_radar.open('w', newline='', encoding='utf-8') as stream:
+    batches = _converted_batches(pairs, convert, identity, crop_margin, batch_size=batch_size,
+                                 projected=projected, device=device)
+    with (temporary_radar.open('w', newline='', encoding='utf-8') as stream,
+          tqdm(total=len(pairs), desc=output.name, unit='frame', disable=device is not None) as progress):
         writer = csv.writer(stream)
-        for start in tqdm(range(0, len(pairs), batch_size), desc=output.name, unit='batch'):
-            batch = pairs[start:start + batch_size]
-            people, radars, geometry = _convert_batch(batch, convert, identity, crop_margin,
-                                                     projected=projected)
+        for batch, (people, radars, geometry) in batches:
+            batch_sizes.append(len(batch))
             if projected:
+                start = len(frames)
                 sidecar[start:start + len(batch)] = geometry
             for (index, _, _), person, radar in zip(batch, people, radars, strict=True):
                 frame = dict(frame_index=index, persons=[person])
@@ -243,6 +277,7 @@ def _convert_sequence(pairs, output, convert, *, identity, batch_size, fps, crop
                     frame['projected_geometry'] = True
                 frames.append(frame)
                 writer.writerow([index / fps, *radar.T.ravel()])
+            progress.update(len(batch))
     document = dict(frames=frames)
     if projected:
         sidecar.flush()
@@ -253,6 +288,90 @@ def _convert_sequence(pairs, output, convert, *, identity, batch_size, fps, crop
                                                 asset_sha256=asset_sha256))
     _json_write(smpl_path, document)
     temporary_radar.replace(radar_path)
+    return batch_sizes
+
+
+def _write_sequence(task, args, convert, geometry_rows, device=None):
+    pairs, target, record = task
+    sizes = _convert_sequence(pairs, target, convert, identity=record['sequence']['identity'],
+                              batch_size=args.batch_size, fps=args.fps, crop_margin=args.crop_margin,
+                              geometry_rows=geometry_rows, asset_sha256=record['config']['smpl_sha256'],
+                              device=device)
+    if device is not None:
+        record = dict(record, fit_batches=sizes)
+    _json_write(target / 'conversion.json', record)
+    return sizes
+
+
+def _check_frames(pairs, source, args, convert, *, device=None):
+    counts, sizes = [], []
+    batches = _converted_batches(pairs, convert, 1, args.crop_margin, batch_size=args.batch_size,
+                                 projected=args.method == 'project', device=device)
+    for batch, (_, radars, _) in batches:
+        sizes.append(len(batch))
+        counts.extend(len(radar) for radar in radars)
+    point_counts = counts if len(counts) <= 16 else f'min {min(counts)}, max {max(counts)}'
+    prefix = f'[{device}] ' if device is not None else ''
+    print(f'{prefix}Checked {len(counts)} frames ({args.method}) in {source}; '
+          f'cropped radar points per frame: {point_counts}', flush=True)
+    return sizes
+
+
+_FIT_WORKER = None
+
+
+def _init_fit_worker(args, repo, smpl_model, correspondence, device):
+    global _FIT_WORKER
+    import torch
+
+    torch.set_num_threads(1)
+    torch.cuda.set_device(torch.device(device))
+    fit = _build_fitter(repo, smpl_model, correspondence, device,
+                        iterations=args.fit_iterations, report_error=args.check_only)
+    _FIT_WORKER = args, fit, device
+
+
+def _run_fit_task(task):
+    import torch
+
+    args, fit, device = _FIT_WORKER
+    pairs, source, _ = task
+    torch.cuda.reset_peak_memory_stats()
+    start = perf_counter()
+    print(f'[{device}] Starting {source.name}: {len(pairs)} frames, '
+          f'up to {args.batch_size} frames per batch', flush=True)
+    if args.check_only:
+        sizes = _check_frames(pairs, source, args, fit, device=device)
+    else:
+        sizes = _write_sequence(task, args, fit, None, device=device)
+    elapsed = perf_counter() - start
+    peak = torch.cuda.max_memory_allocated() / 1024**3
+    print(f'[{device}] Finished {source.name}: {len(pairs)} frames in {elapsed:.2f}s '
+          f'({len(pairs) / elapsed:.2f} frames/s), largest batch {max(sizes)}, '
+          f'peak allocated {peak:.2f} GiB', flush=True)
+    if len(sizes) > 1:
+        # Carry an OOM-reduced limit forward only within this worker.
+        args.batch_size = max(sizes)
+
+
+def _fit_parallel(tasks, args, repo, smpl_model, correspondence):
+    tasks = iter(tasks)
+    context = multiprocessing.get_context('spawn')
+    with ExitStack() as stack:
+        running = {}
+        for index, task in zip(args.fit_devices, tasks):
+            pool = stack.enter_context(ProcessPoolExecutor(
+                max_workers=1, mp_context=context, initializer=_init_fit_worker,
+                initargs=(args, repo, smpl_model, correspondence, f'cuda:{index}')))
+            running[pool.submit(_run_fit_task, task)] = pool
+        while running:
+            done, _ = wait(running, return_when=FIRST_COMPLETED)
+            for future in done:
+                pool = running.pop(future)
+                future.result()
+                task = next(tasks, None)
+                if task is not None:
+                    running[pool.submit(_run_fit_task, task)] = pool
 
 
 def main(argv=None):
@@ -270,9 +389,11 @@ def main(argv=None):
     parser.add_argument('--batch-size', type=int, default=8, help='Frames per conversion batch')
     parser.add_argument('--fit-iterations', type=int,
                         help='Override the iteration limit for each stage of --method fit')
+    parser.add_argument('--fit-devices', type=int, nargs='+', metavar='GPU',
+                        help='Run one fitting worker per CUDA device index; batch size is per worker')
     parser.add_argument('--device', default='cuda')
     parser.add_argument('--check-only', action='store_true',
-                        help='Convert one batch from the first training sequence without writing outputs')
+                        help='Check up to one requested batch per worker without writing outputs')
     args = parser.parse_args(argv)
     if not np.isfinite(args.fps) or args.fps <= 0 or args.batch_size < 1:
         parser.error('--fps and --batch-size must be positive')
@@ -282,6 +403,9 @@ def main(argv=None):
     projected = args.method == 'project'
     if args.fit_iterations is not None and (projected or args.fit_iterations < 1):
         parser.error('--fit-iterations must be positive and requires --method fit')
+    if args.fit_devices and (projected or min(args.fit_devices) < 0
+                             or len(set(args.fit_devices)) != len(args.fit_devices)):
+        parser.error('--fit-devices requires --method fit and distinct nonnegative CUDA device indices')
     default_output = Path('dataset_mmbody_v4_projected' if projected else 'dataset_mmbody_v4')
     if args.fit_iterations is not None:
         default_output = default_output.with_name(f'{default_output.name}_fit{args.fit_iterations}')
@@ -298,12 +422,17 @@ def main(argv=None):
                              iterations=args.fit_iterations, report_error=args.check_only), None
 
     if args.check_only:
-        pairs, _, _ = _paired_frames(sequences['train'][0])
-        convert, _ = build_converter()
-        people, radars, _ = _convert_batch(pairs[:args.batch_size], convert, 1, args.crop_margin,
-                                           projected=projected)
-        print(f'Checked {len(people)} frames ({args.method}) in {sequences["train"][0]}; '
-              f'cropped radar points per frame: {[len(radar) for radar in radars]}', flush=True)
+        paths = sequences['train']
+        if args.fit_devices:
+            if len(paths) < len(args.fit_devices):
+                parser.error('Parallel --check-only requires one training sequence per GPU')
+            tasks = [(_paired_frames(path)[0][:args.batch_size], path, None)
+                     for path in paths[:len(args.fit_devices)]]
+            _fit_parallel(tasks, args, repo, smpl_model, correspondence)
+        else:
+            pairs, _, _ = _paired_frames(paths[0])
+            convert, _ = build_converter()
+            _check_frames(pairs[:args.batch_size], paths[0], args, convert)
         return
     config = dict(version=1, source_root=str(root), fps=args.fps, crop_margin_m=args.crop_margin,
                   source_to_v4=MMBODY_TO_V4.tolist(),
@@ -317,6 +446,8 @@ def main(argv=None):
                       fit_code_sha256=_digest_file(repo / 'transfer_model/transfer_model.py'))
         if args.fit_iterations is not None:
             config['fit_iterations'] = args.fit_iterations
+        if args.fit_devices:
+            config['fit_adaptive_batches'] = True
     manifest = dict(dataset='mmBody', window=WINDOW, radar_file=RADAR_FILE,
                     radar_position_m=RADAR_ORIGIN, alignment='official aligned frame IDs; nominal FPS',
                     world_axes='mmBody radar frame rotated to X lateral, Y height, -Z forward; origin (0, 0, 0)',
@@ -325,6 +456,7 @@ def main(argv=None):
     if projected:
         manifest['feature_version'] = MMBODY_PROJECTED_FEATURE_VERSION
     convert = None
+    pending = []
     with _cache_lock(output):
         identity = 0
         for split, paths in sequences.items():
@@ -342,24 +474,35 @@ def main(argv=None):
                 marker = target / 'conversion.json'
                 record = dict(config=config, sequence=item)
                 if marker.exists():
-                    if json.loads(marker.read_text(encoding='utf-8')) != record:
+                    stored = json.loads(marker.read_text(encoding='utf-8'))
+                    sizes = stored.pop('fit_batches', None)
+                    if stored != record:
                         raise ValueError(f'{target}: source/config changed; use a new --output')
+                    if args.fit_devices and (not sizes or sum(sizes) != len(pairs)
+                                             or min(sizes) < 1 or max(sizes) > args.batch_size):
+                        raise ValueError(f'{target}: completed conversion has invalid fit batch sizes')
                     required = [target / RADAR_FILE, target / 'smpl/smpl.json']
                     if projected:
                         required.append(target / 'smpl' / PROJECTED_GEOMETRY_FILE)
                     if not all(file.is_file() for file in required):
                         raise ValueError(f'{target}: completed conversion is missing a file; use a new --output')
+                    status = 'reused'
+                elif args.fit_devices:
+                    pending.append((pairs, target, record))
+                    status = 'queued'
                 else:
                     if convert is None:
                         convert, geometry_rows = build_converter()
-                    _convert_sequence(pairs, target, convert, identity=identity, batch_size=args.batch_size,
-                                      fps=args.fps, crop_margin=args.crop_margin,
-                                      geometry_rows=geometry_rows, asset_sha256=config['smpl_sha256'])
-                    _json_write(marker, record)
+                    _write_sequence((pairs, target, record), args, convert, geometry_rows)
+                    status = 'converted'
                 manifest['splits'][split].append(name)
                 manifest['sequences'][name] = item
-                print(f'{split}: {relative}, {len(pairs)} matched frames '
+                print(f'{split}: {relative}, {len(pairs)} matched frames, {status} '
                       f'({missing_radar} mesh-only, {missing_mesh} radar-only)', flush=True)
+        if pending:
+            # Schedule longer sequences first, without changing their manifest order or identity.
+            pending.sort(key=lambda task: len(task[0]), reverse=True)
+            _fit_parallel(pending, args, repo, smpl_model, correspondence)
         _json_write(output / 'split.json', manifest)
     print('mmBody split:', output / 'split.json', flush=True)
 

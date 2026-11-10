@@ -2,6 +2,7 @@ import json
 
 import numpy as np
 from scipy.spatial.transform import Rotation
+import torch
 
 from radar_diffusion import prepare_mmbody as adapter
 from radar_diffusion.data import read_radar_csv
@@ -17,6 +18,26 @@ def test_smpl_person_keeps_world_pelvis_under_root_rotation():
     np.testing.assert_allclose(Rotation.from_rotvec(person['Rh']).apply(rest_pelvis)
                                + person['Th'], world_pelvis)
     np.testing.assert_array_equal(np.asarray(person['poses']).reshape(24, 3)[0], np.zeros(3))
+
+
+def test_parallel_fit_retries_same_frames_after_device_oom(monkeypatch):
+    attempted = []
+    cache_releases = []
+
+    def convert_batch(batch, convert, identity, crop_margin, *, projected):
+        attempted.append(batch)
+        if len(batch) > 2:
+            raise torch.cuda.OutOfMemoryError('CUDA out of memory')
+        return batch, None, None
+
+    monkeypatch.setattr(adapter, '_convert_batch', convert_batch)
+    monkeypatch.setattr(torch.cuda, 'empty_cache', lambda: cache_releases.append(True))
+    pairs = list(range(5))
+    batches = list(adapter._converted_batches(pairs, None, 1, .5, batch_size=4,
+                                               projected=False, device='cuda:0'))
+    assert attempted == [[0, 1, 2, 3], [0, 1], [2, 3], [4]]
+    assert [frame for batch, _ in batches for frame in batch] == pairs
+    assert len(cache_releases) == 1
 
 
 def test_mmbody_frame_ids_cropping_and_cache_input(tmp_path, monkeypatch):
