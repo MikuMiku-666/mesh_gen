@@ -6,8 +6,9 @@ import numpy as np
 import pytest
 
 from radar_diffusion.metrics import evaluate_cloud_pair
-from radar_diffusion.set_metrics import (DESCRIPTOR_FIELDS, _pseudo_pairs, condition_stratum,
-                                         describe_cloud, one_nna_cd_summary, set_level_summary)
+from radar_diffusion.set_metrics import (DESCRIPTOR_FIELDS, _band_row, _pseudo_pairs,
+                                         _two_sample_tests, condition_stratum, describe_cloud,
+                                         one_nna_cd_summary, set_level_summary)
 
 RADAR = np.asarray([0.0, 0.0, 2.1])
 
@@ -89,9 +90,41 @@ def test_iid_generation_sits_inside_the_reference_band() -> None:
     report = set_level_summary(rows, references, generated, strata, RADAR, seed=3, permutations=60)
 
     assert report['status'] == 'ok'
-    assert 0.5 < report['reference_band']['pair_metrics']['chamfer_m']['band_ratio'] < 2.0
+    # The reference band pairs different conditions in a stratum, so an iid
+    # conditional model is expected to sit below its median, not around one.
+    assert 0.0 < report['reference_band']['pair_metrics']['chamfer_m']['band_ratio'] < 2.0
     assert abs(report['marginal_two_sample']['one_nn_excess']) < 0.15
     assert report['pooled']['voxel_mass_tv_5cm']['ratio'] < 2.0
+
+
+def test_band_ratio_has_a_common_error_direction_and_leaves_zero_baselines_undefined() -> None:
+    assert _band_row([0.6, 0.6], [0.8], better='higher')['band_ratio'] == pytest.approx(0.5)
+    assert _band_row([0.6, 0.6], [0.2], better='higher')['band_ratio'] == pytest.approx(2.0)
+    assert _band_row([0.4, 0.4], [0.2])['band_ratio'] == pytest.approx(0.5)
+    assert _band_row([1.0, 1.0], [1.0], better='higher')['band_ratio'] is None
+
+
+def test_band_compares_only_matched_conditions_and_uses_both_precision_directions() -> None:
+    references, generated, strata, _ = _cohort(count=4)
+    strata = {cid: ('only',) if i < 2 else (cid,) for i, cid in enumerate(references)}
+    for cid in list(generated)[2:]:
+        generated[cid] = [sample + 100.0 for sample in generated[cid]]
+    report = set_level_summary(_rows(references, generated), references, generated, strata, RADAR)
+    band = report['reference_band']
+    assert report['conditions'] == 4
+    assert band['matched_conditions'] == 2
+    metrics = band['pair_metrics']
+    assert metrics['chamfer_m']['model_values'] == 6
+    assert metrics['precision_10cm']['reference_values'] == metrics['recall_10cm']['reference_values'] == 2
+    assert metrics['precision_10cm']['reference_pairs'] == 1
+    assert metrics['precision_10cm']['band_ratio'] is None
+
+
+def test_descriptor_1nn_does_not_favor_a_class_for_exact_ties() -> None:
+    tied = np.zeros((8, 2))
+    report = _two_sample_tests(tied, tied, seed=1, permutations=8, max_samples=8)
+    assert report['one_nn_accuracy'] == pytest.approx(7 / 15)
+    assert report['one_nn_excess'] == pytest.approx(0.0)
 
 
 def test_translated_generation_exceeds_the_reference_band() -> None:
@@ -105,7 +138,7 @@ def test_translated_generation_exceeds_the_reference_band() -> None:
     assert metrics['centroid_l2_m']['band_ratio'] > 1.0
     assert metrics['chamfer_m']['band_ratio'] > 1.0
     assert report['reference_band']['descriptors']['centroid_x_m']['band_ratio'] > 1.0
-    assert report['marginal_two_sample']['mmd2_p_value'] < 0.05
+    assert report['marginal_two_sample']['mmd2_label_shuffle_tail_fraction'] < 0.05
     assert report['marginal_two_sample']['one_nn_excess'] > 0.0
 
 
@@ -150,11 +183,27 @@ def test_report_is_json_safe_and_degrades_on_a_tiny_cohort() -> None:
     json.dumps(tiny, allow_nan=False)
 
 
-def test_one_nna_cd_uses_squared_chamfer_and_scores_each_draw_separately() -> None:
+def test_pooled_report_ignores_references_outside_the_generated_cohort() -> None:
+    references, generated, strata, rows = _cohort(count=36, repeats=2)
+    base = set_level_summary(rows, references, generated, strata, RADAR, seed=5, permutations=20)
+    extra = {**references, 'unused:99': _cloud(np.random.default_rng(0), offset=(9.0, 9.0, 1.0))}
+    report = set_level_summary(rows, extra, generated, strata, RADAR, seed=5, permutations=20)
+
+    assert report['conditions'] == base['conditions']
+    assert report['pooled'] == base['pooled']
+
+
+def test_one_nna_cd_reports_paired_retrieval_and_unmatched_two_sample() -> None:
     references = {'a': [[0, 0, 0]], 'b': [[0, 0, 0], [3, 0, 0]]}
     generated = {'a': [[[1, 0, 0]], [[100, 0, 0]]],
                  'b': [[[100, 0, 0]], [[101, 0, 0]]]}
-    cross_class, same_class = one_nna_cd_summary(references, generated, 2)['draws']
+    summary = one_nna_cd_summary(references, generated, 2)
+
+    assert summary['version'] == 'one_nna_cd_v2'
+    assert summary['paired']['direction'] == 'lower_is_better'
+    assert summary['unmatched']['direction'] == 'closer_to_chance_is_better'
+    cross_class, same_class = summary['paired']['draws']
+    unmatched_cross, unmatched_same = summary['unmatched']['draws']
 
     # For query [0], squared Chamfer prefers [1] (2) over [0, 3] (4.5).
     assert cross_class['accuracy'] == 0.0
@@ -162,18 +211,27 @@ def test_one_nna_cd_uses_squared_chamfer_and_scores_each_draw_separately() -> No
     assert cross_class['generated_accuracy'] == 0.0
     assert same_class['accuracy'] == 1.0
     assert same_class['conditions_per_class'] == 2
+    # Removing the matched counterpart restores a two-sample comparison.
+    assert unmatched_cross['accuracy'] == 0.5
+    assert unmatched_cross['chance_accuracy'] == 0.5
+    assert unmatched_same['accuracy'] == 1.0
 
 
 def test_one_nna_cd_balances_empty_conditions_and_averages_tied_neighbours() -> None:
     cloud = [[0, 0, 0]]
     references = {'a': cloud, 'b': cloud, 'c': []}
     generated = {'a': [cloud, []], 'b': [cloud, cloud], 'c': [cloud, []]}
-    ties, insufficient = one_nna_cd_summary(references, generated, 2)['draws']
+    summary = one_nna_cd_summary(references, generated, 2)
+    ties, insufficient = summary['paired']['draws']
+    unmatched_ties, unmatched_insufficient = summary['unmatched']['draws']
 
     assert ties['condition_ids'] == ['a', 'b']
     assert ties['tied_queries'] == 4
     assert ties['accuracy'] == ties['chance_accuracy'] == pytest.approx(1 / 3)
+    assert unmatched_ties['tied_queries'] == 4
+    assert unmatched_ties['accuracy'] == unmatched_ties['chance_accuracy'] == pytest.approx(0.5)
     assert insufficient['status'] == 'insufficient_nonempty_conditions'
     assert insufficient['empty_gt_clouds'] == 1
     assert insufficient['empty_generated_clouds'] == 2
     assert insufficient['accuracy'] is None
+    assert unmatched_insufficient['accuracy'] is None

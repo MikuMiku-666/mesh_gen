@@ -155,6 +155,30 @@ python -m pytest -q tests/test_training_epochs.py tests/test_physics_training_ca
 
 速度训练入口支持 V4，但速度分支绑定其 XYZ 检查点。旧 V3 速度权重不能静默挂到新 V4 检查点；需要在 V4 XYZ 训练完成后单独准备对应速度分支。
 
+### 48 / 96 锚点动作视频
+
+下面的批处理从验证集和测试集合并挑选，每种动作取一段连续有效的 300 帧。优先选动作幅度较大的片段，无法凑齐 300 帧的序列记录在 `manifest.json`。每个视频左栏是真实 GT，中栏是 V4 48 锚点，右栏是 V4 96 锚点。两个模型使用同帧、同种子，各自预测点数。三栏共用世界坐标、相机和速度色标。
+
+```bash
+cd /mnt/data/lzy/workspace/mesh_gen
+out=runs/validation/v4_s48_vs_s96_video_300
+OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 \
+python -u tools/render_sequence_batch.py \
+  --cache data_cache/single_person_v4_visibility_training \
+  --checkpoint runs/v4_s48_ddp_b128_parallel/best_generated.pt \
+  --compare-cache data_cache/single_person_v4_visibility_training_s96 \
+  --compare-checkpoint runs/v4_s96_ddp_b128_parallel/best_generated.pt \
+  --data-root dataset_compact --smpl-model assets/smpl/SMPL_NEUTRAL.pkl \
+  --split heldout --one-per-action --frames 300 --steps 50 --seed 20261103 \
+  --devices cuda:0 cuda:1 --workers 4 --output-dir "$out"
+```
+
+完成后打开输出目录的 `index.html`。页面与视频放在一起，可按动作筛选和播放。每段同时保存 MP4、首帧预览和采样 NPZ。命令加 `--plan-only` 可先查看选片清单。用相同参数重跑会复用完成的片段，已有有效 NPZ 的片段可以直接续做渲染。四个并发任务分配到两张卡，显存紧张时可改用 `--workers 2`。
+
+颜色表示由同一 SMPL 网格估算的径向速度。低速为黑色，远离雷达为蓝色，朝向为红色，找不到速度参考的点为灰色。速度估计用于观看动作，V4 XYZ 权重本身只生成点云位置与点数。
+
+同步后可用 `python -m pytest -q tests/test_sequence_video.py tests/test_learned_video_batch.py tests/test_velocity_gallery.py` 验证渲染、并行入口和网页生成。
+
 ## 验收边界
 
 验收包括：完整回归、NumPy/native 真实帧对比、串并行数组一致性、两档小规模构建、复用文件完整性、全量逐序列数据契约，以及 V4 条件响应、梯度、检查点恢复、评测和新 SMPL 导出采样。PPU 验收中的未训练模型、短小合成测试和正式训练产物分开保存，不能当作已训练模型。

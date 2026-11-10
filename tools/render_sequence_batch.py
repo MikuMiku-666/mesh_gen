@@ -11,6 +11,7 @@ import codecs
 import hashlib
 import json
 from pathlib import Path
+from queue import Queue
 import subprocess
 import sys
 import time
@@ -29,7 +30,9 @@ def digest(path):
 
 def plan_clips(cache, index, split, length, one_per_action=False, priorities=()):
     clips, skipped = [], []
-    for name in tqdm(sorted(index['splits'][split]),desc='Select continuous clips',unit='sequence'):
+    splits = ('val','test') if split == 'heldout' else (split,)
+    sequence_splits = {name:part for part in splits for name in index['splits'][part]}
+    for name in tqdm(sorted(sequence_splits),desc='Select continuous clips',unit='sequence'):
         try:
             interval=choose_clip(cache,index['sequences'][name],length,
                                  float(index.get('max_gap_seconds',.25)))
@@ -37,7 +40,7 @@ def plan_clips(cache, index, split, length, one_per_action=False, priorities=())
             skipped.append(dict(sequence=name,reason=str(error)))
             continue
         action=name.split('_move_',1)[1].rsplit('_',1)[0]
-        clips.append(dict(sequence=name,action=action,**interval,
+        clips.append(dict(sequence=name,action=action,split=sequence_splits[name],**interval,
             output=f'{name}_{interval["start_frame"]}_{interval["end_frame"]}.mp4',status='pending'))
     if one_per_action:
         chosen={}
@@ -107,22 +110,32 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--cache', required=True)
     p.add_argument('--checkpoint', required=True)
+    p.add_argument('--compare-cache',help='V4 96-anchor cache for GT / 48 / 96 videos')
+    p.add_argument('--compare-checkpoint',help='V4 96-anchor checkpoint for the third panel')
     p.add_argument('--data-root', required=True)
     p.add_argument('--smpl-model', required=True)
     p.add_argument('--output-dir', required=True)
-    p.add_argument('--split', choices=['train', 'val', 'test'], default='test')
+    p.add_argument('--split', choices=['train', 'val', 'test', 'heldout'], default='test',
+                   help='heldout searches both val and test for eligible clips')
     p.add_argument('--frames', type=int, default=150)
     p.add_argument('--steps', type=int, default=50)
     p.add_argument('--seed', type=int, default=20261103)
-    p.add_argument('--device', default='cuda')
+    device_args = p.add_mutually_exclusive_group()
+    device_args.add_argument('--device', default='cuda')
+    device_args.add_argument('--devices', nargs='+', help='Distribute concurrent sequences across these devices')
     p.add_argument('--workers', type=int, default=1, help='Concurrent video processes; size to available GPU memory')
     p.add_argument('--velocity-checkpoint',help='Three-panel learned-V comparison for every clip')
     p.add_argument('--velocity-output',choices=('mean','sample'),default='mean')
     p.add_argument('--velocity-limit',type=float,default=2.)
+    p.add_argument('--ffmpeg',help='Optional ffmpeg executable path')
     p.add_argument('--one-per-action',action='store_true',help='Choose one eligible active clip per action')
     p.add_argument('--prioritize-actions',nargs='+',default=['jumpjack','walking','boxing'])
     p.add_argument('--plan-only', action='store_true')
     args = p.parse_args(argv)
+    if bool(args.compare_cache)!=bool(args.compare_checkpoint):
+        p.error('--compare-cache and --compare-checkpoint must be provided together')
+    if args.compare_checkpoint and args.velocity_checkpoint:
+        p.error('Anchor comparison uses geometric velocity coloring for the two XYZ checkpoints')
     if args.workers < 1:
         p.error('--workers must be positive')
     if args.frames < 2:
@@ -136,6 +149,18 @@ def main(argv=None):
                 for k in ['cache', 'checkpoint', 'data_root', 'smpl_model']}
     settings.update(split=args.split, frames=args.frames, steps=args.steps,
                     seed=args.seed, device=args.device)
+    if args.devices:
+        settings['devices'] = args.devices
+    if args.compare_checkpoint:
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+        from radar_diffusion.video_render import VELOCITY_PALETTE_NAME
+        settings.update(compare_cache=str(Path(args.compare_cache).resolve()),
+                        compare_checkpoint=str(Path(args.compare_checkpoint).resolve()),
+                        xyz_checkpoint_sha256=digest(args.checkpoint),
+                        compare_checkpoint_sha256=digest(args.compare_checkpoint),
+                        cache_index_sha256=digest(Path(args.cache)/'index.json'),
+                        compare_cache_index_sha256=digest(Path(args.compare_cache)/'index.json'),
+                        velocity_limit=args.velocity_limit, velocity_palette=VELOCITY_PALETTE_NAME)
     if args.one_per_action:
         settings.update(one_per_action=True,prioritize_actions=args.prioritize_actions)
     if args.velocity_checkpoint:
@@ -151,6 +176,20 @@ def main(argv=None):
     else:
         cache = Path(args.cache)
         index = json.loads((cache / 'index.json').read_text(encoding='utf-8'))
+        if args.compare_checkpoint:
+            other_cache = Path(args.compare_cache)
+            other = json.loads((other_cache/'index.json').read_text(encoding='utf-8'))
+            if index.get('max_gap_seconds',.25)!=other.get('max_gap_seconds',.25):
+                raise ValueError('The 48- and 96-anchor caches use different timestamp gap limits')
+            splits = ('val','test') if args.split=='heldout' else (args.split,)
+            if any(set(index['splits'][part]) != set(other['splits'][part]) for part in splits):
+                raise ValueError('The 48- and 96-anchor caches must have the same sequences in the selected split')
+            for part in splits:
+                for name in index['splits'][part]:
+                    left = (cache/index['sequences'][name]['file']).resolve()
+                    right = (other_cache/other['sequences'][name]['file']).resolve()
+                    if left!=right:
+                        raise ValueError(f'The 48- and 96-anchor caches use different radar files for {name}')
         clips,skipped=plan_clips(cache,index,args.split,args.frames,args.one_per_action,args.prioritize_actions)
         if not clips:raise ValueError('No eligible continuous clips in this split')
         manifest = dict(settings=settings,
@@ -167,21 +206,40 @@ def main(argv=None):
         return 0
     script = Path(__file__).with_name('render_sequence_video.py')
     lock = threading.RLock()
+    devices = args.devices or [args.device]
+    device_slots = Queue()
+    for worker in range(args.workers):
+        device_slots.put(devices[worker % len(devices)])
 
     def persist():
         with lock:
             save(manifest_path, manifest)
 
-    def render_one(number, clip):
+    def comparison_matches(metadata, clip):
+        pair = metadata.get('anchor_comparison',{}).get('checkpoints',[])
+        return (metadata.get('sequence')==clip['sequence']
+                and metadata.get('split')==clip.get('split',args.split)
+                and metadata.get('seed')==args.seed and metadata.get('sampling_steps')==args.steps
+                and [item.get('anchors') for item in pair]==[48,96]
+                and [item.get('sha256') for item in pair]==
+                [settings['xyz_checkpoint_sha256'],settings['compare_checkpoint_sha256']])
+
+    def render_one(number, clip, device):
         output = out / clip['output']
+        clip_split = clip.get('split',args.split)
         sidecar = output.with_suffix('.json')
         if output.is_file() and output.stat().st_size > 0 and sidecar.is_file():
             metadata = json.loads(sidecar.read_text(encoding='utf-8'))
             if (metadata.get('sequence') == clip['sequence']
-                    and metadata.get('split') == args.split
+                    and metadata.get('split') == clip_split
                     and metadata.get('frame_count') == args.frames
                     and metadata.get('sampling_steps') == args.steps
                     and metadata.get('seed') == args.seed
+                    and (not args.compare_checkpoint or (
+                        comparison_matches(metadata,clip)
+                        and metadata.get('frame_indices')==list(range(clip['start_frame'],clip['end_frame']+1))
+                        and metadata.get('radial_velocity_coloring',{}).get('palette')==settings['velocity_palette']
+                        and metadata.get('radial_velocity_coloring',{}).get('shared_color_limit_mps')==args.velocity_limit))
                     and (not args.velocity_checkpoint or (
                         metadata.get('velocity_checkpoint_sha256')==settings['velocity_checkpoint_sha256']
                         and metadata.get('xyz_checkpoint_sha256')==settings['xyz_checkpoint_sha256']
@@ -200,6 +258,10 @@ def main(argv=None):
                 persist()
             return
         command = [sys.executable, str(script), '--output', str(output)]
+        if args.ffmpeg:
+            command+=['--ffmpeg',args.ffmpeg]
+        if args.compare_checkpoint:
+            command+=['--velocity-limit',str(args.velocity_limit)]
         if args.velocity_checkpoint:
             if (digest(args.velocity_checkpoint)!=settings['velocity_checkpoint_sha256']
                     or digest(args.checkpoint)!=settings['xyz_checkpoint_sha256']):
@@ -210,6 +272,16 @@ def main(argv=None):
             command+=['--velocity-limit',str(args.velocity_limit)]
         command+=['--progress-position','1']
         if output.with_suffix('.npz').exists():
+            if args.compare_checkpoint:
+                with np.load(output.with_suffix('.npz'),allow_pickle=False) as z:
+                    stored=json.loads(str(z['metadata']))
+                    expected_ids=np.arange(clip['start_frame'],clip['end_frame']+1)
+                    archive_matches=comparison_matches(stored,clip) and np.array_equal(z['frame_indices'],expected_ids)
+                if not archive_matches:
+                    with lock:
+                        clip.update(status='failed',error='Saved anchor comparison differs; use a new output directory')
+                        persist()
+                    return
             if args.velocity_checkpoint:
                 with np.load(output.with_suffix('.npz'),allow_pickle=False) as z:
                     stored=json.loads(str(z['metadata']))
@@ -224,9 +296,12 @@ def main(argv=None):
         else:
             for key in ['cache', 'checkpoint', 'data_root', 'smpl_model']:
                 command += ['--' + key.replace('_', '-'), settings[key]]
-            command += ['--sequence', clip['sequence'], '--split', args.split,
+            command += ['--sequence', clip['sequence'], '--split', clip_split,
                         '--start-frame', str(clip['start_frame']), '--frames', str(args.frames),
-                        '--steps', str(args.steps), '--seed', str(args.seed), '--device', args.device]
+                        '--steps', str(args.steps), '--seed', str(args.seed), '--device', device]
+            if args.compare_checkpoint:
+                command+=['--compare-cache',settings['compare_cache'],
+                          '--compare-checkpoint',settings['compare_checkpoint']]
             if args.velocity_checkpoint:
                 command+=['--velocity-checkpoint',settings['velocity_checkpoint'],
                           '--velocity-output',args.velocity_output]
@@ -237,15 +312,32 @@ def main(argv=None):
         tqdm.write(f'[{number}/{len(clips)}] {clip["sequence"]}: {clip["start_frame"]}-{clip["end_frame"]}')
         start = time.monotonic()
         returncode=run_logged(command,output.with_suffix('.log'),live=args.workers==1)
+        mismatch = False
+        if returncode==0 and args.compare_checkpoint:
+            metadata=json.loads(sidecar.read_text(encoding='utf-8'))
+            mismatch=not comparison_matches(metadata,clip)
         with lock:
             clip['elapsed_seconds'] = round(time.monotonic() - start, 2)
-            clip['status'] = 'complete' if returncode == 0 else 'failed'
+            clip['status'] = 'complete' if returncode == 0 and not mismatch else 'failed'
             if returncode:
                 clip['error'] = f'Exit {returncode}; see {output.with_suffix(".log").name}'
+            elif mismatch:
+                clip['error'] = 'Comparison checkpoint changed during rendering; use a new output directory'
             persist()
         tqdm.write(f'  {clip["status"]} ({clip["elapsed_seconds"]}s)')
+    def render_with_device(number,clip):
+        device = device_slots.get()
+        try:
+            render_one(number,clip,device)
+        except (OSError, ValueError, KeyError) as error:
+            with lock:
+                clip.update(status='failed',error=str(error))
+                persist()
+        finally:
+            device_slots.put(device)
+
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
-        futures = [pool.submit(render_one, number, clip) for number, clip in enumerate(clips, 1)]
+        futures = [pool.submit(render_with_device, number, clip) for number, clip in enumerate(clips, 1)]
         with tqdm(total=len(clips),desc='Videos',unit='video',position=0,dynamic_ncols=True) as progress:
             for future in as_completed(futures):
                 future.result()
@@ -253,6 +345,10 @@ def main(argv=None):
                 progress.set_postfix(complete=sum(c['status']=='complete' for c in clips),
                                      failed=sum(c['status']=='failed' for c in clips),refresh=False)
     failed = [c['sequence'] for c in clips if c['status'] != 'complete']
+    if args.compare_checkpoint and len(failed)<len(clips):
+        from tools.build_velocity_gallery import build_gallery
+        page,count=build_gallery(out)
+        print(f'Gallery: {page} ({count} videos)',flush=True)
     print(json.dumps(dict(total=len(clips), complete=len(clips)-len(failed), failed=failed)), flush=True)
     return int(bool(failed))
 

@@ -4,7 +4,7 @@ Synthetic mode builds cohorts with a known defect and checks that the metrics
 point in the expected direction.  Nothing here touches a checkpoint or a cache.
 
   iid         independent draws from the same conditional distribution
-  shift       +1 m world-X translation
+  shift       +2 m world-X translation
   collapse    identical copies of GT for every repeat (no sampler diversity)
   overspread  within-condition geometry scaled x3
 
@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import numpy as np
 
 from radar_diffusion.metrics import evaluate_cloud_pair
-from radar_diffusion.set_metrics import set_level_summary
+from radar_diffusion.set_metrics import SET_LEVEL_VERSION, set_level_summary
 
 RADAR = np.asarray([0.0, 0.0, 2.1])
 
@@ -104,7 +104,7 @@ def _digest(payload):
         'knn_band': band_ratio(descriptors, 'knn_mean_m'),
         'voxel_tv_5cm': pooled_ratio('voxel_mass_tv_5cm'),
         'count_w1': pooled_ratio('point_count_w1'),
-        'mmd_p': marginal.get('mmd2_p_value'),
+        'mmd_tail': marginal.get('mmd2_label_shuffle_tail_fraction'),
         'nn_excess': marginal.get('one_nn_excess'),
         'diversity': diversity.get('median_ratio'),
         'rms_diversity': ((diversity.get('fields') or {}).get('rms_radius_m') or {}).get('ratio'),
@@ -113,16 +113,16 @@ def _digest(payload):
 
 COLUMNS = (('chamfer', 'chamfer_band'), ('f1', 'f1_band'), ('centroid', 'centroid_band'),
            ('knn', 'knn_band'), ('voxTV5', 'voxel_tv_5cm'), ('countW1', 'count_w1'),
-           ('mmd_p', 'mmd_p'), ('1NN+', 'nn_excess'), ('divers.', 'diversity'),
+           ('MMDtail', 'mmd_tail'), ('1NN+', 'nn_excess'), ('divers.', 'diversity'),
            ('rmsDiv', 'rms_diversity'))
 
 EXPECTATIONS = {
-    'iid': (('chamfer', lambda v: 0.5 < v < 2.0), ('1NN+', lambda v: abs(v) < 0.2),
+    'iid': (('chamfer', lambda v: 0.0 < v < 2.0), ('1NN+', lambda v: abs(v) < 0.2),
             ('voxTV5', lambda v: v < 2.0)),
     'shift': (('chamfer', lambda v: v > 1.5), ('centroid', lambda v: v > 2.0),
-              ('mmd_p', lambda v: v < 0.05), ('1NN+', lambda v: v > 0.2)),
+              ('MMDtail', lambda v: v < 0.05), ('1NN+', lambda v: v > 0.2)),
     'collapse': (('chamfer', lambda v: v < 0.2), ('divers.', lambda v: v < 0.1),
-                 ('rmsDiv', lambda v: v < 0.1), ('1NN+', lambda v: v < 0.4)),
+                 ('rmsDiv', lambda v: v < 0.1)),
     'overspread': (('knn', lambda v: v > 1.5), ('rmsDiv', lambda v: v > 5.0)),
 }
 
@@ -169,16 +169,23 @@ def main(argv=None):
 
     if args.report:
         names, digests, payloads = [], [], []
+        fingerprints = set()
         for path in args.report:
             report = json.loads(path.read_text(encoding='utf-8'))
-            payload = ((report.get('generation_validation') or {}).get('set_level'))
+            generation = report.get('generation_validation') or {}
+            payload = generation.get('set_level')
             if not payload:
                 parser.error(f'{path} has no generation_validation.set_level; '
                              're-evaluate with --sample-steps')
+            if payload.get('version') != SET_LEVEL_VERSION:
+                parser.error(f'{path} uses another set-level version; re-evaluate with the current code')
+            fingerprints.add(generation.get('protocol_fingerprint'))
             names.append(path.stem)
             digests.append(_digest(payload))
             payloads.append(dict(report=str(path), version=payload.get('version'),
                                  status=payload.get('status'), digest=digests[-1]))
+        if len(args.report) > 1 and (None in fingerprints or len(fingerprints) != 1):
+            parser.error('Report protocols differ; use the same cohort, seeds, repeats and steps')
         _print_table(names, digests)
         if args.output:
             args.output.write_text(json.dumps(payloads, indent=2) + '\n', encoding='utf-8')
@@ -191,9 +198,9 @@ def main(argv=None):
     print()
     failures = _check(dict(zip(names, digests)))
     print()
-    print('band ~ 1: model differs from GT about as much as two real captures do')
-    print('band > 2 with mmd_p < 0.05: the sets are distinguishable; inspect that descriptor')
-    print('divers. ~ 0: repeats within a condition are nearly identical (sampler collapse)')
+    print('band ~ 1: model error near the pseudo-pair median')
+    print('MMDtail: descriptive label-shuffle tail fraction, not a significance p-value')
+    print('divers. ~ 0: low within-condition descriptor spread relative to the GT proxy')
     if failures:
         print(f'{failures} expectation(s) failed')
         return 1

@@ -21,6 +21,15 @@ _SMPL_PARENT = np.asarray(
 )
 _BONE_EDGES = np.column_stack((np.arange(1, 24, dtype=np.int64), _SMPL_PARENT[1:]))
 
+VELOCITY_PALETTE_NAME = 'blue_black_red_v3'
+VELOCITY_NEAR_ZERO_COLOR = '#000000'
+VELOCITY_PALETTE = (
+    (0.00, '#1168b5'),  # away from radar
+    (0.44, VELOCITY_NEAR_ZERO_COLOR),
+    (0.56, VELOCITY_NEAR_ZERO_COLOR),  # flat low-speed band around zero
+    (1.00, '#d32f28'),  # toward radar
+)
+
 
 def resolve_ffmpeg(ffmpeg: str | os.PathLike[str] | None = None) -> str:
     """Return an executable FFmpeg path or raise an actionable error."""
@@ -532,17 +541,17 @@ def render_video(
                           f"    |    Generated: SMPL estimate ({match_label})    |    Gray: velocity unavailable")
             if predicted_velocity_toward_mps is not None:
                 legend = ('Learned V on GT XYZ: pointwise comparison    |    Learned V on generated XYZ: distribution comparison'
-                          '    |    Shared m/s color scale; red toward, blue away')
+                          '    |    Shared m/s color scale; black near zero, red toward, blue away')
                 if velocity_comparison_note is not None:
                     legend = velocity_comparison_note
-            velocity_palette = LinearSegmentedColormap.from_list('blue_purple_red_v1',
-                [(0.,'#1168b5'),(.35,'#485ac6'),(.5,'#6b2fa3'),(.65,'#b04787'),(1.,'#d32f28')],N=257)
+            velocity_palette = LinearSegmentedColormap.from_list(
+                VELOCITY_PALETTE_NAME, VELOCITY_PALETTE, N=257)
             velocity_colors = ScalarMappable(Normalize(-velocity_limit, velocity_limit),
                                              velocity_palette.with_extremes(bad='#9ba3af'))
             bar = figure.colorbar(velocity_colors, cax=figure.add_axes([0.27, 0.062, 0.46, 0.018]),
                                   orientation="horizontal", extend="both")
             bar.ax.tick_params(labelsize=8)
-            bar.set_label("Radial velocity (m/s)    |    Blue: away    Purple: near zero    Red: toward    Gray: unavailable", fontsize=8)
+            bar.set_label("Radial velocity (m/s)    |    Blue: away    Black: near zero    Red: toward    Gray: unavailable", fontsize=8)
         figure.text(
             0.5, 0.885,
             legend,
@@ -595,7 +604,7 @@ def render_video(
             elapsed = timestamp - float(timestamps[0])
             frame_index = int(validated["frame_indices"][frame_number])
             header.set_text(
-                f"{validated['metadata']['sequence']}  |  frame {frame_index}  |  elapsed {elapsed:.3f} s  |  n_samples=2"
+                f"{validated['metadata']['sequence']}  |  frame {frame_index}  |  elapsed {elapsed:.3f} s"
                 + (f'  |  {frame_annotations[frame_number]}' if frame_annotations is not None else '')
             )
             if bool(rotate_camera) and len(timestamps) > 1:
@@ -709,8 +718,8 @@ def render_video(
                 "gt": "CSV V, assumed m/s and converted to positive toward radar" if gt_csv_velocity is not None else "SMPL geometric estimate",
                 "generated": "learned prediction, positive toward radar, m/s" if predicted_velocity_toward_mps is not None else "SMPL geometric estimate, positive toward radar, m/s",
                 "shared_color_limit_mps": velocity_limit,
-                "palette": "blue_purple_red_v1",
-                "near_zero_color": "#6b2fa3",
+                "palette": VELOCITY_PALETTE_NAME,
+                "near_zero_color": VELOCITY_NEAR_ZERO_COLOR,
                 "missing_color": "#9ba3af",
                 "nearest_vertex_radius_m": None if predicted_velocity_toward_mps is not None else velocity_radius,
                 "velocity_sources": list(velocity_sources) if velocity_sources else None,

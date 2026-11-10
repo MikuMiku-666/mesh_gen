@@ -14,7 +14,9 @@ from radar_diffusion.geometry import SMPLGeometry
 from radar_diffusion.model_v2 import ModelConfigV2,SingleFrameGeneratorV2
 from radar_diffusion.prepare import prepare_cache
 from radar_diffusion.prepare_v2 import augment_cache
-from radar_diffusion.video_render import render_video,resolve_ffmpeg,_validate_data
+from radar_diffusion.video_render import (VELOCITY_NEAR_ZERO_COLOR, VELOCITY_PALETTE,
+                                           VELOCITY_PALETTE_NAME, render_video, resolve_ffmpeg,
+                                           _validate_data)
 from tools.render_sequence_video import select_clip,main
 from tools.render_sequence_video import prediction_metrics, select_saved_frames, predict_velocity
 from radar_diffusion.velocity import VelocityBranch, VelocityConfig
@@ -33,6 +35,16 @@ def tiny_video_data():
         generated_points=np.array([[0,0,.5],[.1,0,.5],[.05,0,.5]],np.float32),
         generated_offsets=np.array([0,1,2,3,3]),
         metadata=np.asarray(json.dumps(dict(sequence='toy',checkpoint_step=12,seed=3,n_samples=2,radar_position_m=[0,0,2.1]))))
+
+
+def test_velocity_palette_uses_black_for_low_speed():
+    from matplotlib.colors import LinearSegmentedColormap, to_rgb
+    palette=LinearSegmentedColormap.from_list(VELOCITY_PALETTE_NAME,VELOCITY_PALETTE,N=257)
+    stops=dict(VELOCITY_PALETTE)
+    assert VELOCITY_NEAR_ZERO_COLOR=='#000000'
+    np.testing.assert_allclose(palette(.5)[:3],to_rgb(VELOCITY_NEAR_ZERO_COLOR),atol=1e-6)
+    assert stops[.44]==stops[.56]==VELOCITY_NEAR_ZERO_COLOR
+    assert stops[0.]=='#1168b5' and stops[1.]=='#d32f28'
 
 
 def test_video_bounds_retain_isolated_returns_and_shared_world_scale():
@@ -58,6 +70,46 @@ def test_video_labels_and_optional_shared_bounds():
     assert validated['world_bounds_max'][0]==12 and validated['world_bounds_min'][1]==-8
     bad=dict(data);bad['bounds_points']=np.array([[np.nan,0,0]])
     with pytest.raises(ValueError,match='bounds_points'):_validate_data(bad)
+
+
+def test_anchor_comparison_draws_once_per_model_on_the_same_frame_seed(tmp_path,monkeypatch):
+    from tools import render_sequence_video as video
+
+    name='walking'
+    (tmp_path/name/'smpl').mkdir(parents=True)
+    (tmp_path/name/'smpl'/'smpl.json').write_text(json.dumps(dict(frames=[dict(frame_index=7)])))
+    body=SimpleNamespace(metadata={'asset_sha256':'asset'},_parse_frame=lambda _: (0,0,0,np.zeros(3),0,0),
+                         world_mesh=lambda _: dict(vertices=np.zeros((3,3)),joints=np.zeros((24,3)),
+                                                   faces=np.array([[0,1,2]])))
+    item=dict(frame_index=7,sequence=name,points=torch.zeros(1,3),center=torch.zeros(3),
+              counts=torch.tensor(1),features=torch.zeros(3,1))
+    class Dataset:
+        index={'sequences':{name:{}}}
+        def __getitem__(self,index):
+            return item
+    calls=[]
+    def load(checkpoint,device):
+        anchors=int(checkpoint)
+        def sample(features,*,steps,generator):
+            calls.append((anchors,generator.initial_seed()))
+            return dict(points=torch.full((1,1,3),float(anchors)),mask=torch.ones(1,1,dtype=torch.bool),
+                        counts=torch.tensor([1]))
+        config=SimpleNamespace(architecture='radar_visibility_v4',surface_points=anchors,diffusion_steps=10)
+        return SimpleNamespace(config=config,sample=sample),dict(geometry={'asset_sha256':'asset'}),{}
+    monkeypatch.setattr(video,'load_model_checkpoint',load)
+    monkeypatch.setattr(video,'_validate_checkpoint_cache',lambda *a: (1.,np.zeros(3),np.array([0,0,-1]),True))
+    monkeypatch.setattr(video,'RadarFrameDataset',lambda *a,**kw: Dataset())
+    monkeypatch.setattr(video,'select_clip',lambda *a: ([0],np.array([0]),np.array([2.])))
+    monkeypatch.setattr(video,'SMPLGeometry',lambda _: body)
+    monkeypatch.setattr(video,'file_digest',lambda p: p)
+    args=SimpleNamespace(device='cpu',checkpoint='48',cache='cache48',compare_checkpoint='96',
+                         compare_cache='cache96',split='val',sequence=name,start_frame=7,frames=1,
+                         smpl_model='toy',data_root=tmp_path,seed=3,steps=2)
+    data=video.collect_clip(args)
+    assert [anchors for anchors,_ in calls]==[48,96]
+    assert calls[0][1]==calls[1][1]
+    np.testing.assert_array_equal(data['generated_points'][:,0],[48,96])
+    assert json.loads(str(data['metadata']))['generated_labels']==['V4 · 48 anchors','V4 · 96 anchors']
 
 
 def test_prediction_video_metrics_and_slicing_keep_same_gt_rows():
@@ -102,6 +154,8 @@ def test_learned_color_renderer_bypasses_geometric_velocity(tmp_path,monkeypatch
         frame_annotations=['GT V MAE=.2','GT V MAE=1.0'])
     assert output.stat().st_size>1000
     assert result['radial_velocity_coloring']['generated'].startswith('learned prediction')
+    assert result['radial_velocity_coloring']['palette']==VELOCITY_PALETTE_NAME
+    assert result['radial_velocity_coloring']['near_zero_color']==VELOCITY_NEAR_ZERO_COLOR
 
 
 def test_encoding_failure_leaves_no_fake_video_or_preview(tmp_path):

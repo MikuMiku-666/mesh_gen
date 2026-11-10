@@ -69,3 +69,50 @@ def test_child_progress_is_live_and_preserves_carriage_returns(tmp_path,capsys):
     assert batch.run_logged([sys.executable,'-c',code],log,True)==0
     assert log.read_bytes()==b'phase 1\rphase 2\n'
     assert 'phase 2' in capsys.readouterr().err
+
+
+def test_anchor_batch_combines_heldout_actions_and_builds_gallery(tmp_path,monkeypatch):
+    from radar_diffusion.video_render import VELOCITY_PALETTE_NAME
+
+    walk='normal_a_people1_fast_move_walking_001'
+    box='normal_b_people1_fast_move_boxing_001'
+    cache48,cache96=tmp_path/'cache48',tmp_path/'cache96'
+    index=dict(splits=dict(val=[walk],test=[box]),
+               sequences={walk:dict(file='../walk.npz'),box:dict(file='../box.npz')})
+    for cache in (cache48,cache96):
+        cache.mkdir()
+        (cache/'index.json').write_text(json.dumps(index))
+    a,b=tmp_path/'48.pt',tmp_path/'96.pt'
+    a.write_bytes(b'48')
+    b.write_bytes(b'96')
+    monkeypatch.setattr(batch,'choose_clip',lambda *a:dict(start_frame=10,end_frame=309,frames=300,pose_motion_score=1.))
+    commands=[]
+    def run(command,path,live):
+        commands.append(command)
+        def option(name):
+            return command[command.index(name)+1]
+        output=Path(option('--output'))
+        output.write_bytes(b'video')
+        metadata=dict(sequence=option('--sequence'),split=option('--split'),frame_count=300,
+                      frame_indices=list(range(10,310)),seed=20261103,sampling_steps=50,
+                      anchor_comparison=dict(checkpoints=[
+                          dict(anchors=48,step=12,sha256=batch.digest(a)),
+                          dict(anchors=96,step=13,sha256=batch.digest(b))]),
+                      radial_velocity_coloring=dict(palette=VELOCITY_PALETTE_NAME,shared_color_limit_mps=2.))
+        output.with_suffix('.json').write_text(json.dumps(metadata))
+        return 0
+    monkeypatch.setattr(batch,'run_logged',run)
+    output=tmp_path/'videos'
+    args=['--cache',str(cache48),'--checkpoint',str(a),'--compare-cache',str(cache96),
+          '--compare-checkpoint',str(b),'--data-root',str(tmp_path),'--smpl-model',str(tmp_path/'body.pkl'),
+          '--output-dir',str(output),'--split','heldout','--one-per-action','--frames','300',
+          '--workers','2','--devices','cuda:0','cuda:1']
+    assert batch.main(args)==0
+    assert {c[c.index('--split')+1] for c in commands}=={'val','test'}
+    assert {c[c.index('--device')+1] for c in commands}=={'cuda:0','cuda:1'}
+    assert all(c[c.index('--compare-checkpoint')+1]==str(b.resolve()) for c in commands)
+    page=(output/'index.html').read_text(encoding='utf-8')
+    assert page.count('<video controls')==2 and '每段 300 帧' in page
+    assert '低速为黑色' in page and 'V4 96 锚点' in page
+    assert batch.main(args)==0
+    assert len(commands)==2

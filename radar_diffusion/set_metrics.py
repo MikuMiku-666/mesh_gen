@@ -9,10 +9,9 @@ builds that reference from the data itself:
   two real captures already show, with no generation involved;
 * pooled statistics compare the whole generated set with the whole real set,
   so sample k no longer has to match frame k;
-* a permutation MMD test and a 1-NN two-sample test ask whether the two sets
-  are distinguishable at all;
-* within-condition spread is compared with the between-capture band to flag
-  mode collapse or over-dispersion.
+* MMD and 1-NN compare descriptor distributions with a descriptive label-shuffle
+  baseline;
+* within-condition spread is compared with the spread of GT pseudo-pairs.
 
 Everything here is descriptive and is not part of the checkpoint selection
 score.  A model that is inside the reference band is not proven correct; it is
@@ -32,7 +31,7 @@ from .metrics import (KNN_K, QUANTILE_HIGH, QUANTILE_LOW, REFERENCE_SCALE_LABELS
                       _wasserstein_1d, evaluate_cloud_pair)
 from .splits import parse_sequence_name
 
-SET_LEVEL_VERSION = 'set_level_v1'
+SET_LEVEL_VERSION = 'set_level_v2'
 DEFAULT_SEED = 20261105
 MAX_BAND_PAIRS = 240
 MAX_TEST_SAMPLES = 512
@@ -88,7 +87,7 @@ def condition_stratum(sequence, reference_points, radar_position):
 
 def describe_cloud(points, radar_position, direction=(0.0, 0.0, -1.0)):
     """Interpretable scalar summary used for set-level and dispersion tests."""
-    cloud = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    cloud = np.ascontiguousarray(points, dtype=np.float64).reshape(-1, 3)
     description = {field: float('nan') for field in DESCRIPTOR_FIELDS}
     description['log1p_count'] = float(np.log1p(len(cloud)))
     if len(cloud) == 0:
@@ -181,13 +180,14 @@ def _pseudo_pairs(strata, condition_ids, max_pairs, seed):
     return selected
 
 
-def _band_row(reference_values, model_values):
+def _band_row(reference_values, model_values, better='lower', *, orientations=1):
     reference = np.asarray([value for value in reference_values
                             if value is not None and np.isfinite(value)], dtype=np.float64)
     model = np.asarray([value for value in model_values
                         if value is not None and np.isfinite(value)], dtype=np.float64)
-    row = dict(reference_pairs=int(len(reference)))
-    if len(reference) >= 2:
+    row = dict(reference_values=int(len(reference)), reference_pairs=len(reference) // orientations)
+    has_band = row['reference_pairs'] >= 2
+    if has_band:
         row.update(reference_q10=float(np.quantile(reference, 0.10)),
                    reference_q50=float(np.quantile(reference, 0.50)),
                    reference_q90=float(np.quantile(reference, 0.90)))
@@ -197,20 +197,22 @@ def _band_row(reference_values, model_values):
         return row
     median = float(np.median(model))
     row.update(model_median=median, model_values=int(len(model)),
-               model_median_percentile=(float(np.mean(reference < median) * 100.0)
-                                        if len(reference) >= 2 else None))
-    if len(reference) >= 2:
+               model_median_percentile=(float(100.0 * (np.mean(reference < median)
+                   + 0.5 * np.mean(reference == median))) if has_band else None))
+    if has_band:
         baseline = float(np.quantile(reference, 0.50))
+        if better == 'higher':
+            median, baseline = 1.0 - median, 1.0 - baseline
         if baseline > 0:
             row['band_ratio'] = median / baseline
         else:
-            row['band_ratio'] = 0.0 if median == 0 else None
+            row['band_ratio'] = None
     else:
         row['band_ratio'] = None
     return row
 
 
-def _paired_field_differences(reference_descriptions, generated_descriptions, pairs):
+def _paired_field_differences(reference_descriptions, pairs):
     differences = {field: [] for field in DESCRIPTOR_FIELDS}
     squared = {field: [] for field in DESCRIPTOR_FIELDS}
     for pair in pairs:
@@ -276,12 +278,6 @@ def _mmd2(kernel, mask):
                  - 2.0 * between / (nx * ny))
 
 
-def _nearest_neighbour_indices(pooled):
-    distances = _sq_distances(pooled, pooled)
-    np.fill_diagonal(distances, np.inf)
-    return np.argmin(distances, axis=1)
-
-
 def _subsample(matrix, count, rng):
     if len(matrix) <= count:
         return matrix
@@ -303,53 +299,71 @@ def _two_sample_tests(reference, generated, seed, permutations, max_samples):
     kernel = np.exp(-squared / bandwidth)
     labels = np.zeros(len(pooled), dtype=bool)
     labels[size:] = True
-    neighbour = _nearest_neighbour_indices(pooled)
+    np.fill_diagonal(squared, np.inf)
+    tied_queries, tied_neighbours = np.nonzero(squared == squared.min(axis=1, keepdims=True))
+    weights = 1.0 / np.bincount(tied_queries, minlength=len(pooled))[tied_queries]
+
+    def nn_accuracy(group):
+        return float(np.sum(weights[group[tied_queries] == group[tied_neighbours]]) / len(pooled))
+
     observed_mmd = _mmd2(kernel, labels)
-    observed_nn = float(np.mean(labels[neighbour] == labels))
+    observed_nn = nn_accuracy(labels)
     null_mmd, null_nn, exceed = [], [], 0
     for _ in range(permutations):
         permuted = rng.permutation(labels)
         value = _mmd2(kernel, permuted)
         null_mmd.append(value)
-        null_nn.append(float(np.mean(permuted[neighbour] == permuted)))
+        null_nn.append(nn_accuracy(permuted))
         exceed += int(value >= observed_mmd)
     null_mmd = np.asarray(null_mmd)
     return dict(
         status='ok', rows_per_side=int(size), bandwidth=bandwidth,
         mmd2=observed_mmd, mmd2_null_median=float(np.median(null_mmd)),
-        mmd2_p_value=float((1 + exceed) / (permutations + 1)),
+        mmd2_label_shuffle_tail_fraction=float((1 + exceed) / (permutations + 1)),
         one_nn_accuracy=observed_nn, one_nn_null_median=float(np.median(null_nn)),
         one_nn_excess=observed_nn - float(np.median(null_nn)),
         permutations=int(permutations),
     )
 
 
-def _chamfer_nn_votes(clouds, class_size):
-    """Expected same-label votes under uniform tie-breaking, without a distance matrix."""
+def _chamfer_distance_matrix(clouds):
+    """Pairwise symmetric mean squared-L2 Chamfer distances between whole clouds."""
     trees = [cKDTree(cloud) for cloud in clouds]
-    nearest = np.full(len(trees), np.inf)
-    tied = np.zeros(len(trees), dtype=np.int64)
-    same_label = np.zeros_like(tied)
+    distances = np.full((len(trees), len(trees)), np.inf)
     for left, right in combinations(range(len(trees)), 2):
         forward = trees[right].query(trees[left].data, k=1)[0]
         backward = trees[left].query(trees[right].data, k=1)[0]
-        distance = np.square(forward).mean() + np.square(backward).mean()
-        same_class = int((left < class_size) == (right < class_size))
-        for index in (left, right):
-            if distance < nearest[index]:
-                nearest[index] = distance
-                tied[index] = 1
-                same_label[index] = same_class
-            elif distance == nearest[index]:
-                tied[index] += 1
-                same_label[index] += same_class
+        value = np.square(forward).mean() + np.square(backward).mean()
+        distances[left, right] = distances[right, left] = value
+    return distances
+
+
+def _nearest_votes(distances, class_size, exclude_matched=False):
+    """Fractional same-class votes for each cloud's nearest neighbours.
+
+    Clouds are ordered GT first, then one generated cloud per GT condition.
+    ``exclude_matched`` removes each query's same-condition counterpart from
+    the candidate set, turning the score into a two-sample test.
+    """
+    distance = distances.copy()
+    np.fill_diagonal(distance, np.inf)
+    if exclude_matched:
+        index = np.arange(class_size)
+        distance[index, index + class_size] = np.inf
+        distance[index + class_size, index] = np.inf
+    nearest = distance.min(axis=1)
+    is_nearest = distance == nearest[:, None]
+    tied = is_nearest.sum(axis=1)
+    labels = np.arange(len(distance)) < class_size
+    same_class = labels[:, None] == labels[None, :]
+    same_label = (is_nearest & same_class).sum(axis=1)
     return same_label / tied, int((tied > 1).sum())
 
 
 def one_nna_cd_summary(references, generated, repeats):
-    """PointFlow-style leave-one-out accuracy with one generated cloud per condition per draw."""
+    """Per-draw paired retrieval and unmatched two-sample 1-NNA-CD."""
     conditions = sorted(references)
-    draws = []
+    paired_draws, unmatched_draws = [], []
     for sample_id in range(repeats):
         gt_empty = generated_empty = 0
         reference_clouds, generated_clouds, included = [], [], []
@@ -363,23 +377,44 @@ def one_nna_cd_summary(references, generated, repeats):
                 generated_clouds.append(sample)
                 included.append(condition_id)
         size = len(included)
-        draw = dict(sample_id=sample_id, conditions_per_class=size, condition_ids=included,
+        base = dict(sample_id=sample_id, conditions_per_class=size, condition_ids=included,
                     excluded_conditions=len(conditions) - size,
                     empty_gt_clouds=gt_empty, empty_generated_clouds=generated_empty,
                     accuracy=None, gt_accuracy=None, generated_accuracy=None,
                     chance_accuracy=None, tied_queries=None,
                     status='insufficient_nonempty_conditions')
+        paired, unmatched = dict(base), dict(base)
         if size >= 2:
-            votes, tied_queries = _chamfer_nn_votes(reference_clouds + generated_clouds, size)
-            draw.update(status='ok', accuracy=float(votes.mean()),
-                        gt_accuracy=float(votes[:size].mean()),
-                        generated_accuracy=float(votes[size:].mean()),
-                        chance_accuracy=(size - 1) / (2 * size - 1), tied_queries=tied_queries)
-        draws.append(draw)
-    return dict(version='one_nna_cd_v1', distance='symmetric squared-L2 Chamfer in world m^2',
-                empty_policy='exclude the condition from both classes if either cloud is empty',
-                ties='fractional same-label vote among equally close clouds',
-                draws=draws)
+            clouds = reference_clouds + generated_clouds
+            distances = _chamfer_distance_matrix(clouds)
+            votes, tied_queries = _nearest_votes(distances, size)
+            paired.update(status='ok', accuracy=float(votes.mean()),
+                          gt_accuracy=float(votes[:size].mean()),
+                          generated_accuracy=float(votes[size:].mean()),
+                          chance_accuracy=(size - 1) / (2 * size - 1),
+                          tied_queries=tied_queries)
+            votes, tied_queries = _nearest_votes(distances, size, exclude_matched=True)
+            unmatched.update(status='ok', accuracy=float(votes.mean()),
+                             gt_accuracy=float(votes[:size].mean()),
+                             generated_accuracy=float(votes[size:].mean()),
+                             chance_accuracy=0.5, tied_queries=tied_queries)
+        paired_draws.append(paired)
+        unmatched_draws.append(unmatched)
+    return dict(
+        version='one_nna_cd_v2', distance='symmetric squared-L2 Chamfer in world m^2',
+        empty_policy='exclude the condition from both classes if either cloud is empty',
+        ties='fractional same-label vote among equally close clouds',
+        paired=dict(direction='lower_is_better',
+                    interpretation=('matched GT/generated counterpart included; near zero means '
+                                    'each draw is closest to its own condition GT, so do not '
+                                    'compare with 0.5'),
+                    draws=paired_draws),
+        unmatched=dict(direction='closer_to_chance_is_better',
+                       interpretation=('matched counterpart excluded; chance is 0.5, above 0.5 '
+                                       'means generated clouds cluster together, below 0.5 means '
+                                       'they are less mutually similar than GT clouds'),
+                       draws=unmatched_draws),
+    )
 
 
 def _pooled_voxel_mass(clouds, size):
@@ -462,17 +497,18 @@ def _variance_report(generated_descriptions, squared):
         reference_variance = 0.5 * float(np.mean(squared[field]))
         if not np.isfinite(reference_variance) or reference_variance <= 0:
             continue
-        per_field[field] = dict(generated_within_variance=float(np.median(within)),
-                                reference_variance_upper_bound=reference_variance,
-                                ratio=float(np.median(within)) / reference_variance)
+        generated_variance = float(np.mean(within))
+        per_field[field] = dict(generated_within_variance=generated_variance,
+                                reference_variance_proxy=reference_variance,
+                                generated_conditions=len(within), reference_pairs=len(squared[field]),
+                                ratio=generated_variance / reference_variance)
     ratios = [row['ratio'] for row in per_field.values()]
     return dict(
         fields=per_field,
         median_ratio=float(np.median(ratios)) if ratios else None,
         conditions=int(len(generated_descriptions)),
-        caveat=('real data has one realization per condition, so the denominator is an upper '
-                'bound built from same-stratum capture pairs; a ratio below one is therefore a '
-                'lower bound on any diversity deficit, and sampler noise is not physical variance'),
+        caveat=('one real realization per condition: the denominator is a same-stratum '
+                'pseudo-pair proxy, not a bound on physical variance or a collapse test'),
     )
 
 
@@ -486,12 +522,14 @@ def set_level_summary(rows, references, generated, strata, radar_position,
     header = dict(version=SET_LEVEL_VERSION, conditions=int(len(conditions)),
                   generated_samples=int(sum(len(generated[cid]) for cid in conditions)),
                   seed=int(seed), max_band_pairs=int(max_pairs),
-                  max_test_samples=int(max_test_samples))
+                  max_test_samples=int(max_test_samples), label_shuffles=int(permutations),
+                  pooled_splits=int(splits))
     if len(conditions) < 2 or not rows:
         header.update(status='insufficient_conditions',
                       note='need at least two conditions with generated samples')
         return header
 
+    references = {cid: references[cid] for cid in conditions}
     generated = {cid: generated[cid] for cid in conditions}
     reference_descriptions = {cid: describe_cloud(references[cid], radar_position, direction)
                               for cid in conditions}
@@ -502,13 +540,22 @@ def set_level_summary(rows, references, generated, strata, radar_position,
                           conditions, max_pairs, seed)
     pair_rows = [evaluate_cloud_pair(references[item['left']], references[item['right']],
                                      radar_position, direction) for item in pairs]
+    band_conditions = {item[side] for item in pairs for side in ('left', 'right')}
+    band_rows = [row for row in rows if row['condition_id'] in band_conditions]
+    band_generated = {cid: generated_descriptions[cid] for cid in conditions if cid in band_conditions}
     pair_differences, pair_squared = _paired_field_differences(
-        reference_descriptions, generated_descriptions, pairs)
-    model_differences = _model_field_differences(reference_descriptions, generated_descriptions)
+        reference_descriptions, pairs)
+    model_differences = _model_field_differences(reference_descriptions, band_generated)
 
-    pair_metrics = {key: _band_row([row.get(key) for row in pair_rows],
-                                   [row.get(key) for row in rows])
-                    for key in PAIR_BAND_METRICS}
+    pair_metrics = {}
+    for key, better in PAIR_BAND_METRICS.items():
+        reference_values = [row[key] for row in pair_rows]
+        # Swapping the arbitrary left/right order swaps precision and recall.
+        reverse_key = {'precision_10cm': 'recall_10cm', 'recall_10cm': 'precision_10cm'}.get(key)
+        if reverse_key:
+            reference_values.extend(row[reverse_key] for row in pair_rows)
+        pair_metrics[key] = _band_row(reference_values, [row.get(key) for row in band_rows],
+                                      better, orientations=2 if reverse_key else 1)
     descriptor_bands = {field: _band_row(pair_differences[field], model_differences[field])
                         for field in DESCRIPTOR_FIELDS}
 
@@ -539,14 +586,15 @@ def set_level_summary(rows, references, generated, strata, radar_position,
         marginal['dropped_generated_samples'] = int((~valid_generated).sum())
         marginal['space'] = ('robust z-scores from reference median/IQR; custom fields are raw '
                              'descriptor units, so MMD^2 has no physical unit')
-        marginal['null'] = ('labels permuted in the pooled set; p is an exchangeability test, '
-                            'not a claim that the model is acceptable')
+        marginal['null'] = ('unrestricted label shuffles in a fixed GT-scaled descriptor space; '
+                            'descriptive only, as frames and repeated draws are dependent')
 
     return dict(
         **header,
         status='ok',
         reference_band=dict(
             pairs=int(len(pairs)),
+            matched_conditions=len(band_conditions),
             strata=int(len({item['stratum'] for item in pairs})),
             same_sequence_pairs=int(sum(item['same_sequence'] for item in pairs)),
             pair_metrics=pair_metrics,
@@ -554,18 +602,21 @@ def set_level_summary(rows, references, generated, strata, radar_position,
             direction={key: value for key, value in PAIR_BAND_METRICS.items()},
             definition=('each metric is recomputed on randomly paired real clouds from the same '
                         'action/count-bin/range-bin stratum; model values are paired '
-                        'generated-vs-GT rows from the same cohort'),
+                        'generated-vs-GT rows only for the paired conditions; precision and '
+                        'recall use both pair orientations. For scores where higher is better, '
+                        'the ratio compares 1 - score; zero reference error yields no ratio'),
         ),
         marginal_two_sample=marginal,
-        pooled=_pooled_report(references, generated, seed + 2, splits),
-        conditional_variance=_variance_report(generated_descriptions, pair_squared),
-        interpretation=('band_ratio near or below one means the model differs from GT no more '
-                        'than two real captures of similar conditions differ; pooled ratios '
-                        'compare set-level distributions; p-values test distinguishability only'),
+        pooled=_pooled_report({cid: references[cid] for cid in conditions},
+                              generated, seed + 2, splits),
+        conditional_variance=_variance_report(band_generated, pair_squared),
+        interpretation=('band_ratio near or below one means the median model error is at or '
+                        'below the pseudo-pair median; label-shuffle and pooled half-split '
+                        'baselines are descriptive, with no significance or equivalence claim'),
         caveats=[
             'A single GT is one realization; pseudo-pairs are a proxy for irreducible variation.',
-            'Same-stratum pseudo-pairs still include subject, anatomy and reach variation, so the '
-            'band is an upper bound on capture noise and a permissive reference.',
+            'Same-stratum pseudo-pairs still include subject, anatomy and reach variation; '
+            'they do not measure fixed-condition capture noise.',
             'Metrics are descriptive; they do not enter checkpoint ranking or composite scores.',
             'Compare reports only with identical set_level version and cohort.',
         ],
