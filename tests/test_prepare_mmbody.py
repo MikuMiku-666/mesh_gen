@@ -1,0 +1,71 @@
+import json
+
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+from radar_diffusion import prepare_mmbody as adapter
+from radar_diffusion.data import read_radar_csv
+from radar_diffusion.prepare import prepare_cache
+
+
+def test_smpl_person_keeps_world_pelvis_under_root_rotation():
+    rotation = Rotation.from_euler('x', 90, degrees=True).as_matrix()
+    rest_pelvis = np.array([.1, .2, .3])
+    world_pelvis = np.array([.4, 1., -3.])
+    person = adapter._smpl_person(rotation, np.tile(np.eye(3), (23, 1, 1)),
+                                  np.zeros(10), rest_pelvis, world_pelvis, 5)
+    np.testing.assert_allclose(Rotation.from_rotvec(person['Rh']).apply(rest_pelvis)
+                               + person['Th'], world_pelvis)
+    np.testing.assert_array_equal(np.asarray(person['poses']).reshape(24, 3)[0], np.zeros(3))
+
+
+def test_mmbody_frame_ids_cropping_and_cache_input(tmp_path, monkeypatch):
+    root, output, repo = tmp_path / 'raw', tmp_path / 'converted', tmp_path / 'smplx'
+    for name in ('train/sequence_2', 'train/sequence_10', 'test/lab1/sequence_0'):
+        sequence = root / name
+        (sequence / 'mesh').mkdir(parents=True)
+        (sequence / 'radar').mkdir()
+        center = np.array([0., 3., 1.])
+        for index in range(17):
+            np.savez(sequence / 'mesh' / f'frame_{index}.npz',
+                     vertices=center[None], joints=np.tile(center, (22, 1)))
+        for index in range(1, 18):
+            radar = np.array([[.2, 3., 1.2, 1.e-38, -.3, 0.], [.2, 3., 1.2, 1.e-38, -.3, 0.],
+                              [2., 3., 1., 0., 0., 0.]])
+            np.save(sequence / 'radar' / f'frame_{index}.npy', radar if index != 8 else radar[2:])
+
+    def fitter(vertices, identity):
+        return [dict(id=identity, poses=[0.] * 72, Rh=[0.] * 3, shapes=[0.] * 10,
+                     Th=mesh[0].tolist()) for mesh in vertices]
+
+    monkeypatch.setattr(adapter, '_build_fitter', lambda *_: fitter)
+    for path in (repo / 'config_files/smplx2smpl.yaml', repo / 'transfer_model/transfer_model.py',
+                 tmp_path / 'smpl.pkl', tmp_path / 'correspondence.pkl'):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('fixture', encoding='utf-8')
+    args = ['--root', str(root), '--output', str(output), '--smplx-repo', str(repo),
+            '--smpl-model', str(tmp_path / 'smpl.pkl'), '--correspondence', str(tmp_path / 'correspondence.pkl'),
+            '--val-sequences', '1']
+    adapter.main(args)
+    split_path = output / 'split.json'
+    manifest = json.loads(split_path.read_text(encoding='utf-8'))
+    name = manifest['splits']['train'][0]
+    assert manifest['sequences'][name]['source'] == 'train/sequence_2'
+    assert manifest['sequences'][manifest['splits']['val'][0]]['source'] == 'train/sequence_10'
+    assert manifest['sequences'][name]['mesh_without_radar'] == 1
+    assert manifest['sequences'][name]['radar_without_mesh'] == 1
+    points, offsets, times, valid, errors = read_radar_csv(output / name / 'radar.csv')
+    assert valid.all() and not errors
+    np.testing.assert_allclose(times, np.arange(1, 17) / 14.)
+    np.testing.assert_allclose(points[:2], [[.2, 1.2, -3., -.3]] * 2)
+    assert np.diff(offsets)[7] == 0
+
+    cache = tmp_path / 'cache'
+    prepare_cache(output, split_path, cache)
+    with np.load(cache / 'sequences' / f'{name}.npz') as data:
+        np.testing.assert_array_equal(data['frame_indices'][data['centers']], [8, 9])
+    def unexpected_fit(*_):
+        raise AssertionError('Complete sequence was fitted again')
+
+    monkeypatch.setattr(adapter, '_build_fitter', unexpected_fit)
+    adapter.main(args)

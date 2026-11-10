@@ -38,6 +38,9 @@ def augment_cache(base_cache, root, model_path, output, surface_points=48,
                 'radar_direction': direction.tolist(), 'radar_position_m': radar_position,
                 'coordinate_reference': 'annotation Th; relative anchor positions stored in meters',
                 'facing_semantics': 'signed normal dot direction-to-radar; soft feature, not visibility truth'}
+    world_axes = base.get('split_manifest', {}).get('world_axes')
+    if world_axes:
+        geometry['coordinates'] = {**geometry['coordinates'], 'world_axes': world_axes}
     base_hash = hashlib.sha256(base_bytes).hexdigest()
     signature = hashlib.sha256(json.dumps(dict(base_sha256=base_hash, geometry=geometry),
                                            sort_keys=True).encode()).hexdigest()

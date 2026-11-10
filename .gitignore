@@ -5,6 +5,7 @@ data_cache/
 runs/
 generated/
 /dataset*/
+/.tmp_v4/mmbody_example/
 .venv/
 *.npz
 *.npy

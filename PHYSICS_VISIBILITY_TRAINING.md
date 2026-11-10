@@ -2,6 +2,50 @@
 
 V4 在 V3 的 22D 表面几何条件之外，增加独立的区域可见性编码器（13D）和全局物理编码器（8D）。默认配置使用 24 个关节和 48 个表面几何令牌。区域物理编码进入表面令牌，全局物理编码进入全局条件，二者同时进入点数条件。训练沿用 V3 的损失、真实 GT 监督和评测协议。
 
+## mmBody 上从头训练 V4 S48
+
+手动下载 [mmBody 官方数据](https://github.com/Chen3110/mmBody#dataset-download)，解压到服务器项目目录下的 `dataset_mmbody/`。该目录下直接包含 `train/sequence_*/` 和 `test/<scene>/sequence_*/`，每个序列使用 `mesh/frame_*.npz` 和 `radar/frame_*.npy`。转换输出写入独立的 `dataset_mmbody_v4/`，原始目录只读。两者均由 `.gitignore` 排除。
+
+转换使用 [SMPL-X 官方迁移代码和对应矩阵](https://github.com/vchoutas/smplx/tree/main/transfer_model#smpl-x-to-smpl)。按官方说明准备转换环境和以下资产，项目训练本身无需这些额外的转换依赖。
+
+| 默认路径 | 用途 |
+|---|---|
+| `assets/smplx_transfer/smplx/` | 官方 SMPL-X 仓库，含 `transfer_model/` 和 `config_files/smplx2smpl.yaml` |
+| `assets/smplx_transfer/smplx2smpl_deftrafo_setup.pkl` | 官方 Model correspondences 下载中的 SMPL-X 到 SMPL 对应矩阵 |
+| `assets/smpl/SMPL_NEUTRAL.pkl` | 转换和 V4 几何缓存共用的现有中性 SMPL 资产 |
+
+转换以官方雷达原点 `(0, 0, 0)` 为准，对人体网格和实测雷达 XYZ 同时应用 `(X, Y, Z) → (X, Z, -Y)`，使 mmBody 的正深度对应 V4 的 `-Z` 前向。只用序列内相同数字帧号配对，跳过没有配对的帧并保留编号间断。时间默认用 `frame_index / 14` 秒近似，可通过 `MMBODY_FPS` 指定已核实的帧率。实测点云在前 22 个人体关节的包围盒外扩 0.5 米后裁剪，保留框内的实测点、原始点数变化和空帧，不做固定 N 重采样。可见性继续使用原有角度网格作几何近似。
+
+验证集默认取官方训练目录里编号最后的两个完整序列，官方测试序列全部留出。该规则按序列隔离。运行时可用 `MMBODY_VAL_SEQUENCES` 调整留出的序列数。点数上限与归一化由新的训练数据计算。
+
+在服务器项目根目录先验证转换，再建缓存和训练。`MMBODY_FIT_PYTHON` 可指向独立的转换环境，`PYTHON_BIN` 选择准备缓存和训练的环境。转换环境也需具备本项目的基础依赖。
+
+```bash
+cd /mnt/data/lzy/workspace/mesh_gen
+python -m pytest -q tests/test_prepare_mmbody.py tests/test_prepare_physics_cache.py
+"${MMBODY_FIT_PYTHON:-python}" -m radar_diffusion.prepare_mmbody --check-only --batch-size 1
+bash tools/prepare_mmbody_v4.sh
+
+# 使用已有 --noise-schedule cosine 的服务器训练版本
+bash tools/train_visibility_v4_ddp.sh --surface-points 48 \
+  --cache data_cache/mmbody_v4_s48 --output runs/mmbody_v4_s48_cosine \
+  --noise-schedule cosine --dist-backend gloo --eval-every 1250 --generation-eval-every 1250
+```
+
+`--check-only` 在实际下载数据上转换一个小批次并打印裁剪后的点数，不写文件。`prepare_mmbody_v4.sh` 串联转换、基础缓存、22D 几何缓存、可见性缓存校验和 V4 组合缓存。已完成的序列在源文件和转换配置一致时复用。原始路径、转换输出和缓存路径分别可通过 `MMBODY_ROOT`、`MMBODY_CONVERTED_ROOT` 和 `MMBODY_CACHE_PREFIX` 覆盖。更改转换配置时使用新的转换目录和缓存前缀。
+
+训练后的正式评测用 `data_cache/mmbody_v4_s48` 和新权重，按[项目评测标准](EVALUATION_STANDARD.md)比较实测 GT 的点数、覆盖、Chamfer 尾部和多尺度密度。确认候选后再使用 `--split test`。
+
+```bash
+python -m radar_diffusion.evaluate --cache data_cache/mmbody_v4_s48 \
+  --checkpoint runs/mmbody_v4_s48_cosine/best_generated.pt \
+  --split test --max-examples 128 --sample-steps 50 --samples-per-condition 2 \
+  --seed 20261103 --cohort-seed 20261103 --device cuda \
+  --output runs/mmbody_v4_s48_cosine/test.json
+```
+
+## 原采集数据的 V4 准备
+
 本次仅准备训练入口与验收，不启动正式训练。模型是否改善生成分布，需要训练后的留出集、多 seed 对照；缓存与代码验证通过不代表生成质量已改善。
 
 ## 数据与版本
