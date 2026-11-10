@@ -107,8 +107,11 @@ def test_physics_region_dtype_and_identity_are_strict(fixture):
         prepare_training_cache(geo,physical,combined)
 
 
-@pytest.mark.parametrize('fixture', [6, 96], indirect=True, ids=['small', 'surface96'])
-def test_v4_training_checkpoint_resume_and_evaluate(fixture, tmp_path):
+@pytest.mark.parametrize(
+    'fixture,noise_schedule', [(6, 'linear'), (96, 'linear'), (6, 'cosine')],
+    indirect=['fixture'], ids=['small', 'surface96', 'cosine'],
+)
+def test_v4_training_checkpoint_resume_and_evaluate(fixture, noise_schedule, tmp_path):
     geo,physical,combined=fixture
     index = prepare_training_cache(geo, physical, combined)
     surface_points = index['geometry']['surface_points']
@@ -118,18 +121,34 @@ def test_v4_training_checkpoint_resume_and_evaluate(fixture, tmp_path):
     with pytest.raises(ValueError, match='Expected 48 surface anchors'):
         train_main([*common, '--expected-surface-points', '48'])
     common += ['--expected-surface-points', str(surface_points)]
+    schedule_args = ['--noise-schedule', 'cosine'] if noise_schedule == 'cosine' else []
     train_main([*common,'--architecture','v4','--steps','1','--width','16','--heads','4',
-                '--blocks','1','--inducing','3','--diffusion-steps','8'])
+                '--blocks','1','--inducing','3','--diffusion-steps','8', *schedule_args])
     model,cp,_=load_model_checkpoint(run/'last.pt',torch.device('cpu'))
     assert cp['physics']['version']==VISIBILITY_VERSION and cp['step']==1
+    assert model.config.noise_schedule == noise_schedule
+    if noise_schedule == 'cosine':
+        assert cp['model_config']['noise_schedule'] == 'cosine'
+        assert model.betas[-1].item() == pytest.approx(0.999)
+        assert 0 < model.alpha_bars[-1] < 1e-4
+        assert torch.all(model.alpha_bars[1:] < model.alpha_bars[:-1])
+    else:
+        assert 'noise_schedule' not in cp['model_config']
+        torch.testing.assert_close(model.betas, torch.linspace(1e-4, 2e-2, 8), rtol=0, atol=0)
     batch=collate_frames([RadarFrameDataset(combined,'train')[0]])
     assert model.config.surface_points == surface_points
     assert batch['surface_features'].shape == (1, surface_points, 22)
     assert batch['physics_region_features'].shape == (1, surface_points, 13)
     assert torch.isfinite(model.count_logits(batch['features'],**model_geometry_kwargs(batch))).all()
-    train_main([*common,'--steps','2','--resume',str(run/'last.pt')])
-    _,cp,_=load_model_checkpoint(run/'last.pt',torch.device('cpu'))
+    resume = [*common, '--steps', '2', '--resume', str(run/'last.pt')]
+    conflicting_schedule = 'linear' if noise_schedule == 'cosine' else 'cosine'
+    with pytest.raises(ValueError, match='--noise-schedule conflicts'):
+        train_main([*resume, '--noise-schedule', conflicting_schedule])
+    train_main(resume)
+    resumed,cp,_=load_model_checkpoint(run/'last.pt',torch.device('cpu'))
     assert cp['step']==2
+    assert resumed.config.noise_schedule == noise_schedule
+    torch.testing.assert_close(resumed.alpha_bars, model.alpha_bars, rtol=0, atol=0)
     from radar_diffusion.evaluate import main as evaluate_main
     output=tmp_path/'evaluation.json'
     evaluate_main(['--cache',str(combined),'--checkpoint',str(run/'last.pt'),

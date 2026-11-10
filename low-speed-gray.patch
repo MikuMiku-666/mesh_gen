@@ -1,0 +1,32 @@
+diff --git a/radar_diffusion/video_render.py b/radar_diffusion/video_render.py
+--- a/radar_diffusion/video_render.py
++++ b/radar_diffusion/video_render.py
+@@ -21,8 +21,8 @@ _SMPL_PARENT = np.asarray(
+ )
+ _BONE_EDGES = np.column_stack((np.arange(1, 24, dtype=np.int64), _SMPL_PARENT[1:]))
+ 
+-VELOCITY_PALETTE_NAME = 'blue_black_red_v3'
+-VELOCITY_NEAR_ZERO_COLOR = '#000000'
++VELOCITY_PALETTE_NAME = 'blue_gray_red_v4'
++VELOCITY_NEAR_ZERO_COLOR = '#555555'
+ VELOCITY_PALETTE = (
+     (0.00, '#1168b5'),  # away from radar
+     (0.44, VELOCITY_NEAR_ZERO_COLOR),
+@@ -541,7 +541,7 @@ def render_video(
+                           f"    |    Generated: SMPL estimate ({match_label})    |    Gray: velocity unavailable")
+             if predicted_velocity_toward_mps is not None:
+                 legend = ('Learned V on GT XYZ: pointwise comparison    |    Learned V on generated XYZ: distribution comparison'
+-                          '    |    Shared m/s color scale; black near zero, red toward, blue away')
++                          '    |    Shared m/s color scale; dark gray near zero, red toward, blue away')
+                 if velocity_comparison_note is not None:
+                     legend = velocity_comparison_note
+             velocity_palette = LinearSegmentedColormap.from_list(
+@@ -551,7 +551,7 @@ def render_video(
+             bar = figure.colorbar(velocity_colors, cax=figure.add_axes([0.27, 0.062, 0.46, 0.018]),
+                                   orientation="horizontal", extend="both")
+             bar.ax.tick_params(labelsize=8)
+-            bar.set_label("Radial velocity (m/s)    |    Blue: away    Black: near zero    Red: toward    Gray: unavailable", fontsize=8)
++            bar.set_label("Radial velocity (m/s)    |    Blue: away    Dark gray: near zero    Red: toward    Light gray: unavailable", fontsize=8)
+         figure.text(
+             0.5, 0.885,
+             legend,
