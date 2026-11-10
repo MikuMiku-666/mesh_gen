@@ -24,6 +24,8 @@ SURFACE_VELOCITY_FEATURE_DIM = 22
 SURFACE_VELOCITY_VERSION = "single_person_single_radar_smpl_geometry_v2_surface_velocity_v1"
 JOINT_COUNT = 24
 SHAPE_COUNT = 10
+PROJECTED_GEOMETRY_FILE = 'projected_geometry.npy'
+MMBODY_PROJECTED_FEATURE_VERSION = 'mmbody_smplx_parameters_6d_projected_geometry_v1'
 
 
 class _LegacyChumpyArray:
@@ -92,6 +94,24 @@ def _digest_file(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def load_projected_geometry(smpl_path, document, asset_sha256=None):
+    info = document.get('projected_geometry')
+    if document.get('feature_version') != MMBODY_PROJECTED_FEATURE_VERSION:
+        if info is not None:
+            raise ValueError(f'{smpl_path}: projected geometry requires its own feature version')
+        return None
+    if info is None or (asset_sha256 is not None and info['asset_sha256'] != asset_sha256):
+        raise ValueError(f'{smpl_path}: missing projected geometry or mismatched SMPL asset')
+    path = smpl_path.with_name(PROJECTED_GEOMETRY_FILE)
+    if _digest_file(path) != info['sha256']:
+        raise ValueError(f'{path}: projected geometry changed')
+    array = np.load(path, mmap_mode='r', allow_pickle=False)
+    if (array.dtype != np.float32 or array.ndim != 3 or array.shape[2] != 3
+            or array.shape[0] != len(document['frames'])):
+        raise ValueError(f'{path}: invalid projected geometry array')
+    return array
 
 
 def _load_asset(path: Path) -> dict[str, np.ndarray]:
@@ -351,14 +371,24 @@ class SMPLGeometry:
         body_root_rotation = rh_rotation @ pose_rotations[0]
         return vertices_world, joints_world, body_root_rotation
 
-    def world_mesh(self, frame: Mapping[str, Any]) -> dict[str, np.ndarray]:
-        """Reconstruct the complete posed mesh in annotation world meters.
+    def _posed_geometry(self, frame, poses, rh, shapes, th, projected, vertex_indices=None):
+        if bool(frame.get('projected_geometry')) != (projected is not None):
+            raise ValueError('Frame and projected geometry must be supplied together')
+        if projected is None:
+            return self._forward(poses, rh, shapes, th, vertex_indices=vertex_indices)
+        vertex_count = len(self._asset['v_template'])
+        if projected.shape != (vertex_count + JOINT_COUNT, 3) or not np.isfinite(projected).all():
+            raise ValueError('Invalid posed vertices or joints for the SMPL topology')
+        vertices, joints = projected[:vertex_count], projected[vertex_count:]
+        if vertex_indices is not None:
+            vertices = vertices[vertex_indices]
+        root_rotation = _axis_angle_to_matrix(rh) @ _axis_angle_to_matrix(poses[0])
+        return vertices, joints, root_rotation.astype(np.float32)
 
-        This uses the same EasyMocap LBS/Rh/Th convention as cached geometry;
-        it does not center the mesh on either radar or point-cloud centroids.
-        """
+    def world_mesh(self, frame: Mapping[str, Any], *, projected_geometry=None) -> dict[str, np.ndarray]:
+        """Return the full posed mesh in world meters, as used by cached geometry."""
         poses, rh, shapes, th, _, _ = self._parse_frame(frame)
-        vertices, joints, _ = self._forward(poses,rh,shapes,th)
+        vertices, joints, _ = self._posed_geometry(frame, poses, rh, shapes, th, projected_geometry)
         return dict(vertices=vertices,joints=joints,faces=self._asset['faces'].copy())
 
     def encode(
@@ -368,6 +398,8 @@ class SMPLGeometry:
         radar_position: Sequence[float] = (0.0, 0.0, 2.1),
         radar_direction: Sequence[float] = (0.0, 0.0, -1.0),
         max_gap: float = 0.25,
+        *,
+        projected_geometry=None,
     ) -> dict[str, np.ndarray]:
         """Return per-frame joint and surface radar-view features.
 
@@ -376,6 +408,8 @@ class SMPLGeometry:
         occlusion: signed cosines are continuous geometry features only.
         """
         frame_count = len(frames)
+        if projected_geometry is not None and len(projected_geometry) != frame_count:
+            raise ValueError('Projected geometry must have one entry per frame')
         times = np.asarray(timestamps, dtype=np.float64).reshape(-1)
         if times.shape != (frame_count,):
             raise ValueError("timestamps must have one entry per frame")
@@ -404,8 +438,9 @@ class SMPLGeometry:
         for index, frame in enumerate(frames):
             try:
                 poses, rh, shapes, th, identity, frame_index = self._parse_frame(frame)
-                vertices, joints, root_rotation = self._forward(
-                    poses, rh, shapes, th, vertex_indices=sampled_vertex_indices
+                projected = projected_geometry[index] if projected_geometry is not None else None
+                vertices, joints, root_rotation = self._posed_geometry(
+                    frame, poses, rh, shapes, th, projected, vertex_indices=sampled_vertex_indices
                 )
             except (KeyError, TypeError, ValueError, OverflowError, FloatingPointError, IndexError):
                 continue

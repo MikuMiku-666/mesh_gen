@@ -4,44 +4,46 @@ V4 在 V3 的 22D 表面几何条件之外，增加独立的区域可见性编�
 
 ## mmBody 上从头训练 V4 S48
 
-手动下载 [mmBody 官方数据](https://github.com/Chen3110/mmBody#dataset-download)，解压到服务器项目目录下的 `dataset_mmbody/`。该目录下直接包含 `train/sequence_*/` 和 `test/<scene>/sequence_*/`，每个序列使用 `mesh/frame_*.npz` 和 `radar/frame_*.npy`。转换输出写入独立的 `dataset_mmbody_v4/`，原始目录只读。两者均由 `.gitignore` 排除。
+将 mmBody 官方数据解压到服务器项目目录下的 `dataset_mmbody/`。该目录下直接包含 `train/sequence_*/` 和 `test/<scene>/sequence_*/`，每个序列使用 `mesh/frame_*.npz` 和 `radar/frame_*.npy`。转换输出写入独立的 `dataset_mmbody_v4_projected/`，原始目录只读。两者均由 `.gitignore` 排除。[mmBody 官方下载说明](https://github.com/Chen3110/mmBody#dataset-download)
 
-转换使用 [SMPL-X 官方迁移代码和对应矩阵](https://github.com/vchoutas/smplx/tree/main/transfer_model#smpl-x-to-smpl)。按官方说明准备转换环境和以下资产，项目训练本身无需这些额外的转换依赖。
+默认用 NumPy 和 SciPy 将 mmBody 已标注的 SMPL-X 顶点直接投影到 SMPL 拓扑。表面令牌和几何遮挡读取同一份投影网格。投影只需要以下两个本地资产。矩阵来自 [SMPL-X 官方模型对应关系](https://github.com/vchoutas/smplx/tree/main/transfer_model#smpl-x-to-smpl)。
 
 | 默认路径 | 用途 |
 |---|---|
-| `assets/smplx_transfer/smplx/` | 官方 SMPL-X 仓库，含 `transfer_model/` 和 `config_files/smplx2smpl.yaml` |
 | `assets/smplx_transfer/smplx2smpl_deftrafo_setup.pkl` | 官方 Model correspondences 下载中的 SMPL-X 到 SMPL 对应矩阵 |
-| `assets/smpl/SMPL_NEUTRAL.pkl` | 转换和 V4 几何缓存共用的现有中性 SMPL 资产 |
+| `assets/smpl/SMPL_NEUTRAL.pkl` | V4 使用的 SMPL 三角面拓扑、中性表面采样和手部锚点 |
+
+全局条件仍是 173 维。输入使用原始的 21 个身体局部旋转、前 10 个 SMPL-X 体形系数和标注骨盆位置。手部两个旋转槽取单位旋转，手部几何锚点用 SMPL 关节回归器从投影网格计算。其余体形系数和手部姿态通过已标注顶点影响投影几何。新数据使用独立的条件版本和训练归一化。
 
 转换以官方雷达原点 `(0, 0, 0)` 为准，对人体网格和实测雷达 XYZ 同时应用 `(X, Y, Z) → (X, Z, -Y)`，使 mmBody 的正深度对应 V4 的 `-Z` 前向。只用序列内相同数字帧号配对，跳过没有配对的帧并保留编号间断。时间默认用 `frame_index / 14` 秒近似，可通过 `MMBODY_FPS` 指定已核实的帧率。实测点云在前 22 个人体关节的包围盒外扩 0.5 米后裁剪，保留框内的实测点、原始点数变化和空帧，不做固定 N 重采样。可见性继续使用原有角度网格作几何近似。
 
 验证集默认取官方训练目录里编号最后的两个完整序列，官方测试序列全部留出。该规则按序列隔离。运行时可用 `MMBODY_VAL_SEQUENCES` 调整留出的序列数。点数上限与归一化由新的训练数据计算。
 
-在服务器项目根目录先验证转换，再建缓存和训练。`MMBODY_FIT_PYTHON` 可指向独立的转换环境，`PYTHON_BIN` 选择准备缓存和训练的环境。转换环境也需具备本项目的基础依赖。
+在服务器项目根目录先验证转换，再建缓存和训练。默认投影用 CPU，使用现有训练环境即可。`--method fit` 仍可运行旧的官方拟合方式，需准备官方仓库和原拟合环境。整套旧流程可通过 `MMBODY_CONVERSION_METHOD=fit` 启用。
 
 ```bash
 cd /mnt/data/lzy/workspace/mesh_gen
-python -m pytest -q tests/test_prepare_mmbody.py tests/test_prepare_physics_cache.py
-"${MMBODY_FIT_PYTHON:-python}" -m radar_diffusion.prepare_mmbody --check-only --batch-size 1
+python -m pytest -q tests/test_prepare_mmbody.py tests/test_geometry.py tests/test_prepare_physics_cache.py
+time python -m radar_diffusion.prepare_mmbody --check-only --batch-size 8
 bash tools/prepare_mmbody_v4.sh
 
-# 使用已有 --noise-schedule cosine 的服务器训练版本
 bash tools/train_visibility_v4_ddp.sh --surface-points 48 \
-  --cache data_cache/mmbody_v4_s48 --output runs/mmbody_v4_s48_cosine \
+  --cache data_cache/mmbody_projected_v4_s48 --output runs/mmbody_projected_v4_s48_cosine \
   --noise-schedule cosine --dist-backend gloo --eval-every 1250 --generation-eval-every 1250
 ```
 
 `--check-only` 在实际下载数据上转换一个小批次并打印裁剪后的点数，不写文件。`prepare_mmbody_v4.sh` 串联转换、基础缓存、22D 几何缓存、可见性缓存校验和 V4 组合缓存。已完成的序列在源文件和转换配置一致时复用。原始路径、转换输出和缓存路径分别可通过 `MMBODY_ROOT`、`MMBODY_CONVERTED_ROOT` 和 `MMBODY_CACHE_PREFIX` 覆盖。更改转换配置时使用新的转换目录和缓存前缀。
 
-训练后的正式评测用 `data_cache/mmbody_v4_s48` 和新权重，按[项目评测标准](EVALUATION_STANDARD.md)比较实测 GT 的点数、覆盖、Chamfer 尾部和多尺度密度。确认候选后再使用 `--split test`。
+拟合对照可以加 `--method fit --fit-iterations 10 --check-only`，每轮拟合最多 10 次，并打印最终网格相对映射目标的顶点误差均值和第 95 百分位。省略 `--fit-iterations` 时读取官方配置。需要建立短拟合版全量缓存时，可运行 `MMBODY_CONVERSION_METHOD=fit MMBODY_FIT_ITERATIONS=10 bash tools/prepare_mmbody_v4.sh`，默认使用带 `_fit10` 的转换目录和缓存前缀。
+
+训练后的正式评测用 `data_cache/mmbody_projected_v4_s48` 和新权重，按项目评测标准比较实测 GT 的点数、覆盖、Chamfer 尾部和多尺度密度。确认候选后再使用 `--split test`。[项目评测标准](EVALUATION_STANDARD.md)
 
 ```bash
-python -m radar_diffusion.evaluate --cache data_cache/mmbody_v4_s48 \
-  --checkpoint runs/mmbody_v4_s48_cosine/best_generated.pt \
+python -m radar_diffusion.evaluate --cache data_cache/mmbody_projected_v4_s48 \
+  --checkpoint runs/mmbody_projected_v4_s48_cosine/best_generated.pt \
   --split test --max-examples 128 --sample-steps 50 --samples-per-condition 2 \
   --seed 20261103 --cohort-seed 20261103 --device cuda \
-  --output runs/mmbody_v4_s48_cosine/test.json
+  --output runs/mmbody_projected_v4_s48_cosine/test.json
 ```
 
 ## 原采集数据的 V4 准备

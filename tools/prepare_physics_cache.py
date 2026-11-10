@@ -14,8 +14,8 @@ import numpy as np
 from tqdm import tqdm
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from radar_diffusion.geometry import SMPLGeometry
-from radar_diffusion.data import smpl_features
+from radar_diffusion.geometry import SMPLGeometry, MMBODY_PROJECTED_FEATURE_VERSION, load_projected_geometry
+from radar_diffusion.data import FEATURE_VERSION, smpl_features
 from radar_diffusion.physics_visibility import (
     GLOBAL_FEATURE_NAMES, REGION_FEATURE_NAMES, VISIBILITY_VERSION,
     assign_faces_to_regions, visibility_evidence,
@@ -88,7 +88,15 @@ def _prepare_sequence(task, state):
     smpl_path = root / name / 'smpl/smpl.json'
     smpl_bytes = smpl_path.read_bytes()
     smpl_hash = hashlib.sha256(smpl_bytes).hexdigest()
-    frames = json.loads(smpl_bytes.decode('utf-8-sig'))['frames']
+    document = json.loads(smpl_bytes.decode('utf-8-sig'))
+    feature_version = document.get('feature_version', FEATURE_VERSION)
+    if feature_version != base_index.get('feature_version', FEATURE_VERSION):
+        raise ValueError(f'{name}: label feature version differs from base cache')
+    if feature_version == MMBODY_PROJECTED_FEATURE_VERSION and a.geometry_cache is not None:
+        if state['geometry_sequences'].get(name, {}).get('smpl_sha256') != smpl_hash:
+            raise ValueError(f'{name}: visibility and surface geometry must use the same projection')
+    projected = load_projected_geometry(smpl_path, document, encoder.metadata['asset_sha256'])
+    frames = document['frames']
     base_file = base / base_index['sequences'][name]['file']
     with np.load(base_file, allow_pickle=False) as z:
         frame_indices = z['frame_indices'].copy()
@@ -150,7 +158,8 @@ def _prepare_sequence(task, state):
         for i, frame in enumerate(tqdm(frames, desc=f'{name} visibility',
                                        unit='frame', dynamic_ncols=True)):
             try:
-                mesh = encoder.world_mesh(frame)
+                mesh = (encoder.world_mesh(frame) if projected is None else
+                        encoder.world_mesh(frame, projected_geometry=projected[i]))
             except (KeyError, TypeError, ValueError, OverflowError,
                     FloatingPointError, IndexError):
                 continue
@@ -264,10 +273,12 @@ def _prepare(a, *, sequence_map=None):
     geometry_bytes = None
     geometry_hash = None
     geometry_metadata = None
+    geometry_sequences = {}
     if a.geometry_cache is not None:
         geometry_bytes = (a.geometry_cache / 'index.json').read_bytes()
         geometry_index = json.loads(geometry_bytes)
         geometry_metadata = geometry_index.get('geometry') or {}
+        geometry_sequences = geometry_index.get('sequences', {})
         if geometry_index.get('base_index_sha256') not in (None, base_hash):
             raise ValueError('Geometry cache does not reference this v1 base cache')
         if geometry_metadata.get('asset_sha256') != encoder.metadata['asset_sha256']:
@@ -365,7 +376,7 @@ def _prepare(a, *, sequence_map=None):
         raise ValueError('A sequence occurs more than once in selected splits')
     state = dict(arguments=a, base=base, root=root, out=out, encoder=encoder,
                  config=config, grid=grid, regions=regions, face_indices=face_indices,
-                 base_index=base_index, signature=signature)
+                 base_index=base_index, geometry_sequences=geometry_sequences, signature=signature)
     results = (sequence_map(tasks, state) if sequence_map is not None else
                (_prepare_sequence(task, state) for task in tasks))
     for split, name, item in results:

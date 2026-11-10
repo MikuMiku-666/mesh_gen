@@ -38,17 +38,22 @@ def test_mmbody_frame_ids_cropping_and_cache_input(tmp_path, monkeypatch):
         return [dict(id=identity, poses=[0.] * 72, Rh=[0.] * 3, shapes=[0.] * 10,
                      Th=mesh[0].tolist()) for mesh in vertices]
 
-    monkeypatch.setattr(adapter, '_build_fitter', lambda *_: fitter)
+    def build_fitter(*_, iterations, report_error):
+        assert iterations == 10 and not report_error
+        return fitter
+
+    monkeypatch.setattr(adapter, '_build_fitter', build_fitter)
     for path in (repo / 'config_files/smplx2smpl.yaml', repo / 'transfer_model/transfer_model.py',
                  tmp_path / 'smpl.pkl', tmp_path / 'correspondence.pkl'):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('fixture', encoding='utf-8')
     args = ['--root', str(root), '--output', str(output), '--smplx-repo', str(repo),
             '--smpl-model', str(tmp_path / 'smpl.pkl'), '--correspondence', str(tmp_path / 'correspondence.pkl'),
-            '--val-sequences', '1']
+            '--val-sequences', '1', '--method', 'fit', '--fit-iterations', '10']
     adapter.main(args)
     split_path = output / 'split.json'
     manifest = json.loads(split_path.read_text(encoding='utf-8'))
+    assert manifest['conversion']['fit_iterations'] == 10
     name = manifest['splits']['train'][0]
     assert manifest['sequences'][name]['source'] == 'train/sequence_2'
     assert manifest['sequences'][manifest['splits']['val'][0]]['source'] == 'train/sequence_10'

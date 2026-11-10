@@ -16,7 +16,8 @@ from .prepare import _json_write, _outside_source
 
 def augment_cache(base_cache, root, model_path, output, surface_points=48,
                   radar_direction=(0., 0., -1.), limit_per_split=None, surface_velocity=False):
-    from .geometry import SMPLGeometry, JOINT_FEATURE_DIM
+    from .geometry import (SMPLGeometry, JOINT_FEATURE_DIM, MMBODY_PROJECTED_FEATURE_VERSION,
+                           load_projected_geometry)
     base_cache, root, output = map(Path, (base_cache, root, output))
     _outside_source(base_cache, output)
     _outside_source(root, output)
@@ -41,6 +42,12 @@ def augment_cache(base_cache, root, model_path, output, surface_points=48,
     world_axes = base.get('split_manifest', {}).get('world_axes')
     if world_axes:
         geometry['coordinates'] = {**geometry['coordinates'], 'world_axes': world_axes}
+    if base['feature_version'] == MMBODY_PROJECTED_FEATURE_VERSION:
+        geometry['posed_mesh_source'] = 'official mmBody SMPL-X vertices projected onto the SMPL topology'
+        geometry.pop('lbs_protocol')
+        geometry['coordinates'].pop('easy_mocap_world_transform')
+        geometry['coordinates'].update(root_pose='native root rotation in V4 world axes',
+                                       local_xyz='posed world point minus the annotated mmBody pelvis')
     base_hash = hashlib.sha256(base_bytes).hexdigest()
     signature = hashlib.sha256(json.dumps(dict(base_sha256=base_hash, geometry=geometry),
                                            sort_keys=True).encode()).hexdigest()
@@ -51,7 +58,7 @@ def augment_cache(base_cache, root, model_path, output, surface_points=48,
             raise ValueError('Output uses different geometry/source; choose a new directory')
     index = dict(base)
     index.update(version=2, base_feature_version=base['feature_version'],
-        feature_version=FEATURE_VERSION+'+'+encoder.geometry_version,
+        feature_version=base['feature_version']+'+'+encoder.geometry_version,
         base_cache_reference=os.path.relpath(base_cache.resolve(), output.resolve()),
         base_index_sha256=base_hash, preparation_signature=signature, geometry=geometry,
         partial=bool(base.get('partial')) or limit_per_split is not None,
@@ -68,7 +75,11 @@ def augment_cache(base_cache, root, model_path, output, surface_points=48,
             with np.load(BytesIO(base_path.read_bytes()), allow_pickle=False) as z:
                 data = {k:z[k] for k in ('features','translations','timestamps','frame_indices',
                                         'centers','label_valid')}
-            frames = json.loads(source_bytes.decode('utf-8-sig'))['frames']
+            document = json.loads(source_bytes.decode('utf-8-sig'))
+            if document.get('feature_version', FEATURE_VERSION) != base['feature_version']:
+                raise ValueError(f'{name}: label feature version differs from base cache')
+            frames = document['frames']
+            projected = load_projected_geometry(smpl_path, document, encoder.metadata['asset_sha256'])
             regenerated, translations, valid, _, frame_indices = smpl_features(
                 frames, data['timestamps'], radar_position, base['max_gap_seconds'])
             if (not np.array_equal(frame_indices, data['frame_indices'])
@@ -85,7 +96,8 @@ def augment_cache(base_cache, root, model_path, output, surface_points=48,
                     velocity_valid = z['surface_velocity_valid'] if surface_velocity else None
             else:
                 encoded = encoder.encode(frames, data['timestamps'], radar_position,
-                                         direction.tolist(), base['max_gap_seconds'])
+                                         direction.tolist(), base['max_gap_seconds'],
+                                         projected_geometry=projected)
                 geo_valid = encoded['geometry_valid']
                 if encoded['joint_features'].shape != (len(frames), 24, JOINT_FEATURE_DIM):
                     raise ValueError('Unexpected SMPL joint shape')

@@ -5,9 +5,22 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 python_bin=${PYTHON_BIN:-python}
 source_root=${MMBODY_ROOT:-dataset_mmbody}
-converted_root=${MMBODY_CONVERTED_ROOT:-dataset_mmbody_v4}
 smpl_model=${SMPL_MODEL:-assets/smpl/SMPL_NEUTRAL.pkl}
-cache_prefix=${MMBODY_CACHE_PREFIX:-data_cache/mmbody}
+method=${MMBODY_CONVERSION_METHOD:-project}
+fit_suffix=${MMBODY_FIT_ITERATIONS:+_fit${MMBODY_FIT_ITERATIONS}}
+fit_args=()
+if [[ -n "$fit_suffix" ]]; then
+  fit_args=(--fit-iterations "$MMBODY_FIT_ITERATIONS")
+fi
+if [[ "$method" == fit ]]; then
+  converted_root=${MMBODY_CONVERTED_ROOT:-dataset_mmbody_v4${fit_suffix}}
+  cache_prefix=${MMBODY_CACHE_PREFIX:-data_cache/mmbody${fit_suffix}}
+  converter=${MMBODY_FIT_PYTHON:-$python_bin}
+else
+  converted_root=${MMBODY_CONVERTED_ROOT:-dataset_mmbody_v4_projected}
+  cache_prefix=${MMBODY_CACHE_PREFIX:-data_cache/mmbody_projected}
+  converter=$python_bin
+fi
 base_cache="${cache_prefix}_v1"
 geometry_cache="${cache_prefix}_geometry_s48"
 physics_cache="${cache_prefix}_visibility_s48"
@@ -15,13 +28,13 @@ training_cache="${cache_prefix}_v4_s48"
 
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 
-"${MMBODY_FIT_PYTHON:-$python_bin}" -u -m radar_diffusion.prepare_mmbody \
+"$converter" -u -m radar_diffusion.prepare_mmbody --method "$method" \
   --root "$source_root" --output "$converted_root" --smpl-model "$smpl_model" \
   --smplx-repo "${SMPLX_REPO:-assets/smplx_transfer/smplx}" \
   --correspondence "${SMPLX_TO_SMPL:-assets/smplx_transfer/smplx2smpl_deftrafo_setup.pkl}" \
   --fps "${MMBODY_FPS:-14}" --batch-size "${MMBODY_FIT_BATCH_SIZE:-8}" \
   --val-sequences "${MMBODY_VAL_SEQUENCES:-2}" --crop-margin "${MMBODY_CROP_MARGIN:-0.5}" \
-  --device "${MMBODY_FIT_DEVICE:-cuda}"
+  --device "${MMBODY_FIT_DEVICE:-cuda}" "${fit_args[@]}"
 
 "$python_bin" -u -m radar_diffusion.prepare cache \
   --root "$converted_root" --split "$converted_root/split.json" --output "$base_cache"

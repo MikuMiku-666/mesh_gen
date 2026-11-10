@@ -10,6 +10,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from radar_diffusion.geometry import load_projected_geometry
 from radar_diffusion.physics_visibility import (
     GLOBAL_FEATURE_NAMES, REGION_FEATURE_NAMES, VISIBILITY_VERSION,
 )
@@ -98,6 +99,8 @@ def validate(root, *, complete=False, verify_source=False):
                 if verify_source:
                     source = Path(index['source_root']) / name / 'smpl/smpl.json'
                     require(digest(source) == item['smpl_sha256'], name + ': source changed')
+                    document = json.loads(source.read_text(encoding='utf-8-sig'))
+                    load_projected_geometry(source, document, index['mesh']['asset_sha256'])
                 with np.load(base / base_index['sequences'][name]['file'], allow_pickle=False) as reference:
                     for key in ('frame_indices', 'timestamps', 'centers', 'label_valid'):
                         require(np.array_equal(data[key], reference[key], equal_nan=True),

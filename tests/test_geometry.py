@@ -4,12 +4,16 @@ import json
 import pickle
 
 import numpy as np
+import pytest
+from scipy import sparse
 
+from radar_diffusion import prepare_mmbody
 from radar_diffusion.geometry import (
     GEOMETRY_VERSION,
     JOINT_FEATURE_DIM,
     SURFACE_FEATURE_DIM,
     SMPLGeometry,
+    load_projected_geometry,
 )
 
 
@@ -71,6 +75,59 @@ def _frame(*, frame_index=0, identity=7, rh=(0.0, 0.0, 0.0), root_pose=(0.0, 0.0
     if identity is not None:
         person["id"] = identity
     return {"frame_index": frame_index, "persons": [person]}
+
+
+def test_mmbody_projected_mesh_drives_surface_and_world_mesh(tmp_path, monkeypatch):
+    model_path = tmp_path / 'SMPL_NEUTRAL.pkl'
+    template, faces = _synthetic_smpl_asset(model_path)
+    vertex_count = len(template)
+    correspondence = tmp_path / 'transfer.pkl'
+    # Reverse the selected source rows and put nonzero weights in the discarded normal block.
+    transfer = sparse.coo_matrix((np.ones(2 * vertex_count),
+        (np.tile(np.arange(vertex_count), 2),
+         np.r_[np.arange(vertex_count)[::-1], 10475 + np.arange(vertex_count)])),
+        shape=(vertex_count, 2 * 10475))
+    correspondence.write_bytes(pickle.dumps({'mtx': transfer}))
+    project, geometry_rows = prepare_mmbody._build_projector(model_path, correspondence)
+    encoder = SMPLGeometry(model_path, surface_points=1, surface_velocity=True)
+    pairs = []
+    for index in range(2):
+        mesh_path, radar_path = tmp_path / f'{index}.npz', tmp_path / f'{index}.npy'
+        raw_vertices = np.tile([0., 3., 0.], (10475, 1))
+        raw_vertices[:vertex_count] += template[::-1] + [index * .1, 0., 0.]
+        joints = np.tile([index * .1, 3., 0.], (55, 1))
+        np.savez(mesh_path, vertices=raw_vertices, joints=joints,
+                 pose=np.zeros(69), shape=np.arange(16))
+        np.save(radar_path, np.array([[0., 3., 0., 0., -.2]]))
+        pairs.append((index, mesh_path, radar_path))
+    output = tmp_path / 'converted'
+    asset_sha = encoder.metadata['asset_sha256']
+    prepare_mmbody._convert_sequence(pairs, output, project, identity=1, batch_size=1,
+                                      fps=10., crop_margin=.5, geometry_rows=geometry_rows,
+                                      asset_sha256=asset_sha)
+    smpl_path = output / 'smpl/smpl.json'
+    document = json.loads(smpl_path.read_text(encoding='utf-8'))
+    projected = load_projected_geometry(smpl_path, document, asset_sha)
+    frames = document['frames']
+    assert frames[0]['persons'][0]['shapes'] == list(range(10))
+
+    def unexpected_lbs(*args, **kwargs):
+        raise AssertionError('Projected annotations invoked SMPL LBS')
+
+    monkeypatch.setattr(encoder, '_forward', unexpected_lbs)
+    with pytest.raises(ValueError, match='must be supplied together'):
+        encoder.world_mesh(frames[0])
+    mesh = encoder.world_mesh(frames[0], projected_geometry=projected[0])
+    expected = (template + [0., 3., 0.]) @ prepare_mmbody.MMBODY_TO_V4.T
+    np.testing.assert_allclose(mesh['vertices'], expected, atol=1e-6)
+    np.testing.assert_array_equal(mesh['faces'], faces)
+    np.testing.assert_allclose(mesh['joints'][22:], expected[22:24], atol=1e-6)
+    encoded = encoder.encode(frames, [0., .1], radar_position=(0., 0., 0.), projected_geometry=projected)
+    assert encoded['geometry_valid'].all()
+    assert encoded['surface_velocity_valid'].tolist() == [False, True]
+    sampled = mesh['vertices'][mesh['faces'][encoder.face_indices]].mean(axis=1)
+    np.testing.assert_allclose(encoded['surface_features'][0, :, 15:18], sampled, atol=1e-6)
+    np.testing.assert_allclose(encoded['surface_features'][1, :, 18:21], [[1., 0., 0.]], atol=2e-6)
 
 
 def test_lbs_obeys_easymocap_root_pose_rh_and_th(tmp_path):

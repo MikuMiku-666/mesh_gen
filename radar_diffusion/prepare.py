@@ -11,6 +11,7 @@ import numpy as np
 
 from .data import (FEATURE_DIM, FEATURE_VERSION, read_radar_csv,
                    smpl_features, valid_centers)
+from .geometry import MMBODY_PROJECTED_FEATURE_VERSION
 
 
 def _json_write(path, value):
@@ -49,16 +50,19 @@ def prepare_cache(root, split_path, output, limit_per_split=None, max_gap=.25,
     if radar_file.is_absolute() or '..' in radar_file.parts:
         raise ValueError('Radar file must be a safe relative dataset path')
     position = manifest.get('radar_position_m', [0., 0., 2.1])
+    feature_version = manifest.get('feature_version', FEATURE_VERSION)
+    if feature_version not in (FEATURE_VERSION, MMBODY_PROJECTED_FEATURE_VERSION):
+        raise ValueError(f'Unsupported feature version: {feature_version}')
     split_hash = hashlib.sha256(manifest_bytes).hexdigest()
     signature = hashlib.sha256(json.dumps(dict(split_hash=split_hash, window=window,
-        feature_version=FEATURE_VERSION, max_gap=max_gap, radar_position=position), sort_keys=True).encode()).hexdigest()
+        feature_version=feature_version, max_gap=max_gap, radar_position=position), sort_keys=True).encode()).hexdigest()
     output.mkdir(parents=True, exist_ok=True)
     index_path = output/'index.json'
     if index_path.exists() and not overwrite:
         existing = json.loads(index_path.read_text(encoding='utf-8'))
         if existing.get('preparation_signature') != signature:
             raise ValueError('Existing cache has different configuration; use a new output directory')
-    index = dict(version=1, feature_version=FEATURE_VERSION, feature_dim=FEATURE_DIM,
+    index = dict(version=1, feature_version=feature_version, feature_dim=FEATURE_DIM,
                  window=window, radar_position_m=position, radar_file=str(radar_file),
                  alignment_status=manifest.get('alignment', 'row_order_unverified'),
                  split_manifest_sha256=split_hash, preparation_signature=signature,
@@ -84,6 +88,8 @@ def prepare_cache(root, split_path, output, limit_per_split=None, max_gap=.25,
                 reused = True
             if not reused:
                 document = json.loads(smpl_path.read_text(encoding='utf-8-sig'))
+                if document.get('feature_version', FEATURE_VERSION) != feature_version:
+                    raise ValueError(f'{name}: label feature version differs from split manifest')
                 frames = document['frames']
                 attributes, offsets, timestamps, radar_valid, errors = read_radar_csv(radar_path)
                 if len(timestamps) != len(frames):
@@ -169,7 +175,9 @@ def export_condition(smpl_path, output, frame_index, fps, window=15,
     smpl_path, output = Path(smpl_path), Path(output)
     if smpl_path.resolve() == output.resolve():
         raise ValueError('Cannot overwrite SMPL input')
-    frames = json.loads(smpl_path.read_text(encoding='utf-8-sig'))['frames']
+    document = json.loads(smpl_path.read_text(encoding='utf-8-sig'))
+    frames = document['frames']
+    feature_version = document.get('feature_version', FEATURE_VERSION)
     indices = np.asarray([f['frame_index'] for f in frames])
     matches = np.flatnonzero(indices == frame_index)
     if len(matches) != 1:
@@ -187,16 +195,18 @@ def export_condition(smpl_path, output, frame_index, fps, window=15,
     if i not in accepted:
         raise ValueError('Condition requires one valid, continuous identity in every context frame')
     arrays = dict(raw_features=features[i-half:i+half+1], center=center[i],
-                  feature_version=np.asarray(FEATURE_VERSION), frame_index=np.asarray(frame_index),
+                  feature_version=np.asarray(feature_version), frame_index=np.asarray(frame_index),
                   radar_position_m=np.asarray(radar_position), fps=np.asarray(fps))
     if smpl_model is not None:
-        from .geometry import SMPLGeometry
+        from .geometry import SMPLGeometry, load_projected_geometry
         encoder = SMPLGeometry(smpl_model, surface_points=surface_points, surface_velocity=surface_velocity)
+        projected = load_projected_geometry(smpl_path, document, encoder.metadata['asset_sha256'])
         # Only this motion window is required. Its first velocity uses the
         # preceding SMPL frame when available, exactly as a full cache does.
         a, b = max(0, i-half-1), i+half+1
         encoded = encoder.encode(frames[a:b], times[a:b], radar_position,
-                                 radar_direction, max_gap=1.5/fps)
+                                 radar_direction, max_gap=1.5/fps,
+                                 projected_geometry=projected[a:b] if projected is not None else None)
         first, center_idx = i-half-a, i-a
         if not encoded['geometry_valid'][first:].all():
             raise ValueError('Body geometry invalid in requested SMPL context')
@@ -204,7 +214,7 @@ def export_condition(smpl_path, output, frame_index, fps, window=15,
             raise ValueError('Surface velocity unavailable at center; need continuous previous frame')
         arrays.update(raw_joint_features=encoded['joint_features'][first:],
             raw_surface_features=encoded['surface_features'][center_idx],
-            feature_version=np.asarray(FEATURE_VERSION+'+'+encoder.geometry_version),
+            feature_version=np.asarray(feature_version+'+'+encoder.geometry_version),
             geometry_version=np.asarray(encoder.geometry_version),
             body_model_sha256=np.asarray(encoder.metadata['asset_sha256']),
             radar_direction=np.asarray(radar_direction, np.float64))
@@ -222,7 +232,8 @@ def export_condition(smpl_path, output, frame_index, fps, window=15,
             raise ValueError('Requires a complete visibility training cache')
         geo = training_index['geometry']
         stored_faces = geo.get('face_indices', (geo.get('surface_sampling') or {}).get('face_indices'))
-        if (physics.get('version') != VISIBILITY_VERSION
+        if (training_index.get('base_feature_version', FEATURE_VERSION) != feature_version
+                or physics.get('version') != VISIBILITY_VERSION
                 or not np.array_equal(stored_faces, encoder.face_indices)
                 or not np.allclose(radar_direction, geo['radar_direction'], atol=1e-6, rtol=0)
                 or geo['asset_sha256'] != encoder.metadata['asset_sha256']
@@ -231,7 +242,7 @@ def export_condition(smpl_path, output, frame_index, fps, window=15,
             raise ValueError('Export geometry/base origin differs from visibility training cache')
         regions = assign_faces_to_regions(encoder.template_vertices, encoder.faces, encoder.face_indices)
         grid = SamplingGrid(SamplingGridConfig(**physics['grid']))
-        mesh = encoder.world_mesh(frames[i])
+        mesh = encoder.world_mesh(frames[i], projected_geometry=projected[i] if projected is not None else None)
         evidence = visibility_evidence(mesh['vertices'], mesh['faces'],
             np.asarray(physics['radar_position_m']), grid,
             supersample=physics['sampling']['supersample'],
