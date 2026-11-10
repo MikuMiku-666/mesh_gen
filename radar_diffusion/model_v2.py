@@ -7,7 +7,7 @@ the model does not restore world coordinates or assign point slots.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 from typing import Optional
 
@@ -35,12 +35,15 @@ class ModelConfigV2:
     centroid_weight: float = 0.05
     drop_absolute_translation: bool = True
     geometry_bias: bool = True
+    noise_schedule: str = field(default="linear", kw_only=True)
 
     def __post_init__(self) -> None:
         if self.architecture != "radar_geometry_v2":
             raise ValueError("architecture must be 'radar_geometry_v2'")
         if self.prediction_type != "v":
             raise ValueError("prediction_type must be 'v'")
+        if self.noise_schedule not in ("linear", "cosine"):
+            raise ValueError("noise_schedule must be 'linear' or 'cosine'")
         for name in (
             "feature_dim", "window", "width", "blocks", "heads", "inducing",
             "max_points", "diffusion_steps", "joint_dim", "surface_dim",
@@ -226,7 +229,13 @@ class SingleFrameGeneratorV2(nn.Module):
         )
         self.v_head = nn.Sequential(nn.LayerNorm(config.width), nn.Linear(config.width, 3))
 
-        betas = torch.linspace(1e-4, 2e-2, config.diffusion_steps, dtype=torch.float32)
+        if config.noise_schedule == "cosine":
+            # Improved DDPM: adjacent ratios cancel the normalization at t=0.
+            time = torch.linspace(0.0, 1.0, config.diffusion_steps + 1, dtype=torch.float64)
+            signal = ((time + 0.008) / 1.008 * (math.pi / 2)).cos().square()
+            betas = (1.0 - signal[1:] / signal[:-1]).clamp(max=0.999).float()
+        else:
+            betas = torch.linspace(1e-4, 2e-2, config.diffusion_steps, dtype=torch.float32)
         alphas = 1.0 - betas
         alpha_bars = torch.cumprod(alphas, dim=0)
         self.register_buffer("betas", betas)
@@ -630,6 +639,108 @@ class SingleFrameGeneratorV2(nn.Module):
         )
         return noise.to(device=device, dtype=dtype)
 
+    def _sample_timesteps(self, steps: int) -> list[int]:
+        if steps == 1:
+            return [self.config.diffusion_steps - 1]
+        return (
+            torch.linspace(
+                self.config.diffusion_steps - 1, 0, steps, dtype=torch.float64
+            ).round().to(dtype=torch.long).tolist()
+        )
+
+    @staticmethod
+    def _strictly_decreasing(timesteps: list[int]) -> list[int]:
+        # Rounding can repeat adjacent timesteps for steps near diffusion_steps.
+        unique: list[int] = []
+        for value in timesteps:
+            if not unique or value < unique[-1]:
+                unique.append(value)
+        return unique
+
+    def _sample_ddim(
+        self,
+        condition: _EncodedCondition,
+        counts: Tensor,
+        mask: Tensor,
+        points: Tensor,
+        timesteps: list[int],
+    ) -> Tensor:
+        batch = points.shape[0]
+        for index, timestep in enumerate(timesteps):
+            diffusion_t = torch.full(
+                (batch,), timestep, device=points.device, dtype=torch.long
+            )
+            predicted_v = self._predict_v_from_condition(
+                points, diffusion_t, condition, counts, mask
+            )
+            alpha_bar = self.alpha_bars[timestep].to(dtype=points.dtype)
+            predicted_x0, predicted_epsilon = self.v_to_x0_epsilon(
+                points, predicted_v, alpha_bar
+            )
+            if index + 1 < len(timesteps):
+                previous_alpha_bar = self.alpha_bars[timesteps[index + 1]].to(
+                    dtype=points.dtype
+                )
+                points = (
+                    previous_alpha_bar.sqrt() * predicted_x0
+                    + (1.0 - previous_alpha_bar).clamp_min(0.0).sqrt() * predicted_epsilon
+                )
+            else:
+                points = predicted_x0
+            points = points.masked_fill(~mask.unsqueeze(-1), 0.0)
+        return points
+
+    def _sample_dpm_solver(
+        self,
+        condition: _EncodedCondition,
+        counts: Tensor,
+        mask: Tensor,
+        points: Tensor,
+        timesteps: list[int],
+        order: int = 2,
+    ) -> Tensor:
+        """DPM-Solver++ in data-prediction form over the DDPM alpha bars.
+
+        Update ``x_{i+1} = (s_{i+1}/s_i) x_i + (a_{i+1} - a_i s_{i+1}/s_i) x0``
+        with ``a = sqrt(alpha_bar)`` and ``s = sqrt(1 - alpha_bar)``. The 2M
+        variant extrapolates ``x0`` from the last two estimates (Lu et al.,
+        2022, DPM-Solver++). Order one is algebraically identical to DDIM.
+        """
+        batch = points.shape[0]
+        timesteps = self._strictly_decreasing(timesteps)
+        alpha = self.alpha_bars[timesteps].to(torch.float64).sqrt()
+        sigma = (1.0 - self.alpha_bars[timesteps].to(torch.float64)).clamp_min(0.0).sqrt()
+        log_snr_half = (alpha / sigma).log()
+        ratio = sigma[1:] / sigma[:-1]
+        coefficient = alpha[1:] - alpha[:-1] * ratio
+        previous_x0: Optional[Tensor] = None
+        for index, timestep in enumerate(timesteps):
+            diffusion_t = torch.full(
+                (batch,), timestep, device=points.device, dtype=torch.long
+            )
+            predicted_v = self._predict_v_from_condition(
+                points, diffusion_t, condition, counts, mask
+            )
+            alpha_bar = self.alpha_bars[timestep].to(dtype=points.dtype)
+            predicted_x0, _ = self.v_to_x0_epsilon(points, predicted_v, alpha_bar)
+            predicted_x0 = predicted_x0.masked_fill(~mask.unsqueeze(-1), 0.0)
+            if index + 1 == len(timesteps):
+                points = predicted_x0
+                break
+            effective_x0 = predicted_x0
+            if order == 2 and previous_x0 is not None:
+                h = log_snr_half[index + 1] - log_snr_half[index]
+                h_last = log_snr_half[index] - log_snr_half[index - 1]
+                weight = (0.5 * h / h_last).to(points.dtype)
+                effective_x0 = (1.0 + weight) * predicted_x0 - weight * previous_x0
+            points = (
+                ratio[index].to(points.dtype) * points
+                + coefficient[index].to(points.dtype) * effective_x0
+            )
+            points = points.masked_fill(~mask.unsqueeze(-1), 0.0)
+            previous_x0 = predicted_x0
+        return points
+
     @torch.no_grad()
     def sample(
         self,
@@ -642,14 +753,19 @@ class SingleFrameGeneratorV2(nn.Module):
         surface_features: Optional[Tensor] = None,
         count_uniform: Optional[Tensor] = None,
         initial_noise: Optional[Tensor] = None,
+        solver: str = "ddim",
         **condition_kwargs,
     ) -> dict[str, Tensor]:
-        """Sample counts and points with DDIM, optionally supplying randomness."""
+        """Sample counts and points with DDIM or DPM-Solver++, optionally
+        supplying randomness. Both solvers consume an identical draw sequence,
+        so one seed pairs their counts and initial noise."""
         condition = self._prepare_condition(features, joint_features, surface_features, **condition_kwargs)
         if isinstance(steps, bool) or not isinstance(steps, int):
             raise TypeError("steps must be an integer")
         if steps < 1 or steps > self.config.diffusion_steps:
             raise ValueError(f"steps must be between 1 and {self.config.diffusion_steps}")
+        if solver not in ("ddim", "dpmpp_2m"):
+            raise ValueError("solver must be 'ddim' or 'dpmpp_2m'")
         batch = features.shape[0]
         if count_uniform is not None:
             if counts is not None:

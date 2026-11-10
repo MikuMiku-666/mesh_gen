@@ -207,3 +207,53 @@ def test_zero_frame_and_sampling_shape_seed_reproducibility() -> None:
     torch.testing.assert_close(first["points"], second["points"], atol=0, rtol=0)
     assert first["points"].shape == (3, int(first["counts"].max()), 3)
 
+
+
+def test_dpm_solver_first_order_reproduces_ddim() -> None:
+    model = make_model().eval()
+    features, joints, surface = make_inputs(2)
+    geometry = dict(joint_features=joints, surface_features=surface)
+    counts = torch.tensor([1, 5])
+    mask = torch.arange(5).unsqueeze(0) < counts.unsqueeze(1)
+    noise = torch.randn(2, 5, 3, generator=torch.Generator().manual_seed(7))
+    with torch.no_grad():
+        condition = model._prepare_condition(features, joints, surface)
+        timesteps = model._sample_timesteps(6)
+        ddim = model._sample_ddim(condition, counts, mask, noise.clone(), timesteps)
+        first_order = model._sample_dpm_solver(
+            condition, counts, mask, noise.clone(), timesteps, order=1
+        )
+    torch.testing.assert_close(first_order, ddim, atol=1e-6, rtol=1e-5)
+
+
+def test_dpm_solver_shares_draws_with_ddim_and_handles_empty() -> None:
+    model = make_model().eval()
+    features, joints, surface = make_inputs(3)
+    geometry = dict(joint_features=joints, surface_features=surface)
+    counts = torch.tensor([0, 2, 4])
+    noise = torch.randn(3, 4, 3, generator=torch.Generator().manual_seed(11))
+    with torch.no_grad():
+        baseline = model.sample(features, counts=counts, steps=4,
+                                initial_noise=noise, **geometry)
+        solver = model.sample(features, counts=counts, steps=4,
+                              initial_noise=noise, solver="dpmpp_2m", **geometry)
+    assert torch.equal(solver["counts"], baseline["counts"])
+    assert torch.equal(solver["mask"], baseline["mask"])
+    assert torch.count_nonzero(solver["points"][0]) == 0
+    assert torch.isfinite(solver["points"]).all()
+    assert not solver["points"].requires_grad
+
+    first = model.sample(features, steps=3, generator=torch.Generator().manual_seed(123),
+                         solver="dpmpp_2m", **geometry)
+    second = model.sample(features, steps=3, generator=torch.Generator().manual_seed(123),
+                          solver="dpmpp_2m", **geometry)
+    torch.testing.assert_close(first["points"], second["points"], atol=0, rtol=0)
+    assert first["points"].shape == (3, int(first["counts"].max()), 3)
+
+
+def test_sampler_rejects_unknown_solver() -> None:
+    model = make_model().eval()
+    features, joints, surface = make_inputs(1)
+    with pytest.raises(ValueError, match="solver"):
+        model.sample(features, steps=2, solver="euler", joint_features=joints,
+                     surface_features=surface)

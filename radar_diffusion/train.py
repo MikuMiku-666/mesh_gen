@@ -522,6 +522,8 @@ def _parse_args(argv=None):
     parser.add_argument("--heads", type=int)
     parser.add_argument("--inducing", "--inducing-points", dest="inducing", type=int)
     parser.add_argument("--diffusion-steps", type=int)
+    parser.add_argument("--noise-schedule", choices=("linear", "cosine"),
+                        help="V2/V3/V4 diffusion noise schedule (new runs default to linear; resume uses the checkpoint)")
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--no-progress", action="store_true",
                         help="Disable terminal training/validation progress bars")
@@ -656,6 +658,8 @@ def main(argv=None) -> int:
             requested = getattr(args, key)
             if requested is not None and int(config_values[key]) != requested:
                 raise ValueError(f"--{key.replace('_', '-')} conflicts with resumed model config")
+        if args.noise_schedule is not None and args.noise_schedule != config_values.get("noise_schedule", "linear"):
+            raise ValueError("--noise-schedule conflicts with resumed model config")
         if int(config_values["feature_dim"]) != feature_dim or int(config_values["window"]) != int(index["window"]):
             raise ValueError("Resume model feature/window dimensions do not match cache")
         if int(config_values["max_points"]) != max_points:
@@ -693,7 +697,9 @@ def main(argv=None) -> int:
             geo = index['geometry']
             config_values.update(architecture='radar_geometry_v2', prediction_type='v',
                 joint_dim=geo['joint_dim'], surface_dim=geo['surface_dim'],
-                surface_points=geo['surface_points'])
+                surface_points=geo['surface_points'], noise_schedule=args.noise_schedule or 'linear')
+        elif args.noise_schedule == 'cosine':
+            raise ValueError('--noise-schedule cosine requires V2, V3, or V4')
         v3_options = {key[3:]: value for key, value in vars(args).items()
                       if key.startswith('v3_') and value is not None}
         if args.architecture in ('v3', 'v4'):
@@ -793,11 +799,15 @@ def main(argv=None) -> int:
     if is_main and not partial and val_loader is None and args.eval_every:
         print("No validation frames found; best.pt will not be produced.", file=sys.stderr)
 
+    model_config = asdict(model.config)
+    if model_config.get('noise_schedule') == 'linear':
+        # Keep existing linear checkpoint identity and loss protocol on resume.
+        del model_config['noise_schedule']
     loss_validation_protocol = dict(version='loss_proxy_v2_fixed_batch',batch_size=args.validation_batch_size,
         seed=args.validation_seed,weight_source='ema' if ema_model is not None else 'online')
     if getattr(getattr(model, 'config', None), 'architecture', None) in ('radar_density_v3', 'radar_visibility_v4'):
         loss_validation_protocol.update(version='loss_proxy_v3_local_density_v1',
-                                        model_config=asdict(model.config))
+                                        model_config=model_config)
     generation_settings = dict(conditions=args.generation_eval_samples,repeats=args.generation_eval_repeats,
         steps=args.generation_eval_steps,seed=args.generation_eval_seed,cohort_seed=args.generation_eval_cohort_seed)
     config_record = {
@@ -808,7 +818,7 @@ def main(argv=None) -> int:
             'best_loss.pt':'minimum full-validation loss proxy, not generation champion',
             'best_generated.pt':'maximum fixed generation protocol sequence macro empty-aware F1@10cm',
             'last.pt':'latest resumable state; participates in final generation selection'},
-        "model_config": asdict(model.config),
+        "model_config": model_config,
         "normalization": normalization,
         "normalization_source": normalization_source,
         "feature_version": index.get("feature_version"),
@@ -870,10 +880,6 @@ def main(argv=None) -> int:
         diffusion_generator.set_state(checkpoint["diffusion_generator_rng_state"].cpu())
 
     def make_checkpoint(step: int) -> dict[str, Any]:
-        try:
-            model_config = asdict(model.config)
-        except TypeError:
-            model_config = dict(config_values)
         return {
             "format_version": 2,
             "model_state_dict": model.state_dict(),
