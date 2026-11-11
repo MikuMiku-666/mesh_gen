@@ -10,6 +10,7 @@ from .data import collate_frames, MODEL_CONDITION_KEYS
 from .evaluation_protocol import (stratified_indices, sample_condition, generation_summary,
                                   condition_seed, to_world, DEFAULT_SEED)
 from .set_metrics import condition_stratum, set_level_summary
+from .metrics import batched_squared_chamfer
 
 
 def generation_validation(model, dataset, device, samples=128, steps=50, seed=DEFAULT_SEED,
@@ -53,7 +54,7 @@ def generation_validation(model, dataset, device, samples=128, steps=50, seed=DE
 def generation_chamfer_validation(model, dataset, device, *, samples=0, steps=50,
                                    seed=DEFAULT_SEED, repeats=1, cohort_seed=DEFAULT_SEED,
                                    batch_size=8, workers=0, prefetch_factor=2, split='test'):
-    """Select D2M generation by frame-mean, bidirectional squared CD at fixed N=512."""
+    """Select autonomous variable-count D2M generation by full-point squared CD."""
     from .train import _loader, make_generator
 
     indices = stratified_indices(dataset, samples, cohort_seed)
@@ -71,56 +72,59 @@ def generation_chamfer_validation(model, dataset, device, *, samples=0, steps=50
                 features = raw['features'].to(device, non_blocking=True)
                 geometry = {k: raw[k].to(device, non_blocking=True)
                             for k in MODEL_CONDITION_KEYS if k in raw}
-                references, identities = [], []
+                reference = raw['points'].to(device, non_blocking=True).float()
+                reference_mask = raw['mask'].to(device, non_blocking=True)
+                identities = []
                 for i, sequence in enumerate(raw['sequence']):
                     identity = f'{sequence}:{int(raw["frame_index"][i])}'
                     identities.append(identity)
                     points = raw['points'][i][raw['mask'][i]].numpy()
-                    if len(points) == 0:
-                        raise ValueError('Fixed-512 comparison requires nonempty reference clouds')
-                    rng = np.random.default_rng(condition_seed(seed, 'reference:' + identity, 0))
-                    if len(points) > 512:
-                        chosen = rng.choice(len(points), 512, replace=False)
-                    else:
-                        repeat, remainder = divmod(512, len(points))
-                        chosen = np.concatenate((np.tile(np.arange(len(points)), repeat),
-                                                 rng.choice(len(points), remainder, replace=False)))
-                    reference = points[chosen]
-                    references.append(torch.from_numpy(reference))
-                    cohort[identity] = hashlib.sha256(reference.tobytes()).hexdigest()
-                reference = torch.stack(references).to(device, non_blocking=True)
-                counts = torch.full((len(identities),), 512, dtype=torch.long, device=device)
+                    cohort[identity] = hashlib.sha256(points.tobytes()).hexdigest()
                 for sample_id in range(repeats):
-                    noise = []
+                    noise, uniforms = [], []
                     for identity in identities:
                         generator = make_generator(device, condition_seed(seed, identity, sample_id))
-                        noise.append(torch.randn((512, 3), generator=generator,
+                        uniforms.append(torch.rand((), generator=generator, device=generator.device).to(device))
+                        noise.append(torch.randn((model.config.max_points, 3), generator=generator,
                                                   device=generator.device).to(device))
-                    result = model.sample(features, counts=counts, steps=steps,
+                    result = model.sample(features, count_uniform=torch.stack(uniforms), steps=steps,
                                           initial_noise=torch.stack(noise), **geometry)
-                    if result['points'].shape != reference.shape or not bool(result['mask'].all()):
-                        raise ValueError('Fixed-512 generation returned inconsistent points or masks')
-                    distances = torch.cdist(result['points'].float(), reference.float()).square()
-                    cd = (distances.amin(2).mean(1) + distances.amin(1).mean(1)) * scale**2
+                    generated_counts = result['mask'].sum(1)
+                    reference_counts = reference_mask.sum(1)
+                    if not torch.equal(generated_counts, result['counts']):
+                        raise ValueError('Generated mask and point count disagree')
+                    cd = batched_squared_chamfer(result['points'].float(), reference,
+                                                 result['mask'], reference_mask) * scale**2
                     values = cd.cpu().tolist()
-                    if not np.isfinite(values).all():
-                        raise ValueError('Nonfinite fixed-512 generation Chamfer')
-                    rows.extend(dict(condition_id=identity, sample_id=sample_id, chamfer_l2_m2=value)
-                                for identity, value in zip(identities, values, strict=True))
+                    for identity, value, generated_n, reference_n in zip(
+                            identities, values, generated_counts.cpu().tolist(),
+                            reference_counts.cpu().tolist(), strict=True):
+                        if generated_n and reference_n and not np.isfinite(value):
+                            raise ValueError('Nonfinite variable-count generation Chamfer')
+                        rows.append(dict(condition_id=identity, sample_id=sample_id,
+                                         generated_point_count=generated_n, reference_point_count=reference_n,
+                                         chamfer_l2_m2=value if generated_n and reference_n else None,
+                                         empty_mismatch=bool(generated_n == 0) != bool(reference_n == 0)))
     finally:
         model.train(was_training)
-    mean_cd = float(np.mean([row['chamfer_l2_m2'] for row in rows]))
-    protocol = dict(version='generation_d2m_fixed512_l2_cd_v1', split=split,
+    defined = [row['chamfer_l2_m2'] for row in rows if row['chamfer_l2_m2'] is not None]
+    mean_cd = float(np.mean(defined)) if defined else None
+    empty_mismatches = sum(row['empty_mismatch'] for row in rows)
+    score = None if empty_mismatches else -(mean_cd if mean_cd is not None else 0.)
+    protocol = dict(version='generation_d2m_variable_count_l2_cd_v1', split=split,
                     primary_metric='frame_mean_bidirectional_squared_chamfer_m2',
-                    selection_direction='minimize', count=512, sampling_steps=steps,
+                    selection_direction='minimize', count='autonomously sampled from model', sampling_steps=steps,
                     seed=seed, cohort_seed=cohort_seed, repeats=repeats,
-                    evaluation_batch_size=batch_size, reference_sampling='uniform subsample or repeat to 512',
+                    evaluation_batch_size=batch_size, reference_sampling='all measured points',
+                    empty_policy='CD undefined for empty pairs; one-sided empties prevent checkpoint selection; all matched empties score zero',
                     coordinates='original world coordinates; common annotation translation cancels in distances',
                     cohort=[dict(condition_id=k, reference_digest=v) for k, v in sorted(cohort.items())])
     fingerprint = hashlib.sha256(json.dumps(protocol, sort_keys=True).encode()).hexdigest()
     return dict(protocol=protocol, protocol_fingerprint=fingerprint,
-                selection_metric='negative frame-mean D2M fixed-512 squared CD in m^2',
-                selection_score=-mean_cd, chamfer_l2_m2=mean_cd,
+                selection_metric='negative frame-mean D2M variable-count squared CD in m^2',
+                selection_score=score, chamfer_l2_m2=mean_cd,
+                cd_defined_samples=len(defined), empty_mismatches=empty_mismatches,
+                count_mae=float(np.mean([abs(r['generated_point_count'] - r['reference_point_count']) for r in rows])),
                 conditions=len(cohort), generated_samples=len(rows),
                 condition_samples=rows,
-                selection_interpretation='Fixed-512 geometry comparison; variable-count distribution is evaluated separately.')
+                selection_interpretation='Autonomous counts and full measured clouds; inspect count MAE and empty mismatches alongside CD.')

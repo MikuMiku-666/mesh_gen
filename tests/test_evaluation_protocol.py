@@ -15,8 +15,10 @@ from radar_diffusion.train import main as train_main, load_model_checkpoint
 from tools.compare_evaluations import compare_reports
 
 
-def test_fixed512_cd_preserves_world_scale_and_uses_full_test_split():
+@pytest.mark.parametrize('empty_prediction', [False, True])
+def test_variable_count_cd_preserves_all_points_masks_and_world_scale(empty_prediction):
     from torch.utils.data import Dataset
+    from types import SimpleNamespace
     from radar_diffusion.quality import generation_chamfer_validation
 
     class TestClouds(Dataset):
@@ -27,25 +29,52 @@ def test_fixed512_cd_preserves_world_scale_and_uses_full_test_split():
             return 3
 
         def __getitem__(self, i):
-            return dict(features=torch.zeros(1, 1), points=torch.zeros(1, 3),
-                        counts=torch.tensor(1), center=torch.zeros(3),
+            points = torch.zeros(513, 3)
+            points[-1, 0] = 4.
+            return dict(features=torch.full((1, 1), float(i + 1)), points=points,
+                        counts=torch.tensor(513), center=torch.zeros(3),
                         sequence='one', frame_index=i)
 
     class ShiftedCloud(torch.nn.Module):
-        def sample(self, features, *, counts, initial_noise, **kwargs):
-            assert (counts == 512).all()
+        config = SimpleNamespace(max_points=3)
+
+        def sample(self, features, *, count_uniform, initial_noise, **kwargs):
+            assert 'counts' not in kwargs
+            counts = features[:, 0, 0].long()
+            if empty_prediction:
+                counts[counts != 2] = 0
             points = torch.zeros_like(initial_noise)
             points[..., 0] = 1.
-            return dict(points=points, mask=torch.ones(points.shape[:2], dtype=torch.bool))
+            mask = torch.arange(3)[None, :] < counts[:, None]
+            points[~mask] = 99.
+            return dict(points=points, mask=mask, counts=counts)
 
     model = ShiftedCloud()
     result = generation_chamfer_validation(model, TestClouds(), torch.device('cpu'),
                                            samples=0, batch_size=2, steps=2)
     assert model.training
     assert result['conditions'] == 3 and result['generated_samples'] == 3
-    assert result['chamfer_l2_m2'] == pytest.approx(8.)
-    assert result['selection_score'] == pytest.approx(-8.)
+    expected = 4 * (1 + (512 + 9) / 513)
+    assert result['chamfer_l2_m2'] == pytest.approx(expected)
+    if empty_prediction:
+        assert result['selection_score'] is None and result['empty_mismatches'] == 2
+    else:
+        assert result['selection_score'] == pytest.approx(-expected)
+        assert [r['generated_point_count'] for r in result['condition_samples']] == [1, 2, 3]
+    assert all(r['reference_point_count'] == 513 for r in result['condition_samples'])
     assert result['protocol']['split'] == 'test'
+
+
+def test_squared_chamfer_chunks_retain_directional_point_weights():
+    from radar_diffusion.metrics import batched_squared_chamfer
+
+    generated = torch.zeros(1, 513, 3)
+    generated[0, -1, 0] = 4.
+    reference = torch.zeros(1, 2, 3)
+    score = batched_squared_chamfer(generated, reference,
+                                    torch.ones(1, 513, dtype=torch.bool),
+                                    torch.ones(1, 2, dtype=torch.bool))
+    assert score.item() == pytest.approx(16 / 513)
 
 
 def test_test_selection_runs_at_each_epoch_with_no_validation_split(tmp_path, monkeypatch):

@@ -99,6 +99,30 @@ def chamfer_distance(generated: Any, reference: Any) -> float | None:
     return float((0.5 * (forward + backward)).item())
 
 
+def batched_squared_chamfer(generated, reference, generated_mask, reference_mask):
+    """Bidirectional squared CD, summing the directional means over valid points.
+
+    Empty pairs return NaN. Chunking bounds the temporary distance tensor while
+    retaining every valid point and excluding batch padding from both minima.
+    """
+    batch = len(generated)
+    if generated.shape[1] == 0 or reference.shape[1] == 0:
+        return generated.new_full((batch,), float('nan'))
+    reverse = generated.new_full(reference_mask.shape, float('inf'))
+    forward_sum = generated.new_zeros(batch)
+    for start in range(0, generated.shape[1], DISTANCE_CHUNK_SIZE):
+        mask = generated_mask[:, start:start + DISTANCE_CHUNK_SIZE]
+        distances = torch.cdist(generated[:, start:start + DISTANCE_CHUNK_SIZE], reference).square()
+        forward = distances.masked_fill(~reference_mask[:, None, :], float('inf')).amin(2)
+        forward_sum += forward.masked_fill(~mask, 0.).sum(1)
+        nearest = distances.masked_fill(~mask[:, :, None], float('inf')).amin(1)
+        reverse = torch.minimum(reverse, nearest)
+    value = (forward_sum / generated_mask.sum(1).clamp_min(1)
+             + reverse.masked_fill(~reference_mask, 0.).sum(1) / reference_mask.sum(1).clamp_min(1))
+    nonempty = generated_mask.any(1) & reference_mask.any(1)
+    return value.masked_fill(~nonempty, float('nan'))
+
+
 def _wasserstein_1d(left: np.ndarray, right: np.ndarray) -> float | None:
     """Exact empirical 1D Wasserstein-1 distance for scalar samples."""
     a = np.sort(np.asarray(left, dtype=np.float64).reshape(-1))

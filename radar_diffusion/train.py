@@ -514,7 +514,7 @@ def _parse_args(argv=None):
                         help='v2 default follows eval-every; legacy default off; 0 disables')
     parser.add_argument('--generation-eval-samples', type=int, default=128)
     parser.add_argument('--generation-eval-split', choices=('val', 'test'), default='val')
-    parser.add_argument('--generation-selection-metric', choices=('f1', 'chamfer-l2-512'), default='f1')
+    parser.add_argument('--generation-selection-metric', choices=('f1', 'chamfer-l2'), default='f1')
     parser.add_argument('--generation-eval-each-epoch', action='store_true')
     parser.add_argument('--generation-eval-repeats', type=int, default=2)
     parser.add_argument('--generation-eval-seed', type=int, default=DEFAULT_SEED)
@@ -746,9 +746,9 @@ def main(argv=None) -> int:
     if generation_every < 0 or args.generation_eval_samples < 0 or args.generation_eval_steps < 1 or args.generation_eval_repeats < 1 or args.generation_keep_best < 1:
         raise ValueError('Invalid generation validation settings')
     if args.generation_selection_metric == 'f1' and args.generation_eval_samples == 0:
-        raise ValueError('Full-split generation selection requires chamfer-l2-512')
-    if args.generation_selection_metric == 'chamfer-l2-512' and (not is_v2 or max_points < 512):
-        raise ValueError('Fixed-512 CD selection requires V2/V3/V4 and a count support of at least 512')
+        raise ValueError('Full-split generation selection requires chamfer-l2')
+    if args.generation_selection_metric == 'chamfer-l2' and not is_v2:
+        raise ValueError('Variable-count CD selection requires V2/V3/V4')
     if generation_enabled and args.generation_eval_steps > model.config.diffusion_steps:
         raise ValueError('Generation sampling steps exceed diffusion schedule')
 
@@ -877,9 +877,9 @@ def main(argv=None) -> int:
         "arguments": vars(args),
         "training_plan": training_plan,
     }
-    if args.generation_selection_metric == 'chamfer-l2-512':
+    if args.generation_selection_metric == 'chamfer-l2':
         config_record['checkpoint_meanings']['best_generated.pt'] = (
-            f'minimum {args.generation_eval_split} frame-mean D2M squared CD at fixed 512 points; '
+            f'minimum {args.generation_eval_split} frame-mean D2M variable-count squared CD; '
             'best_generation_score is negative CD in m^2')
     if is_main:
         (output / "config.json").write_text(
@@ -987,7 +987,7 @@ def main(argv=None) -> int:
             _atomic_torch_save(payload,output/'best.pt')
 
     def evaluate_generation():
-        if args.generation_selection_metric == 'chamfer-l2-512':
+        if args.generation_selection_metric == 'chamfer-l2':
             from .quality import generation_chamfer_validation
             return generation_chamfer_validation(
                 validation_model, generation_data, device,
@@ -1005,9 +1005,7 @@ def main(argv=None) -> int:
 
     def consider_generation(step, quality, stream):
         nonlocal best_generation_protocol, best_generation_score
-        if not quality or quality['selection_score'] is None or partial:
-            return
-        if not math.isfinite(quality['selection_score']):
+        if not quality or partial:
             return
         fingerprint = quality['protocol_fingerprint']
         if best_generation_protocol != fingerprint:
@@ -1016,9 +1014,15 @@ def main(argv=None) -> int:
             archive_champion(output/'best.pt',step)
             best_generation_protocol = fingerprint
             best_generation_score = -math.inf
+            (output/'selection_candidates.json').write_text('[]\n')
+            (output/'training_status.json').write_text(json.dumps(dict(
+                latest_step=step, protocol_fingerprint=fingerprint, best_checkpoint=None,
+                selection_state='awaiting_finite_score'), indent=2)+'\n')
             _write_json_line(stream,dict(split='selection_protocol_changed',step=step,
                 previous_protocol=previous,new_protocol=fingerprint,
                 note='Old scores are not comparable; champion archived and selection restarted.'))
+        if quality['selection_score'] is None or not math.isfinite(quality['selection_score']):
+            return
         evaluation = dict(step=step, score=quality['selection_score'],
                           protocol_fingerprint=fingerprint, weight_source=config_record['inference_weight_source'])
         if 'chamfer_l2_m2' in quality:
@@ -1053,9 +1057,9 @@ def main(argv=None) -> int:
             path.unlink(missing_ok=True)
         manifest_path.write_text(json.dumps(retained,indent=2)+'\n')
         report = training_status(read_events(metrics_path))
-        if args.generation_selection_metric == 'chamfer-l2-512':
+        if args.generation_selection_metric == 'chamfer-l2':
             report = dict(latest_step=step, selection_split=args.generation_eval_split,
-                          selection_metric='D2M squared CD, fixed 512 points',
+                          selection_metric='D2M squared CD, autonomous variable counts',
                           best_chamfer_l2_m2=-best_generation_score)
         report.update(best_checkpoint='best_generated.pt', best_generation_score=best_generation_score,
                       candidate_checkpoints=retained,
