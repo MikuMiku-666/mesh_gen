@@ -1,12 +1,41 @@
 import json
 
 import numpy as np
+import pytest
 from scipy.spatial.transform import Rotation
 import torch
 
 from radar_diffusion import prepare_mmbody as adapter
 from radar_diffusion.data import read_radar_csv
 from radar_diffusion.prepare import prepare_cache
+from radar_diffusion.prepare_mmbody_split import comparison_manifest
+
+
+def test_mmwaveflow_split_uses_all_official_train_and_five_test_scenes():
+    splits = dict(train=[], val=[], test=[])
+    sequences = {}
+    for i in range(20):
+        name = f'mmbody_people1_train_sequence_{i}'
+        splits['train' if i < 18 else 'val'].append(name)
+        sequences[name] = dict(source=f'train/sequence_{i}', frames=2000 if i else 1892)
+    for scene in ('lab1', 'lab2', 'furnished', 'poor_lighting', 'rain', 'smoke', 'occlusion'):
+        for i in range(2):
+            name = f'mmbody_people1_test_{scene}_sequence_{i}'
+            splits['test'].append(name)
+            sequences[name] = dict(source=f'test/{scene}/sequence_{i}',
+                                   frames=2207 if (scene, i) == ('lab1', 0) else 2000)
+    source = dict(dataset='mmBody', splits=splits, sequences=sequences, window=15)
+    result = comparison_manifest(source)
+    assert result['splits']['train'] == splits['train'] + splits['val']
+    assert result['splits']['val'] == []
+    assert len(result['splits']['test']) == 10
+    assert result['comparison_protocol']['frame_counts'] == dict(train=39892, val=0, test=20207)
+    assert all('/smoke/' not in item['source'] and '/occlusion/' not in item['source']
+               for item in result['sequences'].values())
+    assert len(source['splits']['test']) == 14 and len(source['sequences']) == 34
+    sequences[splits['train'][0]]['frames'] -= 1
+    with pytest.raises(ValueError, match='Frame counts differ'):
+        comparison_manifest(source)
 
 
 def test_smpl_person_keeps_world_pelvis_under_root_rotation():

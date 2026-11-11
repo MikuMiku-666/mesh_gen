@@ -60,6 +60,38 @@ python -m radar_diffusion.evaluate --cache data_cache/mmbody_projected_v4_s48 \
   --output runs/mmbody_projected_v4_s48_cosine/test.json
 ```
 
+## mmWaveFlow 的 mmBody 对照划分
+
+论文对照使用官方全部 20 个训练序列，共 39,892 帧。测试使用 `lab1`、`lab2`、`furnished`、`poor_lighting`、`rain` 各两个序列，共 20,207 帧。`smoke` 和 `occlusion` 被排除。场景列表与官方加载器一致。[mmWaveFlow 加载器](https://github.com/suchang-99/mmWaveFlow/blob/main/dataloader/mmBody_DataLoader.py)
+
+已经完成的 50 次拟合结果可以直接作为输入。只建立划分清单可运行以下命令，输出会核对序列名称、帧数和完成标记。
+
+```bash
+python -m radar_diffusion.prepare_mmbody_split --root dataset_mmbody_v4_fit50 \
+  --output data_cache/mmbody_fit50_mmwaveflow_split.json
+```
+
+建立划分并继续准备 V4 缓存可使用下列命令。该模式从已有转换结果建立清单，缓存前缀默认为 `data_cache/mmbody_fit50_mmwaveflow`，归一化由全部 20 个训练序列重新计算。
+
+```bash
+MMBODY_SPLIT_PROTOCOL=mmwaveflow MMBODY_CONVERSION_METHOD=fit MMBODY_FIT_ITERATIONS=50 \
+  bash tools/prepare_mmbody_v4.sh
+```
+
+该划分的验证集为空。先用开发划分决定训练轮数等配置，再用全部训练序列重训。正式训练时显式关闭验证调度，并在预先确定的训练轮数结束后评测 `last.pt`。
+
+```bash
+bash tools/train_visibility_v4_ddp.sh --surface-points 48 \
+  --cache data_cache/mmbody_fit50_mmwaveflow_v4_s48 \
+  --output runs/mmbody_fit50_mmwaveflow_v4_s48_cosine \
+  --noise-schedule cosine --dist-backend gloo \
+  --eval-every 0 --generation-eval-every 0
+```
+
+这里对齐了训练和测试的序列、原始帧成员。现有 15 帧完整窗口会产生 39,612 个训练中心帧和 20,067 个测试中心帧，端点处理需要在逐帧论文对照中明确。mmWaveFlow 在 mmBody 上以稠密深度点云为条件，本方法以 SMPL 为条件且使用时间上下文。比较数值还需要统一 512 点处理、坐标处理、生成后处理与 CD/EMD 的具体实现，记录输入条件差异。
+
+服务器可运行 `python -m pytest -q tests/test_prepare_mmbody.py` 验证划分与已有转换入口。
+
 ## 原采集数据的 V4 准备
 
 本次仅准备训练入口与验收，不启动正式训练。模型是否改善生成分布，需要训练后的留出集、多 seed 对照；缓存与代码验证通过不代表生成质量已改善。
