@@ -10,6 +10,26 @@ from radar_diffusion.data import (FEATURE_DIM, RadarFrameDataset, collate_frames
 from radar_diffusion.prepare import export_condition, prepare_cache
 
 
+def test_preloaded_sequences_survive_lru_access_without_more_disk_reads(tmp_path, monkeypatch):
+    from test_cli import _write_cache
+
+    cache = tmp_path / 'cache'
+    _write_cache(cache)
+    data = RadarFrameDataset(cache, 'train', memory_sequences=1)
+    expected = [data[i] for i in range(len(data))]
+    assert data.preload() > 0
+    assert set(data.loaded) == set(data.names)
+
+    def unexpected_read(*args, **kwargs):
+        raise AssertionError('Preloaded dataset reread a sequence')
+
+    monkeypatch.setattr(np, 'load', unexpected_read)
+    for i in reversed(range(len(data))):
+        actual = data[i]
+        for key in ('features', 'points', 'counts', 'center'):
+            assert torch.equal(actual[key], expected[i][key])
+
+
 def test_validation_noise_average_excludes_empty_samples():
     from radar_diffusion.train import validation_metrics
 

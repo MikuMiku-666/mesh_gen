@@ -201,6 +201,13 @@ class RadarFrameDataset(Dataset):
     def __len__(self):
         return self.cumulative[-1] if self.cumulative else 0
 
+    def preload(self):
+        """Keep this split's complete decoded sequences resident in CPU memory."""
+        self.memory_sequences = max(1, len(self.names))
+        for name in self.names:
+            self._load(name)
+        return sum(array.nbytes for data in self.loaded.values() for array in data.values())
+
     def _load(self, name):
         if name not in self.loaded:
             path = self.root/self.index['sequences'][name]['file']

@@ -78,19 +78,28 @@ MMBODY_SPLIT_PROTOCOL=mmwaveflow MMBODY_CONVERSION_METHOD=fit MMBODY_FIT_ITERATI
   bash tools/prepare_mmbody_v4.sh
 ```
 
-该划分的验证集为空。先用开发划分决定训练轮数等配置，再用全部训练序列重训。正式训练时显式关闭验证调度，并在预先确定的训练轮数结束后评测 `last.pt`。
+该划分的验证集为空。论文对照可启用每轮测试集 CD 选模，测试集参与 checkpoint 选择这一点需要在报告中注明。新增选项按测试集逐帧平均的 D2M 平方 Chamfer 最小值保存 `best_generated.pt` 和 `best.pt`。两向最近邻平方距离均值相加，记录单位为平方米。每个条件固定生成 512 点，GT 按固定种子随机采样或重复补齐到 512 点，使用完整测试中心帧、一次生成和 50 步采样。
+
+公开实现保存模型时使用的 `cd` 对应 M2D 增强任务，本项目生成任务采用 D2M CD。这里对齐测试集选模原则和平方 CD 公式，条件输入、坐标处理与任务方向的差异应单独说明。[官方模型输出](https://github.com/suchang-99/mmWaveFlow/blob/main/model/mWGModel.py) · [官方 CD](https://github.com/suchang-99/mmWaveFlow/blob/main/utils/universal_utils.py)
 
 ```bash
 bash tools/train_visibility_v4_ddp.sh --surface-points 48 \
   --cache data_cache/mmbody_fit50_mmwaveflow_v4_s48 \
   --output runs/mmbody_fit50_mmwaveflow_v4_s48_cosine \
   --noise-schedule cosine --dist-backend gloo \
-  --eval-every 0 --generation-eval-every 0
+  --eval-every 0 --generation-eval-every 0 --generation-eval-each-epoch \
+  --generation-eval-split test --generation-selection-metric chamfer-l2-512 \
+  --generation-eval-samples 0 --generation-eval-repeats 1 \
+  --validation-batch-size 32 --preload-data --num-workers 0
 ```
+
+DDP 入口默认使用两张卡，每卡 batch size 为 64，全局为 128，可用 `BATCH_SIZE` 调整每卡批量。训练已有固定页内存和非阻塞设备传输。`--preload-data` 在训练前把各进程使用的完整序列解码到主机内存，启动时打印 GiB 和耗时。每个 DDP 进程保有一份训练缓存，主进程另预读测试集。初始命令使用零个数据工作进程，避免额外复制驻留数据。测试选模在主卡批量执行，另一张卡在同步点等待。
+
+按需加载时，`--memory-sequences` 默认只缓存最近 8 个序列，`--num-workers` 启用常驻读取进程，`--prefetch-factor` 指定每个工作进程提前准备的批次数，默认 2。全局随机打乱下，全量预读可以避免序列 LRU 淘汰后的重复磁盘读取。日志和 checkpoint 会记录所用选模协议、随机种子、测试条件列表以及数据加载设置。固定点数选模之外，正式报告应另外评测自主点数生成的分布指标。
 
 这里对齐了训练和测试的序列、原始帧成员。现有 15 帧完整窗口会产生 39,612 个训练中心帧和 20,067 个测试中心帧，端点处理需要在逐帧论文对照中明确。mmWaveFlow 在 mmBody 上以稠密深度点云为条件，本方法以 SMPL 为条件且使用时间上下文。比较数值还需要统一 512 点处理、坐标处理、生成后处理与 CD/EMD 的具体实现，记录输入条件差异。
 
-服务器可运行 `python -m pytest -q tests/test_prepare_mmbody.py` 验证划分与已有转换入口。
+服务器可运行 `python -m pytest -q tests/test_prepare_mmbody.py tests/test_data.py tests/test_evaluation_protocol.py tests/test_training_epochs.py tests/test_distributed_training.py` 验证划分、预读、选模和训练入口。
 
 ## 原采集数据的 V4 准备
 

@@ -15,6 +15,70 @@ from radar_diffusion.train import main as train_main, load_model_checkpoint
 from tools.compare_evaluations import compare_reports
 
 
+def test_fixed512_cd_preserves_world_scale_and_uses_full_test_split():
+    from torch.utils.data import Dataset
+    from radar_diffusion.quality import generation_chamfer_validation
+
+    class TestClouds(Dataset):
+        cumulative = [3]
+        index = dict(normalization=dict(xyz_scale=2.))
+
+        def __len__(self):
+            return 3
+
+        def __getitem__(self, i):
+            return dict(features=torch.zeros(1, 1), points=torch.zeros(1, 3),
+                        counts=torch.tensor(1), center=torch.zeros(3),
+                        sequence='one', frame_index=i)
+
+    class ShiftedCloud(torch.nn.Module):
+        def sample(self, features, *, counts, initial_noise, **kwargs):
+            assert (counts == 512).all()
+            points = torch.zeros_like(initial_noise)
+            points[..., 0] = 1.
+            return dict(points=points, mask=torch.ones(points.shape[:2], dtype=torch.bool))
+
+    model = ShiftedCloud()
+    result = generation_chamfer_validation(model, TestClouds(), torch.device('cpu'),
+                                           samples=0, batch_size=2, steps=2)
+    assert model.training
+    assert result['conditions'] == 3 and result['generated_samples'] == 3
+    assert result['chamfer_l2_m2'] == pytest.approx(8.)
+    assert result['selection_score'] == pytest.approx(-8.)
+    assert result['protocol']['split'] == 'test'
+
+
+def test_test_selection_runs_at_each_epoch_with_no_validation_split(tmp_path, monkeypatch):
+    from test_cli import _write_cache, _TinyConfig, _TinyGenerator
+    from radar_diffusion import model as module, quality
+
+    monkeypatch.setattr(module, 'ModelConfig', _TinyConfig)
+    monkeypatch.setattr(module, 'SingleFrameGenerator', _TinyGenerator)
+    scores = iter([-2., -1.])
+
+    def evaluate(model, dataset, device, *args, **kwargs):
+        assert dataset.names == ['test_a'] and kwargs['split'] == 'test'
+        return dict(selection_score=next(scores), protocol_fingerprint='epoch_test_protocol')
+
+    monkeypatch.setattr(quality, 'generation_validation', evaluate)
+    cache, run = tmp_path / 'cache', tmp_path / 'run'
+    _write_cache(cache)
+    path = cache / 'index.json'
+    index = json.loads(path.read_text())
+    index['splits']['val'] = []
+    path.write_text(json.dumps(index))
+    train_main(['--cache', str(cache), '--output', str(run), '--device', 'cpu',
+                '--width', '8', '--blocks', '1', '--heads', '2', '--inducing', '2', '--diffusion-steps', '4',
+                '--epochs', '2', '--batch-size', '1', '--eval-every', '0',
+                '--generation-eval-every', '0', '--generation-eval-each-epoch',
+                '--generation-eval-split', 'test', '--generation-eval-steps', '2',
+                '--preload-data', '--no-progress'])
+    events = [json.loads(line) for line in (run / 'metrics.jsonl').read_text().splitlines()]
+    assert [r['step'] for r in events if r['split'] == 'test_generation'] == [2, 4]
+    best = torch.load(run / 'best_generated.pt', map_location='cpu', weights_only=False)
+    assert best['step'] == 4 and best['best_generation_score'] == -1.
+
+
 class ToyDataset:
     def __init__(self):
         self.cumulative=[(i+1)*10 for i in range(31)]

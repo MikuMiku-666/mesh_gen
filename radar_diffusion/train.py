@@ -13,6 +13,7 @@ import os
 import random
 import shutil
 import sys
+from time import perf_counter
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -313,15 +314,17 @@ def train_count_stats(root: str | Path, index: dict[str, Any]) -> dict[str, Any]
 
 
 def _loader(dataset, batch_size: int, workers: int, device: torch.device,
-            *, batch_sampler=None, seed: int = 0) -> DataLoader:
+            *, batch_sampler=None, seed: int = 0, prefetch_factor: int = 2) -> DataLoader:
     kwargs = dict(batch_size=batch_size, num_workers=workers,
                   collate_fn=collate_frames, pin_memory=(device.type == "cuda"),
-                  persistent_workers=(workers > 0))
+                  persistent_workers=(workers > 0),
+                  generator=torch.Generator().manual_seed(seed))
+    if workers:
+        kwargs['prefetch_factor'] = prefetch_factor
     if batch_sampler is not None:
         kwargs.pop('batch_size')
         # Worker base-seed allocation must not consume the model's global RNG.
-        return DataLoader(dataset, batch_sampler=batch_sampler,
-                          generator=torch.Generator().manual_seed(seed), **kwargs)
+        return DataLoader(dataset, batch_sampler=batch_sampler, **kwargs)
     return DataLoader(dataset, shuffle=False, **kwargs)
 
 
@@ -510,6 +513,9 @@ def _parse_args(argv=None):
     parser.add_argument('--generation-eval-every', type=int,
                         help='v2 default follows eval-every; legacy default off; 0 disables')
     parser.add_argument('--generation-eval-samples', type=int, default=128)
+    parser.add_argument('--generation-eval-split', choices=('val', 'test'), default='val')
+    parser.add_argument('--generation-selection-metric', choices=('f1', 'chamfer-l2-512'), default='f1')
+    parser.add_argument('--generation-eval-each-epoch', action='store_true')
     parser.add_argument('--generation-eval-repeats', type=int, default=2)
     parser.add_argument('--generation-eval-seed', type=int, default=DEFAULT_SEED)
     parser.add_argument('--generation-eval-cohort-seed', type=int, default=DEFAULT_SEED)
@@ -525,6 +531,9 @@ def _parse_args(argv=None):
     parser.add_argument("--noise-schedule", choices=("linear", "cosine"),
                         help="V2/V3/V4 diffusion noise schedule (new runs default to linear; resume uses the checkpoint)")
     parser.add_argument("--num-workers", type=int, default=0)
+    parser.add_argument('--preload-data', action='store_true', help='Load complete train and selection splits into CPU RAM')
+    parser.add_argument('--memory-sequences', type=int, default=8, help='Sequence LRU size when preloading is disabled')
+    parser.add_argument('--prefetch-factor', type=int, default=2, help='Batches prefetched per data worker')
     parser.add_argument("--no-progress", action="store_true",
                         help="Disable terminal training/validation progress bars")
     parser.add_argument("--eval-every", type=int, default=1000,
@@ -538,6 +547,8 @@ def _parse_args(argv=None):
 
 def main(argv=None) -> int:
     args = _parse_args(argv)
+    if args.memory_sequences < 1 or args.prefetch_factor < 1:
+        raise ValueError('memory-sequences and prefetch-factor must be positive')
     if args.epochs is None and args.steps is None:
         args.epochs = 1
     if ((args.steps is not None and args.steps < 0)
@@ -731,9 +742,14 @@ def main(argv=None) -> int:
     validation_model = ema_model if ema_model is not None else model
     generation_every = (args.generation_eval_every if args.generation_eval_every is not None
                          else args.eval_every if is_v2 else 0)
-    if generation_every < 0 or args.generation_eval_samples < 1 or args.generation_eval_steps < 1 or args.generation_eval_repeats < 1 or args.generation_keep_best < 1:
+    generation_enabled = bool(generation_every or args.generation_eval_each_epoch)
+    if generation_every < 0 or args.generation_eval_samples < 0 or args.generation_eval_steps < 1 or args.generation_eval_repeats < 1 or args.generation_keep_best < 1:
         raise ValueError('Invalid generation validation settings')
-    if generation_every and args.generation_eval_steps > model.config.diffusion_steps:
+    if args.generation_selection_metric == 'f1' and args.generation_eval_samples == 0:
+        raise ValueError('Full-split generation selection requires chamfer-l2-512')
+    if args.generation_selection_metric == 'chamfer-l2-512' and (not is_v2 or max_points < 512):
+        raise ValueError('Fixed-512 CD selection requires V2/V3/V4 and a count support of at least 512')
+    if generation_enabled and args.generation_eval_steps > model.config.diffusion_steps:
         raise ValueError('Generation sampling steps exceed diffusion schedule')
 
     train_module = model
@@ -747,9 +763,16 @@ def main(argv=None) -> int:
             ddp_kwargs.update(device_ids=[device.index], output_device=device.index)
         train_module = DistributedDataParallel(_DDPTrainingModule(model), **ddp_kwargs)
 
-    train_data = RadarFrameDataset(root, split="train")
+    train_data = RadarFrameDataset(root, split="train", memory_sequences=args.memory_sequences)
     if len(train_data) == 0:
         raise ValueError("Training split contains no usable frames")
+    preload_gib = None
+    if args.preload_data:
+        preload_start = perf_counter()
+        print(f'Rank {rank}: preloading all train sequences into CPU RAM', flush=True)
+        preload_gib = train_data.preload() / 1024**3
+        print(f'Rank {rank}: train preload {preload_gib:.2f} GiB in '
+              f'{perf_counter() - preload_start:.1f}s', flush=True)
     train_sampler = FullEpochBatchSampler(
         len(train_data), args.batch_size, args.seed,
         rank=rank, world_size=world_size, distributed=distributed,
@@ -777,7 +800,10 @@ def main(argv=None) -> int:
         global_batch_size=train_sampler.global_batch_size,
         dropped_samples_per_epoch=train_sampler.dropped_samples,
         dist_backend=dist_backend if distributed else None,
-        warmup_steps=args.warmup_steps)
+        warmup_steps=args.warmup_steps,
+        data_loading=dict(preload=args.preload_data, preload_gib_per_rank=preload_gib,
+                          memory_sequences=train_data.memory_sequences,
+                          num_workers=args.num_workers, prefetch_factor=args.prefetch_factor))
     if is_main:
         print(f'Global shuffle: mixing windows across all {len(train_data.names)} train sequences; '
               'temporal order within each window is preserved.', flush=True)
@@ -789,15 +815,29 @@ def main(argv=None) -> int:
                   f"({args.batch_size} per rank x {world_size}); "
                   f"{train_sampler.dropped_samples} tail samples dropped per epoch.", flush=True)
     train_loader = _loader(train_data, args.batch_size, args.num_workers, device,
-                           batch_sampler=train_sampler, seed=args.seed)
+                           batch_sampler=train_sampler, seed=args.seed, prefetch_factor=args.prefetch_factor)
     val_available = bool(index.get("splits", {}).get("val"))
     val_loader, val_data = None, None
-    if is_main and (args.eval_every or generation_every) and val_available:
-        val_data = RadarFrameDataset(root, split="val")
+    if is_main and (args.eval_every or (generation_enabled and args.generation_eval_split == 'val')) and val_available:
+        val_data = RadarFrameDataset(root, split="val", memory_sequences=args.memory_sequences)
+        if args.preload_data:
+            print(f'Validation preload: {val_data.preload() / 1024**3:.2f} GiB', flush=True)
         if len(val_data):
-            val_loader = _loader(val_data, args.validation_batch_size, args.num_workers, device)
+            val_loader = _loader(val_data, args.validation_batch_size, args.num_workers, device,
+                                 prefetch_factor=args.prefetch_factor)
     if is_main and not partial and val_loader is None and args.eval_every:
         print("No validation frames found; best.pt will not be produced.", file=sys.stderr)
+    generation_available = bool(index.get('splits', {}).get(args.generation_eval_split))
+    if generation_enabled and not generation_available and args.generation_eval_split == 'test':
+        raise ValueError(f'Generation selection split {args.generation_eval_split!r} is empty')
+    generation_data = None
+    if is_main and generation_enabled and generation_available:
+        generation_data = val_data if args.generation_eval_split == 'val' else RadarFrameDataset(
+            root, split=args.generation_eval_split, memory_sequences=args.memory_sequences)
+        if generation_data is None or not len(generation_data):
+            raise ValueError('Generation selection contains no usable frames')
+        if args.preload_data and generation_data is not val_data:
+            print(f'Selection preload: {generation_data.preload() / 1024**3:.2f} GiB', flush=True)
 
     model_config = asdict(model.config)
     if model_config.get('noise_schedule') == 'linear':
@@ -810,10 +850,13 @@ def main(argv=None) -> int:
                                         model_config=model_config)
     generation_settings = dict(conditions=args.generation_eval_samples,repeats=args.generation_eval_repeats,
         steps=args.generation_eval_steps,seed=args.generation_eval_seed,cohort_seed=args.generation_eval_cohort_seed)
+    if args.generation_eval_split != 'val' or args.generation_selection_metric != 'f1' or args.generation_eval_each_epoch:
+        generation_settings.update(split=args.generation_eval_split, metric=args.generation_selection_metric,
+                                   each_epoch=args.generation_eval_each_epoch)
     config_record = {
         'loss_validation_protocol': loss_validation_protocol,
         'generation_evaluation_settings': generation_settings,
-        'checkpoint_meanings': {'best.pt':('generation champion; same weights as best_generated.pt' if generation_every
+        'checkpoint_meanings': {'best.pt':('generation champion; same weights as best_generated.pt' if generation_enabled
                                          else 'loss proxy fallback because generation validation is disabled'),
             'best_loss.pt':'minimum full-validation loss proxy, not generation champion',
             'best_generated.pt':'maximum fixed generation protocol sequence macro empty-aware F1@10cm',
@@ -834,6 +877,10 @@ def main(argv=None) -> int:
         "arguments": vars(args),
         "training_plan": training_plan,
     }
+    if args.generation_selection_metric == 'chamfer-l2-512':
+        config_record['checkpoint_meanings']['best_generated.pt'] = (
+            f'minimum {args.generation_eval_split} frame-mean D2M squared CD at fixed 512 points; '
+            'best_generation_score is negative CD in m^2')
     if is_main:
         (output / "config.json").write_text(
             json.dumps(config_record, indent=2, sort_keys=True, allow_nan=False) + "\n",
@@ -930,14 +977,31 @@ def main(argv=None) -> int:
     def save_loss_best(step):
         nonlocal loss_protocol_changed, best_loss_protocol
         if loss_protocol_changed:
-            for name in (('best_loss.pt',) if generation_every else ('best.pt','best_loss.pt')):
+            for name in (('best_loss.pt',) if generation_enabled else ('best.pt','best_loss.pt')):
                 archive_champion(output/name,step)
             loss_protocol_changed = False
         best_loss_protocol = loss_validation_protocol
         payload = make_checkpoint(step)
         _atomic_torch_save(payload,output/'best_loss.pt')
-        if not generation_every:
+        if not generation_enabled:
             _atomic_torch_save(payload,output/'best.pt')
+
+    def evaluate_generation():
+        if args.generation_selection_metric == 'chamfer-l2-512':
+            from .quality import generation_chamfer_validation
+            return generation_chamfer_validation(
+                validation_model, generation_data, device,
+                samples=args.generation_eval_samples, steps=args.generation_eval_steps,
+                seed=args.generation_eval_seed, repeats=args.generation_eval_repeats,
+                cohort_seed=args.generation_eval_cohort_seed,
+                batch_size=args.validation_batch_size, workers=args.num_workers,
+                prefetch_factor=args.prefetch_factor, split=args.generation_eval_split)
+        from .quality import generation_validation
+        return generation_validation(
+            validation_model, generation_data, device,
+            args.generation_eval_samples, args.generation_eval_steps,
+            args.generation_eval_seed, repeats=args.generation_eval_repeats,
+            cohort_seed=args.generation_eval_cohort_seed, split=args.generation_eval_split)
 
     def consider_generation(step, quality, stream):
         nonlocal best_generation_protocol, best_generation_score
@@ -957,6 +1021,9 @@ def main(argv=None) -> int:
                 note='Old scores are not comparable; champion archived and selection restarted.'))
         evaluation = dict(step=step, score=quality['selection_score'],
                           protocol_fingerprint=fingerprint, weight_source=config_record['inference_weight_source'])
+        if 'chamfer_l2_m2' in quality:
+            evaluation.update(selection_metric=quality['selection_metric'],
+                              chamfer_l2_m2=quality['chamfer_l2_m2'])
         payload = None
         if quality['selection_score'] > best_generation_score:
             best_generation_score = quality['selection_score']
@@ -986,17 +1053,21 @@ def main(argv=None) -> int:
             path.unlink(missing_ok=True)
         manifest_path.write_text(json.dumps(retained,indent=2)+'\n')
         report = training_status(read_events(metrics_path))
+        if args.generation_selection_metric == 'chamfer-l2-512':
+            report = dict(latest_step=step, selection_split=args.generation_eval_split,
+                          selection_metric='D2M squared CD, fixed 512 points',
+                          best_chamfer_l2_m2=-best_generation_score)
         report.update(best_checkpoint='best_generated.pt', best_generation_score=best_generation_score,
                       candidate_checkpoints=retained,
-                      selection_scope='highest fixed-protocol generation F1 among evaluated steps; confirm top candidates and last together')
+                      selection_scope=f'highest score under {quality.get("selection_metric", "sequence macro empty-aware F1@10cm")} on {args.generation_eval_split}')
         (output/'training_status.json').write_text(json.dumps(report,indent=2)+'\n')
 
     if is_main:
-        if generation_every and args.resume and (output/'best.pt').exists():
+        if generation_enabled and args.resume and (output/'best.pt').exists():
             old_meaning = checkpoint.get('checkpoint_meanings',{}).get('best.pt','')
             if old_meaning != config_record['checkpoint_meanings']['best.pt']:
                 archive_champion(output/'best.pt',start_step)
-        if generation_every and (output/'best_generated.pt').exists() and not (output/'best.pt').exists():
+        if generation_enabled and (output/'best_generated.pt').exists() and not (output/'best.pt').exists():
             shutil.copy2(output/'best_generated.pt',output/'best.pt')
 
     step = start_step
@@ -1111,24 +1182,19 @@ def main(argv=None) -> int:
                     if distributed:
                         dist.barrier()
 
-                generation_due = bool(generation_every and val_available
-                                      and step % generation_every == 0)
+                generation_due = bool(generation_enabled and generation_available and (
+                    (generation_every and step % generation_every == 0)
+                    or (args.generation_eval_each_epoch and train_sampler.batch_in_epoch == 0)))
                 if generation_due:
-                    if is_main and val_data is not None:
-                        from .quality import generation_validation
-                        quality = generation_validation(
-                            validation_model, val_data, device,
-                            args.generation_eval_samples, args.generation_eval_steps,
-                            args.generation_eval_seed,
-                            repeats=args.generation_eval_repeats,
-                            cohort_seed=args.generation_eval_cohort_seed)
+                    if is_main and generation_data is not None:
+                        quality = evaluate_generation()
                         _write_json_line(
-                            stream, dict(step=step, split='val_generation',
+                            stream, dict(step=step, split=args.generation_eval_split + '_generation',
                                         partial=partial, **(quality or {})))
                         consider_generation(step, quality, stream)
                         tqdm.write(
-                            f"step {step}: generated validation sequence-macro "
-                            f"empty-aware F1@10cm="
+                            f"step {step}: generated {args.generation_eval_split} "
+                            f"{quality.get('selection_metric', 'F1@10cm') if quality else ''}="
                             f"{quality['selection_score'] if quality else None}")
                     last_generation_step = step
                     if distributed:
@@ -1163,20 +1229,14 @@ def main(argv=None) -> int:
                 if distributed:
                     dist.barrier()
 
-            final_generation_due = bool(generation_every and val_available
+            final_generation_due = bool(generation_enabled and generation_available
                                         and final_step > start_step
                                         and last_generation_step != final_step)
             if final_generation_due:
-                if is_main and val_data is not None:
-                    from .quality import generation_validation
-                    quality = generation_validation(
-                        validation_model, val_data, device,
-                        args.generation_eval_samples, args.generation_eval_steps,
-                        args.generation_eval_seed,
-                        repeats=args.generation_eval_repeats,
-                        cohort_seed=args.generation_eval_cohort_seed)
+                if is_main and generation_data is not None:
+                    quality = evaluate_generation()
                     _write_json_line(
-                        stream, dict(step=final_step, split='val_generation',
+                        stream, dict(step=final_step, split=args.generation_eval_split + '_generation',
                                     partial=partial, **(quality or {})))
                     consider_generation(final_step, quality, stream)
                 last_generation_step = final_step
