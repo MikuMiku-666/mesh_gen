@@ -94,6 +94,8 @@ bash tools/train_visibility_v4_ddp.sh --surface-points 48 \
   --generation-eval-split test --generation-selection-metric chamfer-l2 \
   --generation-eval-samples 128 --generation-final-eval-samples 0 \
   --generation-final-mmwaveflow-512 \
+  --generation-final-mmwaveflow-emd-repo references/PyTorchEMD \
+  --generation-final-mmwaveflow-require-emd \
   --generation-eval-repeats 1 --generation-eval-steps 50 \
   --validation-batch-size 32 --preload-data --num-workers 0
 ```
@@ -128,14 +130,15 @@ python -m radar_diffusion.evaluate \
   --checkpoint runs/mmbody_fit50_mmwaveflow_v4_s48_cosine_midfinal/best_generated.pt \
   --split test --max-examples 0 --sample-steps 50 --samples-per-condition 1 \
   --batch-size 8 --device cuda:0 --mmwaveflow-512 \
-  --output runs/mmbody_fit50_mmwaveflow_v4_s48_cosine_midfinal/test_native_and_512.json
+  --mmwaveflow-emd-repo references/PyTorchEMD --mmwaveflow-require-emd \
+  --output runs/mmbody_fit50_mmwaveflow_v4_s48_cosine_midfinal/test_native_512_emd.json
 ```
 
-EMD 使用作者指定的 PyTorchEMD CUDA 扩展，需按其说明在实际运行环境编译安装。若只放在独立目录，可加 `--mmwaveflow-emd-repo /path/to/PyTorchEMD`，该目录需要包含 `emd.py` 和编译好的 `emd_cuda`。安装为 `PyTorchEMD.emd` 时可以直接自动发现。[原版 PyTorchEMD](https://github.com/daerduoCarey/PyTorchEMD)
+EMD 使用作者指定的 PyTorchEMD CUDA 扩展。本项目已在服务器 PT 环境（PyTorch 2.3 / PPU-ZW810E）用 `tools/prepare_pytorch_emd_ppu.py` 适配并编译到 `references/PyTorchEMD`，安装与数值自检见 [PYTORCH_EMD_PPU.md](tools/PYTORCH_EMD_PPU.md)。上述命令用 `--mmwaveflow-emd-repo references/PyTorchEMD` 指向该目录（含 `emd.py` 和编译好的 `emd_cuda`）；安装为 `PyTorchEMD.emd` 时也可自动发现。[原版 PyTorchEMD](https://github.com/daerduoCarey/PyTorchEMD)
 
-训练自动评测对应参数为 `--generation-final-mmwaveflow-emd-repo /path/to/PyTorchEMD` 和 `--generation-final-mmwaveflow-require-emd`。启动训练时会检查 EMD 扩展并打印可用性；默认允许缺少扩展，仍计算 CD，EMD 显式为空并记录原因。启用 require 开关时，缺少扩展会在训练开始前报错。同步后可在服务器执行 `python -m pytest -q tests/test_mmwaveflow_evaluation.py tests/test_evaluation_protocol.py` 验证最终自动接入、批量固定点数生成、种子一致性和原生指标保留。
+训练自动评测对应参数为 `--generation-final-mmwaveflow-emd-repo references/PyTorchEMD` 和 `--generation-final-mmwaveflow-require-emd`，上方训练命令已包含这两项，因此训练结束的最终自动评测会同时产出 CD 与 EMD（`final_evaluation.json` 的 `mmwaveflow_fixed512`）。启动训练时会检查 EMD 扩展并打印可用性；默认允许缺少扩展，仍计算 CD，EMD 显式为空并记录原因。启用 require 开关时，缺少扩展会在训练开始前报错。同步后可在服务器执行 `python -m pytest -q tests/test_mmwaveflow_evaluation.py tests/test_evaluation_protocol.py` 验证最终自动接入、批量固定点数生成、种子一致性和原生指标保留。
 
-需要强制完整 CD/EMD 对照时，在上述命令中增加 `--mmwaveflow-require-emd`。扩展不可用时会在评测开始前明确报错。省略此开关时仍可得到 CD 对照，EMD 显式为 null，并记录缺失原因和 `strict_cd_and_emd_available=false`。该扩展在当前加速卡环境的兼容性需要服务器验证。
+需要强制完整 CD/EMD 对照时，在上述命令中增加 `--mmwaveflow-require-emd`。扩展不可用时会在评测开始前明确报错。省略此开关时仍可得到 CD 对照，EMD 显式为 null，并记录缺失原因和 `strict_cd_and_emd_available=false`。该扩展已在服务器 PPU-ZW810E（PyTorch 2.3）通过数值自检：同位置点集代价≈0、单轴平移 1 m 代价≈1，覆盖 17/512 点；与 NVIDIA 版在真实数据上的数值一致性仍建议用相同点云核对。
 
 坐标按米计算，GT 与预测共同减去该次采样的 GT 质心，保留预测相对 GT 的位置偏差。CD 使用公开实现的非零 GT 掩码、两个方向平方最近邻均值之和，EMD 使用原版近似运输平方代价除以 512，两者记录为平方米。这里没有对生成云单独做居中，也没有在主指标前插入体素降采样。公开主评测代码直接对解码结果计算指标；README 的 1mm 体素下采样提示涉及生成结果的后续使用。
 
