@@ -519,6 +519,10 @@ def _parse_args(argv=None):
     parser.add_argument('--generation-eval-split', choices=('val', 'test'), default='val')
     parser.add_argument('--generation-selection-metric', choices=('f1', 'chamfer-l2'), default='f1')
     parser.add_argument('--generation-eval-each-epoch', action='store_true')
+    parser.add_argument('--generation-eval-plan', choices=('periodic', 'midpoint-final'), default='periodic',
+                        help='midpoint-final runs one brief monitor halfway through training and one final evaluation')
+    parser.add_argument('--generation-final-eval-samples', type=int, default=0,
+                        help='Final CD cohort for midpoint-final plan; 0 evaluates the full split')
     parser.add_argument('--generation-eval-repeats', type=int, default=2)
     parser.add_argument('--generation-eval-seed', type=int, default=DEFAULT_SEED)
     parser.add_argument('--generation-eval-cohort-seed', type=int, default=DEFAULT_SEED)
@@ -554,6 +558,11 @@ def main(argv=None) -> int:
         raise ValueError('dist-timeout-minutes must be positive')
     if args.memory_sequences < 1 or args.prefetch_factor < 1:
         raise ValueError('memory-sequences and prefetch-factor must be positive')
+    if args.generation_final_eval_samples < 0:
+        raise ValueError('generation-final-eval-samples must be nonnegative')
+    midpoint_final = args.generation_eval_plan == 'midpoint-final'
+    if midpoint_final and (args.generation_selection_metric != 'chamfer-l2' or args.generation_eval_samples < 1):
+        raise ValueError('midpoint-final requires chamfer-l2 and a positive brief generation-eval-samples')
     if args.epochs is None and args.steps is None:
         args.epochs = 1
     if ((args.steps is not None and args.steps < 0)
@@ -747,7 +756,9 @@ def main(argv=None) -> int:
     validation_model = ema_model if ema_model is not None else model
     generation_every = (args.generation_eval_every if args.generation_eval_every is not None
                          else args.eval_every if is_v2 else 0)
-    generation_enabled = bool(generation_every or args.generation_eval_each_epoch)
+    if midpoint_final:
+        generation_every = 0
+    generation_enabled = bool(generation_every or args.generation_eval_each_epoch or midpoint_final)
     if generation_every < 0 or args.generation_eval_samples < 0 or args.generation_eval_steps < 1 or args.generation_eval_repeats < 1 or args.generation_keep_best < 1:
         raise ValueError('Invalid generation validation settings')
     if args.generation_selection_metric == 'f1' and args.generation_eval_samples == 0:
@@ -794,6 +805,7 @@ def main(argv=None) -> int:
         target_step = start_step + remaining_steps
     else:
         target_step = max(start_step, args.steps)
+    midpoint_step = (target_step + 1) // 2
     training_plan = dict(sampling='shuffle_without_replacement', train_samples=len(train_data),
         batches_per_epoch=train_sampler.batches_per_epoch, target_epochs=args.epochs,
         target_step=target_step, start_step=start_step, drop_last=distributed,
@@ -843,6 +855,10 @@ def main(argv=None) -> int:
             raise ValueError('Generation selection contains no usable frames')
         if args.preload_data and generation_data is not val_data:
             print(f'Selection preload: {generation_data.preload() / 1024**3:.2f} GiB', flush=True)
+    if is_main and midpoint_final:
+        print(f'Generation evaluation plan: brief monitor at step {midpoint_step} '
+              f'({args.generation_eval_samples} conditions); final evaluation at step {target_step} '
+              f'({args.generation_final_eval_samples or "all"} conditions).', flush=True)
 
     model_config = asdict(model.config)
     if model_config.get('noise_schedule') == 'linear':
@@ -858,6 +874,10 @@ def main(argv=None) -> int:
     if args.generation_eval_split != 'val' or args.generation_selection_metric != 'f1' or args.generation_eval_each_epoch:
         generation_settings.update(split=args.generation_eval_split, metric=args.generation_selection_metric,
                                    each_epoch=args.generation_eval_each_epoch)
+    if midpoint_final:
+        generation_settings.update(plan='midpoint-final', midpoint_step=midpoint_step,
+                                   final_conditions=args.generation_final_eval_samples,
+                                   midpoint_selection_eligible=False, each_epoch=False)
     config_record = {
         'loss_validation_protocol': loss_validation_protocol,
         'generation_evaluation_settings': generation_settings,
@@ -886,6 +906,11 @@ def main(argv=None) -> int:
         config_record['checkpoint_meanings']['best_generated.pt'] = (
             f'minimum {args.generation_eval_split} frame-mean D2M variable-count squared CD; '
             'best_generation_score is negative CD in m^2')
+    if midpoint_final:
+        config_record['checkpoint_meanings']['midpoint.pt'] = (
+            'halfway training state with brief monitoring results; excluded from checkpoint ranking')
+        config_record['checkpoint_meanings']['best_generated.pt'] += (
+            '; midpoint-final plan ranks the final evaluated model only')
     if is_main:
         (output / "config.json").write_text(
             json.dumps(config_record, indent=2, sort_keys=True, allow_nan=False) + "\n",
@@ -991,16 +1016,17 @@ def main(argv=None) -> int:
         if not generation_enabled:
             _atomic_torch_save(payload,output/'best.pt')
 
-    def evaluate_generation():
+    def evaluate_generation(samples=None):
+        samples = args.generation_eval_samples if samples is None else samples
         print(f'Starting {args.generation_eval_split} generation evaluation: '
-              f'{len(generation_data) if args.generation_eval_samples == 0 else min(args.generation_eval_samples, len(generation_data))} '
+              f'{len(generation_data) if samples == 0 else min(samples, len(generation_data))} '
               f'conditions, {args.generation_eval_steps} sampling steps, '
               f'{args.generation_eval_repeats} draw(s) each; training waits for completion.', flush=True)
         if args.generation_selection_metric == 'chamfer-l2':
             from .quality import generation_chamfer_validation
             return generation_chamfer_validation(
                 validation_model, generation_data, device,
-                samples=args.generation_eval_samples, steps=args.generation_eval_steps,
+                samples=samples, steps=args.generation_eval_steps,
                 seed=args.generation_eval_seed, repeats=args.generation_eval_repeats,
                 cohort_seed=args.generation_eval_cohort_seed,
                 batch_size=args.validation_batch_size, workers=args.num_workers,
@@ -1009,7 +1035,7 @@ def main(argv=None) -> int:
         from .quality import generation_validation
         return generation_validation(
             validation_model, generation_data, device,
-            args.generation_eval_samples, args.generation_eval_steps,
+            samples, args.generation_eval_steps,
             args.generation_eval_seed, repeats=args.generation_eval_repeats,
             cohort_seed=args.generation_eval_cohort_seed, split=args.generation_eval_split)
 
@@ -1196,19 +1222,32 @@ def main(argv=None) -> int:
                     if distributed:
                         dist.barrier()
 
+                midpoint_due = midpoint_final and step == midpoint_step and step < target_step
                 generation_due = bool(generation_enabled and generation_available and (
-                    (generation_every and step % generation_every == 0)
-                    or (args.generation_eval_each_epoch and train_sampler.batch_in_epoch == 0)))
+                    midpoint_due or (not midpoint_final and (
+                        (generation_every and step % generation_every == 0)
+                        or (args.generation_eval_each_epoch and train_sampler.batch_in_epoch == 0)))))
                 if generation_due:
-                    if is_main and train_sampler.batch_in_epoch == 0:
+                    if is_main and (train_sampler.batch_in_epoch == 0 or midpoint_due):
                         # Persist the consumed epoch before potentially long generation evaluation.
                         _atomic_torch_save(make_checkpoint(step), output / 'last.pt')
                     if is_main and generation_data is not None:
+                        if midpoint_due:
+                            _atomic_torch_save(make_checkpoint(step), output / 'midpoint.pt')
                         quality = evaluate_generation()
                         _write_json_line(
-                            stream, dict(step=step, split=args.generation_eval_split + '_generation',
+                            stream, dict(step=step, split=args.generation_eval_split + (
+                                '_generation_brief' if midpoint_due else '_generation'),
                                         partial=partial, **(quality or {})))
-                        consider_generation(step, quality, stream)
+                        if midpoint_due:
+                            payload = make_checkpoint(step)
+                            payload['midpoint_monitor'] = dict(step=step, selection_eligible=False,
+                                selection_score=quality.get('selection_score') if quality else None,
+                                conditions=quality.get('conditions') if quality else 0,
+                                protocol_fingerprint=quality.get('protocol_fingerprint') if quality else None)
+                            _atomic_torch_save(payload, output / 'midpoint.pt')
+                        else:
+                            consider_generation(step, quality, stream)
                         tqdm.write(
                             f"step {step}: generated {args.generation_eval_split} "
                             f"{quality.get('selection_metric', 'F1@10cm') if quality else ''}="
@@ -1251,7 +1290,8 @@ def main(argv=None) -> int:
                                         and last_generation_step != final_step)
             if final_generation_due:
                 if is_main and generation_data is not None:
-                    quality = evaluate_generation()
+                    _atomic_torch_save(make_checkpoint(final_step), output / 'last.pt')
+                    quality = evaluate_generation(args.generation_final_eval_samples if midpoint_final else None)
                     _write_json_line(
                         stream, dict(step=final_step, split=args.generation_eval_split + '_generation',
                                     partial=partial, **(quality or {})))

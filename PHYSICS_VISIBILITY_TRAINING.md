@@ -78,24 +78,28 @@ MMBODY_SPLIT_PROTOCOL=mmwaveflow MMBODY_CONVERSION_METHOD=fit MMBODY_FIT_ITERATI
   bash tools/prepare_mmbody_v4.sh
 ```
 
-该划分的验证集为空。论文对照可启用每轮测试集 CD 选模，测试集参与 checkpoint 选择这一点需要在报告中注明。新增选项按测试集逐帧平均的 D2M 平方 Chamfer 最小值保存 `best_generated.pt` 和 `best.pt`。两向最近邻平方距离均值相加，记录单位为平方米。点数由模型自主预测，GT 使用每帧全部实测有效点，使用完整测试中心帧、一次生成和 50 步采样。距离矩阵分块计算，每一侧使用该帧自己的有效点数取均值。日志另报告点数 MAE 和单边空云数。空云的 CD 标记为无定义，出现单边空云的评测不能替换最佳 checkpoint；全部正确匹配的空云可以记选模分数为零。
+该划分的验证集为空。当前训练使用 `midpoint-final` 评测计划，训练总步数达到一半时抽取 128 个固定测试条件简评，训练结束后对全部可用测试条件做一次完整 CD 评测。以 10 轮训练为例，简评发生在第 5 轮末尾，全评发生在第 10 轮末尾。中途结果只作监控并保存 `midpoint.pt`，最终全量结果才用于保存 `best_generated.pt` 和 `best.pt`。因此本计划只有最终模型参与全量评测，评测频率与作者每轮测试选模有所不同，结果中应注明。
 
-公开实现保存模型时使用的 `cd` 对应 M2D 增强任务，本项目生成任务采用 D2M CD。这里对齐测试集选模原则和平方 CD 公式，条件输入、坐标处理与任务方向的差异应单独说明。[官方模型输出](https://github.com/suchang-99/mmWaveFlow/blob/main/model/mWGModel.py) · [官方 CD](https://github.com/suchang-99/mmWaveFlow/blob/main/utils/universal_utils.py)
+两向最近邻平方距离均值相加，记录单位为平方米。点数由模型自主预测，GT 使用每帧全部实测有效点，一次生成使用 50 步采样。距离矩阵分块计算，每一侧使用该帧自己的有效点数取均值。日志另报告点数 MAE 和单边空云数。空云的 CD 标记为无定义，出现单边空云的评测不能替换最佳 checkpoint；全部正确匹配的空云可以记选模分数为零。需要复现每轮测试时仍可使用 `--generation-eval-each-epoch` 和默认的 `periodic` 计划。
+
+公开实现保存模型时使用的 `cd` 对应 M2D 增强任务，本项目生成任务采用 D2M CD。这里沿用相同测试划分和平方 CD 公式；当前计划只完整评测最终模型，不再逐轮测试选模。条件输入、坐标处理与任务方向的差异应单独说明。[官方模型输出](https://github.com/suchang-99/mmWaveFlow/blob/main/model/mWGModel.py) · [官方 CD](https://github.com/suchang-99/mmWaveFlow/blob/main/utils/universal_utils.py)
 
 ```bash
 bash tools/train_visibility_v4_ddp.sh --surface-points 48 \
   --cache data_cache/mmbody_fit50_mmwaveflow_v4_s48 \
-  --output runs/mmbody_fit50_mmwaveflow_v4_s48_cosine \
+  --output runs/mmbody_fit50_mmwaveflow_v4_s48_cosine_midfinal \
+  --epochs 10 \
   --noise-schedule cosine --dist-backend gloo --dist-timeout-minutes 360 \
-  --eval-every 0 --generation-eval-every 0 --generation-eval-each-epoch \
+  --eval-every 0 --generation-eval-every 0 --generation-eval-plan midpoint-final \
   --generation-eval-split test --generation-selection-metric chamfer-l2 \
-  --generation-eval-samples 0 --generation-eval-repeats 1 \
+  --generation-eval-samples 128 --generation-final-eval-samples 0 \
+  --generation-eval-repeats 1 --generation-eval-steps 50 \
   --validation-batch-size 32 --preload-data --num-workers 0
 ```
 
 DDP 入口默认使用两张卡，每卡 batch size 为 64，全局为 128，可用 `BATCH_SIZE` 调整每卡批量。训练已有固定页内存和非阻塞设备传输。`--preload-data` 在训练前把各进程使用的完整序列解码到主机内存，启动时打印 GiB 和耗时。每个 DDP 进程保有一份训练缓存，主进程另预读测试集。初始命令使用零个数据工作进程，避免额外复制驻留数据。测试选模在主卡批量执行，另一张卡在同步点等待。可变点数下，每批实际生成的最大点数会影响评测显存占用，可通过 `--validation-batch-size` 调整。
 
-每轮训练后，完整测试生成评测有独立进度条，显示批次、已处理帧数、生成最大点数和预计剩余时间。训练总进度会在评测期间停留在当前 epoch 末尾。每轮生成评测前先保存 `last.pt`，评测结束后再次更新。分布式同步超时默认 360 分钟，可用 `--dist-timeout-minutes` 调整，以覆盖主卡长时间评测期间其他卡的等待。正在运行的旧进程需要重新启动才会加载这些设置。
+简评与最终全评都有独立进度条，显示批次、已处理帧数、生成最大点数和预计剩余时间。训练总进度在评测期间暂停。中途简评前和最终全评前先保存 `last.pt`，评测结束后再次更新。分布式同步超时默认 360 分钟，可用 `--dist-timeout-minutes` 调整，以覆盖主卡长时间评测期间其他卡的等待。正在运行的旧进程需要重新启动才会加载这些设置。
 
 按需加载时，`--memory-sequences` 默认只缓存最近 8 个序列，`--num-workers` 启用常驻读取进程，`--prefetch-factor` 指定每个工作进程提前准备的批次数，默认 2。全局随机打乱下，全量预读可以避免序列 LRU 淘汰后的重复磁盘读取。日志和 checkpoint 会记录所用选模协议、随机种子、测试条件列表以及数据加载设置。正式报告应联合查看自主点数生成的分布指标。
 
@@ -118,10 +122,10 @@ DDP 入口默认使用两张卡，每卡 batch size 为 64，全局为 128，可
 ```bash
 python -m radar_diffusion.evaluate \
   --cache data_cache/mmbody_fit50_mmwaveflow_v4_s48 \
-  --checkpoint runs/mmbody_fit50_mmwaveflow_v4_s48_cosine_variable_cd/best_generated.pt \
+  --checkpoint runs/mmbody_fit50_mmwaveflow_v4_s48_cosine_midfinal/best_generated.pt \
   --split test --max-examples 0 --sample-steps 50 --samples-per-condition 1 \
   --batch-size 8 --device cuda:0 --mmwaveflow-512 \
-  --output runs/mmbody_fit50_mmwaveflow_v4_s48_cosine_variable_cd/test_native_and_512.json
+  --output runs/mmbody_fit50_mmwaveflow_v4_s48_cosine_midfinal/test_native_and_512.json
 ```
 
 EMD 使用作者指定的 PyTorchEMD CUDA 扩展，需按其说明在实际运行环境编译安装。若只放在独立目录，可加 `--mmwaveflow-emd-repo /path/to/PyTorchEMD`，该目录需要包含 `emd.py` 和编译好的 `emd_cuda`。安装为 `PyTorchEMD.emd` 时可以直接自动发现。[原版 PyTorchEMD](https://github.com/daerduoCarey/PyTorchEMD)

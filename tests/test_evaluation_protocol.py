@@ -133,6 +133,46 @@ def test_epoch_checkpoint_is_saved_before_generation_failure(tmp_path, monkeypat
     assert checkpoint['train_sampler_state']['epoch'] == 1
 
 
+def test_midpoint_final_plan_runs_two_cohorts_and_never_selects_the_brief_monitor(tmp_path, monkeypatch):
+    from test_cli import _write_cache, _TinyConfig, _TinyGenerator
+    from radar_diffusion import model as module, quality
+
+    class ComparisonGenerator(_TinyGenerator):
+        def __init__(self, config):
+            super().__init__(config)
+            self.config.architecture = 'radar_geometry_v2'
+
+    monkeypatch.setattr(module, 'ModelConfig', _TinyConfig)
+    monkeypatch.setattr(module, 'SingleFrameGenerator', ComparisonGenerator)
+    cache, run = tmp_path / 'cache', tmp_path / 'run'
+    _write_cache(cache)
+    calls = []
+
+    def evaluate(model, dataset, device, **kwargs):
+        calls.append(kwargs['samples'])
+        assert not (run / 'best_generated.pt').exists()
+        return dict(selection_score=-.01 if kwargs['samples'] else -1.,
+                    selection_metric='negative CD', chamfer_l2_m2=.01 if kwargs['samples'] else 1.,
+                    conditions=1, protocol_fingerprint='brief' if kwargs['samples'] else 'full')
+
+    monkeypatch.setattr(quality, 'generation_chamfer_validation', evaluate)
+    train_main(['--cache', str(cache), '--output', str(run), '--device', 'cpu',
+                '--epochs', '4', '--batch-size', '1', '--width', '8', '--blocks', '1',
+                '--heads', '2', '--inducing', '2', '--diffusion-steps', '4',
+                '--eval-every', '0', '--generation-eval-every', '1', '--generation-eval-each-epoch',
+                '--generation-eval-plan', 'midpoint-final', '--generation-eval-split', 'test',
+                '--generation-selection-metric', 'chamfer-l2', '--generation-eval-samples', '128',
+                '--generation-final-eval-samples', '0', '--generation-eval-steps', '2', '--no-progress'])
+    assert calls == [128, 0]
+    middle = torch.load(run / 'midpoint.pt', map_location='cpu', weights_only=False)
+    best = torch.load(run / 'best_generated.pt', map_location='cpu', weights_only=False)
+    assert middle['step'] == 4 and middle['midpoint_monitor']['selection_eligible'] is False
+    assert best['step'] == 8 and best['best_generation_score'] == -1.
+    events = [json.loads(line) for line in (run / 'metrics.jsonl').read_text().splitlines()]
+    assert [r['step'] for r in events if r['split'] == 'test_generation_brief'] == [4]
+    assert [r['step'] for r in events if r['split'] == 'test_generation'] == [8]
+
+
 class ToyDataset:
     def __init__(self):
         self.cumulative=[(i+1)*10 for i in range(31)]
