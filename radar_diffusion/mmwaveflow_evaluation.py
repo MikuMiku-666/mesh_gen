@@ -83,7 +83,8 @@ class Fixed512Comparison:
         return published_metrics(ref, gen)
 
     @torch.no_grad()
-    def add(self, model, batch, i, *, generated_world, reference_world, scale, steps, sample_id):
+    def add(self, model, batch, i, *, generated_world, reference_world, scale, steps, sample_id,
+            fixed_world=None, native_cd=None):
         identity = f'{batch["sequence"][i]}:{int(batch["frame_index"][i])}'
         reference = sample_512(reference_world, condition_seed(self.seed, 'reference512:' + identity, 0))
         native = sample_512(generated_world, condition_seed(self.seed, 'resampled512:' + identity, sample_id))
@@ -91,7 +92,9 @@ class Fixed512Comparison:
                    reference_point_count=len(reference_world), native_point_count=len(generated_world),
                    reference_digest=hashlib.sha256(np.asarray(reference_world).tobytes()).hexdigest())
         row['native_full'] = dict(cd_l2_m2=None, emd_m2=None)
-        if len(generated_world) and len(reference_world):
+        if native_cd is not None:
+            row['native_full']['cd_l2_m2'] = native_cd
+        elif len(generated_world) and len(reference_world):
             gen = torch.as_tensor(generated_world, dtype=torch.float32, device=self.device)[None]
             ref = torch.as_tensor(reference_world, dtype=torch.float32, device=self.device)[None]
             value = batched_squared_chamfer(gen, ref, torch.ones(gen.shape[:2], device=self.device, dtype=torch.bool),
@@ -108,18 +111,44 @@ class Fixed512Comparison:
         # Applying a common translation retains prediction position errors.
         center = reference.mean(0)
         row['resampled_native'] = self._score(reference, native, center)
-        generator = make_generator(self.device, condition_seed(self.seed, 'fixed512:' + identity, sample_id))
-        geometry = {k: batch[k][i:i+1] for k in MODEL_CONDITION_KEYS if k in batch}
-        result = model.sample(batch['features'][i:i+1], counts=torch.full(
-            (1,), 512, device=self.device, dtype=torch.long), steps=steps, generator=generator, **geometry)
-        points = result['points'][0][result['mask'][0]]
-        if len(points) != 512 or int(result['counts'][0]) != 512:
-            raise ValueError('Fixed-512 comparison generation returned a different point count')
-        origin = batch['center'][i].detach().cpu().numpy()
-        fixed = points.detach().cpu().numpy() * scale + origin
+        if fixed_world is None:
+            generator = make_generator(self.device, condition_seed(self.seed, 'fixed512:' + identity, sample_id))
+            geometry = {k: batch[k][i:i+1] for k in MODEL_CONDITION_KEYS if k in batch}
+            result = model.sample(batch['features'][i:i+1], counts=torch.full(
+                (1,), 512, device=self.device, dtype=torch.long), steps=steps, generator=generator, **geometry)
+            points = result['points'][0][result['mask'][0]]
+            if len(points) != 512 or int(result['counts'][0]) != 512:
+                raise ValueError('Fixed-512 comparison generation returned a different point count')
+            origin = batch['center'][i].detach().cpu().numpy()
+            fixed_world = points.detach().cpu().numpy() * scale + origin
         row.update(status='ok' if native is not None else 'empty_native_generation',
-                   fixed512_generation=self._score(reference, fixed, center))
+                   fixed512_generation=self._score(reference, fixed_world, center))
         self.rows.append(row)
+
+    @torch.no_grad()
+    def add_batch(self, model, batch, native_result, *, scale, steps, sample_id, native_cd):
+        """Reuse native samples and generate the fixed-count comparison in one batch."""
+        features = batch['features']
+        noise = []
+        for i, sequence in enumerate(batch['sequence']):
+            identity = f'{sequence}:{int(batch["frame_index"][i])}'
+            generator = make_generator(self.device, condition_seed(self.seed, 'fixed512:' + identity, sample_id))
+            noise.append(torch.randn((512, 3), device=generator.device,
+                                     dtype=features.dtype, generator=generator).to(self.device))
+        geometry = {k: batch[k] for k in MODEL_CONDITION_KEYS if k in batch}
+        fixed = model.sample(features, counts=torch.full((len(features),), 512,
+                             device=self.device, dtype=torch.long), initial_noise=torch.stack(noise),
+                             steps=steps, **geometry)
+        if not bool((fixed['counts'] == 512).all()) or not bool((fixed['mask'].sum(1) == 512).all()):
+            raise ValueError('Fixed-512 comparison generation returned a different point count')
+        for i in range(len(features)):
+            origin = batch['center'][i].detach().cpu().numpy()
+            reference = batch['points'][i][batch['mask'][i]].detach().cpu().numpy() * scale + origin
+            generated = native_result['points'][i][native_result['mask'][i]].detach().cpu().numpy() * scale + origin
+            fixed_world = fixed['points'][i][fixed['mask'][i]].detach().cpu().numpy() * scale + origin
+            self.add(model, batch, i, generated_world=generated, reference_world=reference,
+                     scale=scale, steps=steps, sample_id=sample_id, fixed_world=fixed_world,
+                     native_cd=native_cd[i] if len(reference) and len(generated) else None)
 
     def report(self, index, *, split, steps, selected_conditions, cohort_seed):
         results = {}

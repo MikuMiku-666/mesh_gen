@@ -55,7 +55,7 @@ def generation_validation(model, dataset, device, samples=128, steps=50, seed=DE
 def generation_chamfer_validation(model, dataset, device, *, samples=0, steps=50,
                                    seed=DEFAULT_SEED, repeats=1, cohort_seed=DEFAULT_SEED,
                                    batch_size=8, workers=0, prefetch_factor=2, split='test',
-                                   show_progress=False):
+                                   show_progress=False, fixed512=None):
     """Select autonomous variable-count D2M generation by full-point squared CD."""
     from .train import _loader, make_generator
 
@@ -100,6 +100,11 @@ def generation_chamfer_validation(model, dataset, device, *, samples=0, steps=50
                     cd = batched_squared_chamfer(result['points'].float(), reference,
                                                  result['mask'], reference_mask) * scale**2
                     values = cd.cpu().tolist()
+                    if fixed512 is not None:
+                        comparison_batch = dict(raw, features=features, points=reference,
+                                                mask=reference_mask, **geometry)
+                        fixed512.add_batch(model, comparison_batch, result, scale=scale,
+                                           steps=steps, sample_id=sample_id, native_cd=values)
                     for identity, value, generated_n, reference_n in zip(
                             identities, values, generated_counts.cpu().tolist(),
                             reference_counts.cpu().tolist(), strict=True):
@@ -126,7 +131,7 @@ def generation_chamfer_validation(model, dataset, device, *, samples=0, steps=50
                     coordinates='original world coordinates; common annotation translation cancels in distances',
                     cohort=[dict(condition_id=k, reference_digest=v) for k, v in sorted(cohort.items())])
     fingerprint = hashlib.sha256(json.dumps(protocol, sort_keys=True).encode()).hexdigest()
-    return dict(protocol=protocol, protocol_fingerprint=fingerprint,
+    report = dict(protocol=protocol, protocol_fingerprint=fingerprint,
                 selection_metric='negative frame-mean D2M variable-count squared CD in m^2',
                 selection_score=score, chamfer_l2_m2=mean_cd,
                 cd_defined_samples=len(defined), empty_mismatches=empty_mismatches,
@@ -134,3 +139,7 @@ def generation_chamfer_validation(model, dataset, device, *, samples=0, steps=50
                 conditions=len(cohort), generated_samples=len(rows),
                 condition_samples=rows,
                 selection_interpretation='Autonomous counts and full measured clouds; inspect count MAE and empty mismatches alongside CD.')
+    if fixed512 is not None:
+        report['mmwaveflow_fixed512'] = fixed512.report(dataset.index, split=split, steps=steps,
+                                                       selected_conditions=len(indices), cohort_seed=cohort_seed)
+    return report

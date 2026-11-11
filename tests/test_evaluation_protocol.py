@@ -133,7 +133,9 @@ def test_epoch_checkpoint_is_saved_before_generation_failure(tmp_path, monkeypat
     assert checkpoint['train_sampler_state']['epoch'] == 1
 
 
-def test_midpoint_final_plan_runs_two_cohorts_and_never_selects_the_brief_monitor(tmp_path, monkeypatch):
+@pytest.mark.parametrize('append_fixed512', [False, True])
+def test_midpoint_final_plan_runs_two_cohorts_and_never_selects_the_brief_monitor(tmp_path, monkeypatch,
+                                                                              append_fixed512):
     from test_cli import _write_cache, _TinyConfig, _TinyGenerator
     from radar_diffusion import model as module, quality
 
@@ -146,14 +148,29 @@ def test_midpoint_final_plan_runs_two_cohorts_and_never_selects_the_brief_monito
     monkeypatch.setattr(module, 'SingleFrameGenerator', ComparisonGenerator)
     cache, run = tmp_path / 'cache', tmp_path / 'run'
     _write_cache(cache)
+    if append_fixed512:
+        index_path = cache / 'index.json'
+        index = json.loads(index_path.read_text())
+        index['max_points'] = 512
+        index_path.write_text(json.dumps(index))
+        sequence_path = cache / 'train_a.npz'
+        with np.load(sequence_path) as source:
+            sequence = {key: source[key] for key in source.files}
+        sequence['attributes'] = np.repeat(sequence['attributes'], 512, axis=0)
+        sequence['offsets'] = np.array([0, 0, 512, 512], dtype=np.int64)
+        np.savez(sequence_path, **sequence)
     calls = []
 
     def evaluate(model, dataset, device, **kwargs):
         calls.append(kwargs['samples'])
         assert not (run / 'best_generated.pt').exists()
-        return dict(selection_score=-.01 if kwargs['samples'] else -1.,
+        assert ('fixed512' in kwargs) == (append_fixed512 and kwargs['samples'] == 0)
+        result = dict(selection_score=-.01 if kwargs['samples'] else -1.,
                     selection_metric='negative CD', chamfer_l2_m2=.01 if kwargs['samples'] else 1.,
                     conditions=1, protocol_fingerprint='brief' if kwargs['samples'] else 'full')
+        if 'fixed512' in kwargs:
+            result['mmwaveflow_fixed512'] = dict(test_marker=True)
+        return result
 
     monkeypatch.setattr(quality, 'generation_chamfer_validation', evaluate)
     train_main(['--cache', str(cache), '--output', str(run), '--device', 'cpu',
@@ -162,7 +179,8 @@ def test_midpoint_final_plan_runs_two_cohorts_and_never_selects_the_brief_monito
                 '--eval-every', '0', '--generation-eval-every', '1', '--generation-eval-each-epoch',
                 '--generation-eval-plan', 'midpoint-final', '--generation-eval-split', 'test',
                 '--generation-selection-metric', 'chamfer-l2', '--generation-eval-samples', '128',
-                '--generation-final-eval-samples', '0', '--generation-eval-steps', '2', '--no-progress'])
+                '--generation-final-eval-samples', '0', '--generation-eval-steps', '2', '--no-progress']
+               + (['--generation-final-mmwaveflow-512'] if append_fixed512 else []))
     assert calls == [128, 0]
     middle = torch.load(run / 'midpoint.pt', map_location='cpu', weights_only=False)
     best = torch.load(run / 'best_generated.pt', map_location='cpu', weights_only=False)
@@ -171,6 +189,12 @@ def test_midpoint_final_plan_runs_two_cohorts_and_never_selects_the_brief_monito
     events = [json.loads(line) for line in (run / 'metrics.jsonl').read_text().splitlines()]
     assert [r['step'] for r in events if r['split'] == 'test_generation_brief'] == [4]
     assert [r['step'] for r in events if r['split'] == 'test_generation'] == [8]
+    if append_fixed512:
+        final_report = json.loads((run / 'final_evaluation.json').read_text())
+        assert final_report['step'] == 8 and final_report['weight_source'] == 'ema'
+        assert final_report['mmwaveflow_fixed512'] == dict(test_marker=True)
+    else:
+        assert not (run / 'final_evaluation.json').exists()
 
 
 class ToyDataset:

@@ -523,6 +523,12 @@ def _parse_args(argv=None):
                         help='midpoint-final runs one brief monitor halfway through training and one final evaluation')
     parser.add_argument('--generation-final-eval-samples', type=int, default=0,
                         help='Final CD cohort for midpoint-final plan; 0 evaluates the full split')
+    parser.add_argument('--generation-final-mmwaveflow-512', action='store_true',
+                        help='Append fixed-512 comparisons to the final midpoint-final evaluation')
+    parser.add_argument('--generation-final-mmwaveflow-emd-repo',
+                        help='Optional path to the compiled official PyTorchEMD repository')
+    parser.add_argument('--generation-final-mmwaveflow-require-emd', action='store_true',
+                        help='Fail before training if the official EMD backend is unavailable')
     parser.add_argument('--generation-eval-repeats', type=int, default=2)
     parser.add_argument('--generation-eval-seed', type=int, default=DEFAULT_SEED)
     parser.add_argument('--generation-eval-cohort-seed', type=int, default=DEFAULT_SEED)
@@ -563,6 +569,11 @@ def main(argv=None) -> int:
     midpoint_final = args.generation_eval_plan == 'midpoint-final'
     if midpoint_final and (args.generation_selection_metric != 'chamfer-l2' or args.generation_eval_samples < 1):
         raise ValueError('midpoint-final requires chamfer-l2 and a positive brief generation-eval-samples')
+    if args.generation_final_mmwaveflow_512 and not midpoint_final:
+        raise ValueError('generation-final-mmwaveflow-512 requires midpoint-final evaluation plan')
+    if (args.generation_final_mmwaveflow_emd_repo is not None or args.generation_final_mmwaveflow_require_emd
+            ) and not args.generation_final_mmwaveflow_512:
+        raise ValueError('Final mmWaveFlow EMD settings require generation-final-mmwaveflow-512')
     if args.epochs is None and args.steps is None:
         args.epochs = 1
     if ((args.steps is not None and args.steps < 0)
@@ -859,6 +870,17 @@ def main(argv=None) -> int:
         print(f'Generation evaluation plan: brief monitor at step {midpoint_step} '
               f'({args.generation_eval_samples} conditions); final evaluation at step {target_step} '
               f'({args.generation_final_eval_samples or "all"} conditions).', flush=True)
+    final_fixed512 = None
+    if args.generation_final_mmwaveflow_512:
+        if model.config.max_points < 512:
+            raise ValueError('Final fixed-512 evaluation requires model count support of at least 512')
+        if is_main:
+            from .mmwaveflow_evaluation import Fixed512Comparison
+            final_fixed512 = Fixed512Comparison(device, seed=args.generation_eval_seed,
+                require_emd=args.generation_final_mmwaveflow_require_emd,
+                emd_repo=args.generation_final_mmwaveflow_emd_repo)
+            print('Final evaluation includes batched fixed-512 comparisons; EMD backend: '
+                  + ('available' if final_fixed512.emd is not None else 'unavailable (CD only)'), flush=True)
 
     model_config = asdict(model.config)
     if model_config.get('noise_schedule') == 'linear':
@@ -878,6 +900,11 @@ def main(argv=None) -> int:
         generation_settings.update(plan='midpoint-final', midpoint_step=midpoint_step,
                                    final_conditions=args.generation_final_eval_samples,
                                    midpoint_selection_eligible=False, each_epoch=False)
+        if args.generation_final_mmwaveflow_512:
+            generation_settings.update(final_mmwaveflow_512=True,
+                final_mmwaveflow_emd_repo=str(args.generation_final_mmwaveflow_emd_repo)
+                    if args.generation_final_mmwaveflow_emd_repo is not None else None,
+                final_mmwaveflow_require_emd=args.generation_final_mmwaveflow_require_emd)
     config_record = {
         'loss_validation_protocol': loss_validation_protocol,
         'generation_evaluation_settings': generation_settings,
@@ -1016,7 +1043,7 @@ def main(argv=None) -> int:
         if not generation_enabled:
             _atomic_torch_save(payload,output/'best.pt')
 
-    def evaluate_generation(samples=None):
+    def evaluate_generation(samples=None, *, final=False):
         samples = args.generation_eval_samples if samples is None else samples
         print(f'Starting {args.generation_eval_split} generation evaluation: '
               f'{len(generation_data) if samples == 0 else min(samples, len(generation_data))} '
@@ -1031,7 +1058,8 @@ def main(argv=None) -> int:
                 cohort_seed=args.generation_eval_cohort_seed,
                 batch_size=args.validation_batch_size, workers=args.num_workers,
                 prefetch_factor=args.prefetch_factor, split=args.generation_eval_split,
-                show_progress=not args.no_progress)
+                show_progress=not args.no_progress,
+                **({'fixed512': final_fixed512} if final and final_fixed512 is not None else {}))
         from .quality import generation_validation
         return generation_validation(
             validation_model, generation_data, device,
@@ -1291,7 +1319,15 @@ def main(argv=None) -> int:
             if final_generation_due:
                 if is_main and generation_data is not None:
                     _atomic_torch_save(make_checkpoint(final_step), output / 'last.pt')
-                    quality = evaluate_generation(args.generation_final_eval_samples if midpoint_final else None)
+                    quality = evaluate_generation(args.generation_final_eval_samples if midpoint_final else None,
+                                                  final=True)
+                    if args.generation_final_mmwaveflow_512:
+                        report_path = output / 'final_evaluation.json'
+                        report_path.write_text(json.dumps(dict(step=final_step,
+                            weight_source=config_record['inference_weight_source'],
+                            split=args.generation_eval_split, **(quality or {})),
+                            indent=2, sort_keys=True, allow_nan=False) + '\n', encoding='utf-8')
+                        print(f'Final variable-count and fixed-512 report saved: {report_path}', flush=True)
                     _write_json_line(
                         stream, dict(step=final_step, split=args.generation_eval_split + '_generation',
                                     partial=partial, **(quality or {})))

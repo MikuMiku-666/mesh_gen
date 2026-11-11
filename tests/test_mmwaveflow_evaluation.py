@@ -67,6 +67,80 @@ def test_additive_report_separates_sampling_from_fixed_count_generation():
         Fixed512Comparison(torch.device('cpu'), seed=7, require_emd=True)
 
 
+def test_batched_fixed512_reuses_native_samples_and_preserves_condition_seeds():
+    class NoiseModel:
+        calls = 0
+
+        def sample(self, features, *, counts, generator=None, initial_noise=None, **kwargs):
+            self.calls += 1
+            points = (torch.randn(len(features), 512, 3, generator=generator)
+                      if initial_noise is None else initial_noise)
+            return dict(points=points, mask=torch.ones(len(features), 512, dtype=torch.bool), counts=counts)
+
+    cloud = torch.tensor([[[-1., 0., 0.], [1., 0., 0.]]]).repeat(2, 1, 1)
+    batch = dict(features=torch.zeros(2, 1, 1), center=torch.tensor([[0., 0., 0.], [3., 2., 1.]]),
+                 points=cloud, mask=torch.ones(2, 2, dtype=torch.bool),
+                 sequence=['one', 'two'], frame_index=torch.tensor([1, 4]))
+    native = dict(points=cloud, mask=batch['mask'], counts=torch.tensor([2, 2]))
+    batched = Fixed512Comparison(torch.device('cpu'), seed=7)
+    model = NoiseModel()
+    batched.add_batch(model, batch, native, scale=2., steps=2, sample_id=0, native_cd=[0., 0.])
+    assert model.calls == 1
+    singleton = Fixed512Comparison(torch.device('cpu'), seed=7)
+    for i in range(2):
+        world = cloud[i].numpy() * 2. + batch['center'][i].numpy()
+        singleton.add(model, batch, i, generated_world=world, reference_world=world,
+                      scale=2., steps=2, sample_id=0)
+    assert batched.rows == singleton.rows
+
+
+def test_online_final_comparison_preserves_native_metrics_and_batches_fixed_generation():
+    from types import SimpleNamespace
+    from torch.utils.data import Dataset
+    from radar_diffusion.quality import generation_chamfer_validation
+
+    class Clouds(Dataset):
+        cumulative = [2]
+        index = dict(normalization=dict(xyz_scale=2.))
+
+        def __len__(self):
+            return 2
+
+        def __getitem__(self, i):
+            return dict(features=torch.zeros(1, 1), points=torch.tensor([[-1., 0., 0.], [1., 0., 0.]]),
+                        counts=torch.tensor(2), center=torch.tensor([float(i), 2., 3.]),
+                        sequence='one', frame_index=i)
+
+    class Model(torch.nn.Module):
+        config = SimpleNamespace(max_points=512)
+
+        def __init__(self):
+            super().__init__()
+            self.fixed_calls = []
+
+        def sample(self, features, *, initial_noise, counts=None, **kwargs):
+            self.fixed_calls.append(counts is not None)
+            if counts is None:
+                counts = torch.ones(len(features), dtype=torch.long)
+            points = torch.zeros_like(initial_noise)
+            points[..., 0] = 1.
+            mask = torch.arange(512)[None, :] < counts[:, None]
+            return dict(points=points, mask=mask, counts=counts)
+
+    model, dataset = Model(), Clouds()
+    baseline = generation_chamfer_validation(model, dataset, torch.device('cpu'), steps=2, batch_size=2)
+    comparison = Fixed512Comparison(torch.device('cpu'), seed=7)
+    augmented = generation_chamfer_validation(model, dataset, torch.device('cpu'), steps=2,
+                                              batch_size=2, fixed512=comparison)
+    fixed_report = augmented.pop('mmwaveflow_fixed512')
+    assert augmented == baseline
+    assert model.fixed_calls == [False, False, True]
+    assert model.training
+    assert fixed_report['scored_conditions'] == 2
+    for mode in ('native_full', 'resampled_native', 'fixed512_generation'):
+        assert fixed_report['metrics'][mode]['cd_l2_m2']['mean'] == pytest.approx(baseline['chamfer_l2_m2'])
+
+
 def test_appending_512_evaluation_preserves_every_native_report_field(tmp_path, monkeypatch):
     from test_cli import _TinyConfig, _TinyGenerator, _write_cache
     from radar_diffusion import model as module

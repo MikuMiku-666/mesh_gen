@@ -93,6 +93,7 @@ bash tools/train_visibility_v4_ddp.sh --surface-points 48 \
   --eval-every 0 --generation-eval-every 0 --generation-eval-plan midpoint-final \
   --generation-eval-split test --generation-selection-metric chamfer-l2 \
   --generation-eval-samples 128 --generation-final-eval-samples 0 \
+  --generation-final-mmwaveflow-512 \
   --generation-eval-repeats 1 --generation-eval-steps 50 \
   --validation-batch-size 32 --preload-data --num-workers 0
 ```
@@ -109,7 +110,9 @@ DDP 入口默认使用两张卡，每卡 batch size 为 64，全局为 128，可
 
 ## 最终评测的固定 512 点附加对照
 
-离线评测可增加 `--mmwaveflow-512`，在原报告旁追加 `mmwaveflow_fixed512` 字段。原有空间、点数、密度、集合级指标继续按自主可变点数结果计算。新增字段同时提供三组逐帧平方 CD。
+上述训练命令已增加 `--generation-final-mmwaveflow-512`：仅在训练结束时自动追加 512 点对照，中途简评不执行。最终评测复用原生可变点数生成和全点 CD，每批另做一次固定 512 点生成，避免逐帧运行 50 步采样。训练目录自动保存 `final_evaluation.json`，包含原生 CD、点数误差、空云统计以及 `mmwaveflow_fixed512` 三组结果；同样写入最终评测日志。512 点诊断不参与选模，选模仍使用原生可变点数 CD。该开关适用于 `midpoint-final` 计划，沿用最终评测的 split、条件、步数和重复次数。
+
+训练自动对照和离线对照共用实现。离线评测仍可增加 `--mmwaveflow-512`，在原报告旁追加 `mmwaveflow_fixed512` 字段。原有空间、点数、密度、集合级指标继续按自主可变点数结果计算。新增字段同时提供三组逐帧平方 CD。
 
 | 字段 | 生成结果与 GT |
 |---|---|
@@ -129,6 +132,8 @@ python -m radar_diffusion.evaluate \
 ```
 
 EMD 使用作者指定的 PyTorchEMD CUDA 扩展，需按其说明在实际运行环境编译安装。若只放在独立目录，可加 `--mmwaveflow-emd-repo /path/to/PyTorchEMD`，该目录需要包含 `emd.py` 和编译好的 `emd_cuda`。安装为 `PyTorchEMD.emd` 时可以直接自动发现。[原版 PyTorchEMD](https://github.com/daerduoCarey/PyTorchEMD)
+
+训练自动评测对应参数为 `--generation-final-mmwaveflow-emd-repo /path/to/PyTorchEMD` 和 `--generation-final-mmwaveflow-require-emd`。启动训练时会检查 EMD 扩展并打印可用性；默认允许缺少扩展，仍计算 CD，EMD 显式为空并记录原因。启用 require 开关时，缺少扩展会在训练开始前报错。同步后可在服务器执行 `python -m pytest -q tests/test_mmwaveflow_evaluation.py tests/test_evaluation_protocol.py` 验证最终自动接入、批量固定点数生成、种子一致性和原生指标保留。
 
 需要强制完整 CD/EMD 对照时，在上述命令中增加 `--mmwaveflow-require-emd`。扩展不可用时会在评测开始前明确报错。省略此开关时仍可得到 CD 对照，EMD 显式为 null，并记录缺失原因和 `strict_cd_and_emd_available=false`。该扩展在当前加速卡环境的兼容性需要服务器验证。
 
