@@ -6,6 +6,7 @@ import json
 import numpy as np
 import torch
 from torch.utils.data import Subset
+from tqdm import tqdm
 from .data import collate_frames, MODEL_CONDITION_KEYS
 from .evaluation_protocol import (stratified_indices, sample_condition, generation_summary,
                                   condition_seed, to_world, DEFAULT_SEED)
@@ -53,7 +54,8 @@ def generation_validation(model, dataset, device, samples=128, steps=50, seed=DE
 
 def generation_chamfer_validation(model, dataset, device, *, samples=0, steps=50,
                                    seed=DEFAULT_SEED, repeats=1, cohort_seed=DEFAULT_SEED,
-                                   batch_size=8, workers=0, prefetch_factor=2, split='test'):
+                                   batch_size=8, workers=0, prefetch_factor=2, split='test',
+                                   show_progress=False):
     """Select autonomous variable-count D2M generation by full-point squared CD."""
     from .train import _loader, make_generator
 
@@ -67,8 +69,10 @@ def generation_chamfer_validation(model, dataset, device, *, samples=0, steps=50
     was_training = model.training
     model.eval()
     try:
-        with torch.no_grad():
-            for raw in loader:
+        with torch.no_grad(), tqdm(loader, desc=f'{split} generation CD', unit='batch',
+                                   dynamic_ncols=True, position=1, leave=False,
+                                   disable=not show_progress) as progress:
+            for raw in progress:
                 features = raw['features'].to(device, non_blocking=True)
                 geometry = {k: raw[k].to(device, non_blocking=True)
                             for k in MODEL_CONDITION_KEYS if k in raw}
@@ -105,6 +109,8 @@ def generation_chamfer_validation(model, dataset, device, *, samples=0, steps=50
                                          generated_point_count=generated_n, reference_point_count=reference_n,
                                          chamfer_l2_m2=value if generated_n and reference_n else None,
                                          empty_mismatch=bool(generated_n == 0) != bool(reference_n == 0)))
+                progress.set_postfix(frames=f'{len(cohort)}/{len(indices)}',
+                                     generated_max=int(generated_counts.max().item()))
     finally:
         model.train(was_training)
     defined = [row['chamfer_l2_m2'] for row in rows if row['chamfer_l2_m2'] is not None]

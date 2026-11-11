@@ -15,6 +15,7 @@ import shutil
 import sys
 from time import perf_counter
 from dataclasses import asdict
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -120,7 +121,7 @@ def _init_distributed(args) -> dict[str, Any] | None:
         raise ValueError("The nccl backend requires CUDA devices")
     if backend == "gloo" and device.type == "cuda":
         print("Warning: gloo with CUDA tensors is slow; use nccl when available", flush=True)
-    dist.init_process_group(backend=backend)
+    dist.init_process_group(backend=backend, timeout=timedelta(minutes=args.dist_timeout_minutes))
     rank = dist.get_rank()
     actual_world_size = dist.get_world_size()
     if actual_world_size != world_size:
@@ -484,6 +485,8 @@ def _parse_args(argv=None):
                         help="auto, cpu, cuda[:index], mps, or a registered vendor backend")
     parser.add_argument("--dist-backend", default="auto",
                         help="torch.distributed backend: auto, nccl, gloo, or a vendor backend name")
+    parser.add_argument('--dist-timeout-minutes', type=int, default=360,
+                        help='Distributed collective timeout, including rank-0 generation evaluation (default: 360)')
     parser.add_argument("--ddp-find-unused-parameters", action="store_true",
                         help="Enable DDP unused-parameter search when a condition branch is inactive")
     parser.add_argument("--local-rank", "--local_rank", dest="local_rank", type=int,
@@ -547,6 +550,8 @@ def _parse_args(argv=None):
 
 def main(argv=None) -> int:
     args = _parse_args(argv)
+    if args.dist_timeout_minutes < 1:
+        raise ValueError('dist-timeout-minutes must be positive')
     if args.memory_sequences < 1 or args.prefetch_factor < 1:
         raise ValueError('memory-sequences and prefetch-factor must be positive')
     if args.epochs is None and args.steps is None:
@@ -987,6 +992,10 @@ def main(argv=None) -> int:
             _atomic_torch_save(payload,output/'best.pt')
 
     def evaluate_generation():
+        print(f'Starting {args.generation_eval_split} generation evaluation: '
+              f'{len(generation_data) if args.generation_eval_samples == 0 else min(args.generation_eval_samples, len(generation_data))} '
+              f'conditions, {args.generation_eval_steps} sampling steps, '
+              f'{args.generation_eval_repeats} draw(s) each; training waits for completion.', flush=True)
         if args.generation_selection_metric == 'chamfer-l2':
             from .quality import generation_chamfer_validation
             return generation_chamfer_validation(
@@ -995,7 +1004,8 @@ def main(argv=None) -> int:
                 seed=args.generation_eval_seed, repeats=args.generation_eval_repeats,
                 cohort_seed=args.generation_eval_cohort_seed,
                 batch_size=args.validation_batch_size, workers=args.num_workers,
-                prefetch_factor=args.prefetch_factor, split=args.generation_eval_split)
+                prefetch_factor=args.prefetch_factor, split=args.generation_eval_split,
+                show_progress=not args.no_progress)
         from .quality import generation_validation
         return generation_validation(
             validation_model, generation_data, device,
@@ -1190,6 +1200,9 @@ def main(argv=None) -> int:
                     (generation_every and step % generation_every == 0)
                     or (args.generation_eval_each_epoch and train_sampler.batch_in_epoch == 0)))
                 if generation_due:
+                    if is_main and train_sampler.batch_in_epoch == 0:
+                        # Persist the consumed epoch before potentially long generation evaluation.
+                        _atomic_torch_save(make_checkpoint(step), output / 'last.pt')
                     if is_main and generation_data is not None:
                         quality = evaluate_generation()
                         _write_json_line(

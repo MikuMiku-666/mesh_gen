@@ -86,7 +86,7 @@ MMBODY_SPLIT_PROTOCOL=mmwaveflow MMBODY_CONVERSION_METHOD=fit MMBODY_FIT_ITERATI
 bash tools/train_visibility_v4_ddp.sh --surface-points 48 \
   --cache data_cache/mmbody_fit50_mmwaveflow_v4_s48 \
   --output runs/mmbody_fit50_mmwaveflow_v4_s48_cosine \
-  --noise-schedule cosine --dist-backend gloo \
+  --noise-schedule cosine --dist-backend gloo --dist-timeout-minutes 360 \
   --eval-every 0 --generation-eval-every 0 --generation-eval-each-epoch \
   --generation-eval-split test --generation-selection-metric chamfer-l2 \
   --generation-eval-samples 0 --generation-eval-repeats 1 \
@@ -94,6 +94,8 @@ bash tools/train_visibility_v4_ddp.sh --surface-points 48 \
 ```
 
 DDP 入口默认使用两张卡，每卡 batch size 为 64，全局为 128，可用 `BATCH_SIZE` 调整每卡批量。训练已有固定页内存和非阻塞设备传输。`--preload-data` 在训练前把各进程使用的完整序列解码到主机内存，启动时打印 GiB 和耗时。每个 DDP 进程保有一份训练缓存，主进程另预读测试集。初始命令使用零个数据工作进程，避免额外复制驻留数据。测试选模在主卡批量执行，另一张卡在同步点等待。可变点数下，每批实际生成的最大点数会影响评测显存占用，可通过 `--validation-batch-size` 调整。
+
+每轮训练后，完整测试生成评测有独立进度条，显示批次、已处理帧数、生成最大点数和预计剩余时间。训练总进度会在评测期间停留在当前 epoch 末尾。每轮生成评测前先保存 `last.pt`，评测结束后再次更新。分布式同步超时默认 360 分钟，可用 `--dist-timeout-minutes` 调整，以覆盖主卡长时间评测期间其他卡的等待。正在运行的旧进程需要重新启动才会加载这些设置。
 
 按需加载时，`--memory-sequences` 默认只缓存最近 8 个序列，`--num-workers` 启用常驻读取进程，`--prefetch-factor` 指定每个工作进程提前准备的批次数，默认 2。全局随机打乱下，全量预读可以避免序列 LRU 淘汰后的重复磁盘读取。日志和 checkpoint 会记录所用选模协议、随机种子、测试条件列表以及数据加载设置。正式报告应联合查看自主点数生成的分布指标。
 

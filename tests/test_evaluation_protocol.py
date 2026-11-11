@@ -108,6 +108,31 @@ def test_test_selection_runs_at_each_epoch_with_no_validation_split(tmp_path, mo
     assert best['step'] == 4 and best['best_generation_score'] == -1.
 
 
+def test_epoch_checkpoint_is_saved_before_generation_failure(tmp_path, monkeypatch):
+    from test_cli import _write_cache, _TinyConfig, _TinyGenerator
+    from radar_diffusion import model as module, quality
+
+    monkeypatch.setattr(module, 'ModelConfig', _TinyConfig)
+    monkeypatch.setattr(module, 'SingleFrameGenerator', _TinyGenerator)
+    cache, run = tmp_path / 'cache', tmp_path / 'run'
+    _write_cache(cache)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError('generation failed')
+
+    monkeypatch.setattr(quality, 'generation_validation', fail)
+    with pytest.raises(RuntimeError, match='generation failed'):
+        train_main(['--cache', str(cache), '--output', str(run), '--device', 'cpu',
+                    '--width', '8', '--blocks', '1', '--heads', '2', '--inducing', '2',
+                    '--diffusion-steps', '4', '--epochs', '2', '--batch-size', '1',
+                    '--eval-every', '0', '--generation-eval-every', '0',
+                    '--generation-eval-each-epoch', '--generation-eval-split', 'test',
+                    '--generation-eval-steps', '2', '--no-progress'])
+    checkpoint = torch.load(run / 'last.pt', map_location='cpu', weights_only=False)
+    assert checkpoint['step'] == 2
+    assert checkpoint['train_sampler_state']['epoch'] == 1
+
+
 class ToyDataset:
     def __init__(self):
         self.cumulative=[(i+1)*10 for i in range(31)]
