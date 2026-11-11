@@ -30,6 +30,21 @@ from radar_diffusion.data import RadarFrameDataset, collate_frames
 from radar_diffusion.sampling import FullEpochBatchSampler
 from radar_diffusion.evaluation_protocol import DEFAULT_SEED
 
+_V4_LOCAL_DEFAULTS = dict(local_geometry=False, local_neighbors=16,
+                          local_chunk_size=128, local_gate_power=2.0)
+
+
+def checkpoint_model_config(config) -> dict[str, Any]:
+    """Preserve the identity of old schedules and disabled V4 local branches."""
+    values = asdict(config)
+    if values.get('noise_schedule') == 'linear':
+        del values['noise_schedule']
+    if (values.get('architecture') == 'radar_visibility_v4'
+            and all(values.get(k, default) == default for k, default in _V4_LOCAL_DEFAULTS.items())):
+        for key in _V4_LOCAL_DEFAULTS:
+            values.pop(key, None)
+    return values
+
 
 def resolve_device(spec: str) -> torch.device:
     """Resolve auto/cpu/cuda/mps or a registered vendor accelerator."""
@@ -511,6 +526,11 @@ def _parse_args(argv=None):
                    'local-radius-m', 'density-bandwidth-m', 'radial-threshold-mps',
                    'radial-transition-mps'):
         parser.add_argument('--v3-' + option, type=float)
+    parser.add_argument('--v4-local-geometry', action=argparse.BooleanOptionalAction, default=None,
+                        help='Enable noise-gated local point geometry in the V4 denoiser')
+    parser.add_argument('--v4-local-neighbors', type=int)
+    parser.add_argument('--v4-local-chunk-size', type=int)
+    parser.add_argument('--v4-local-gate-power', type=float)
     parser.add_argument('--ema-decay', type=float,
                         help='v2 default .999, legacy default off; 0 disables EMA')
     parser.add_argument('--generation-eval-every', type=int,
@@ -685,6 +705,11 @@ def main(argv=None) -> int:
             if key.startswith('v3_') and value is not None:
                 if saved_architecture not in ('radar_density_v3', 'radar_visibility_v4') or config_values.get(key[3:]) != value:
                     raise ValueError(f'--{key.replace("_", "-")} conflicts with resumed model config')
+        for key, value in vars(args).items():
+            if key.startswith('v4_') and value is not None:
+                field = key[3:]
+                if saved_architecture != 'radar_visibility_v4' or config_values.get(field, _V4_LOCAL_DEFAULTS[field]) != value:
+                    raise ValueError(f'--{key.replace("_", "-")} conflicts with resumed model config')
         if saved_architecture in ('radar_density_v3', 'radar_visibility_v4'):
             if not math.isclose(config_values['xyz_scale'], normalization['xyz_scale'], rel_tol=0, abs_tol=1e-7):
                 raise ValueError('V3 local-density XYZ scale differs from cache normalization')
@@ -738,6 +763,8 @@ def main(argv=None) -> int:
             raise ValueError('--noise-schedule cosine requires V2, V3, or V4')
         v3_options = {key[3:]: value for key, value in vars(args).items()
                       if key.startswith('v3_') and value is not None}
+        v4_options = {key[3:]: value for key, value in vars(args).items()
+                      if key.startswith('v4_') and value is not None}
         if args.architecture in ('v3', 'v4'):
             config_values.update(architecture='radar_density_v3',
                                  xyz_scale=float(normalization['xyz_scale']), **v3_options)
@@ -745,8 +772,11 @@ def main(argv=None) -> int:
             if not index.get('physics'):
                 raise ValueError('V4 requires a prepared visibility training cache')
             config_values['architecture'] = 'radar_visibility_v4'
+            config_values.update(v4_options)
         elif args.architecture != 'v3' and v3_options:
             raise ValueError('V3 options require --architecture v3')
+        if args.architecture != 'v4' and v4_options:
+            raise ValueError('V4 options require --architecture v4')
         model = create_model(config_values).to(device)
         optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
         start_step = 0
@@ -882,10 +912,7 @@ def main(argv=None) -> int:
             print('Final evaluation includes batched fixed-512 comparisons; EMD backend: '
                   + ('available' if final_fixed512.emd is not None else 'unavailable (CD only)'), flush=True)
 
-    model_config = asdict(model.config)
-    if model_config.get('noise_schedule') == 'linear':
-        # Keep existing linear checkpoint identity and loss protocol on resume.
-        del model_config['noise_schedule']
+    model_config = checkpoint_model_config(model.config)
     loss_validation_protocol = dict(version='loss_proxy_v2_fixed_batch',batch_size=args.validation_batch_size,
         seed=args.validation_seed,weight_source='ema' if ema_model is not None else 'online')
     if getattr(getattr(model, 'config', None), 'architecture', None) in ('radar_density_v3', 'radar_visibility_v4'):
@@ -906,6 +933,8 @@ def main(argv=None) -> int:
                     if args.generation_final_mmwaveflow_emd_repo is not None else None,
                 final_mmwaveflow_require_emd=args.generation_final_mmwaveflow_require_emd)
     config_record = {
+        'model_parameter_count': sum(parameter.numel() for parameter in model.parameters()),
+        'trainable_parameter_count': sum(parameter.numel() for parameter in model.parameters() if parameter.requires_grad),
         'loss_validation_protocol': loss_validation_protocol,
         'generation_evaluation_settings': generation_settings,
         'checkpoint_meanings': {'best.pt':('generation champion; same weights as best_generated.pt' if generation_enabled
