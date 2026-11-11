@@ -189,6 +189,12 @@ def _parse_args(argv=None):
                         help="Independent generated samples for each selected frame")
     parser.add_argument("--one-nna-cd", action="store_true",
                         help="Offline paired and unmatched 1-NNA-CD per draw; requires --sample-steps and --max-examples")
+    parser.add_argument('--mmwaveflow-512', action='store_true',
+                        help='Append fixed-512 sampling and generation comparisons using public mmWaveFlow CD/EMD')
+    parser.add_argument('--mmwaveflow-emd-repo', type=Path,
+                        help='Optional checkout containing the official PyTorchEMD emd.py and compiled emd_cuda')
+    parser.add_argument('--mmwaveflow-require-emd', action='store_true',
+                        help='Require the original PyTorchEMD backend instead of reporting EMD unavailable')
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="Generation seed; independent of cohort selection")
     parser.add_argument("--cohort-seed", type=int, default=DEFAULT_SEED, help="Fixed frame selection seed")
     parser.add_argument("--device", default="auto")
@@ -206,6 +212,10 @@ def main(argv=None) -> int:
         raise ValueError("sample-steps must be nonnegative")
     if args.one_nna_cd and (args.sample_steps == 0 or args.max_examples == 0):
         raise ValueError("--one-nna-cd requires positive --sample-steps and --max-examples")
+    if args.mmwaveflow_512 and args.sample_steps == 0:
+        raise ValueError('--mmwaveflow-512 requires positive --sample-steps')
+    if (args.mmwaveflow_require_emd or args.mmwaveflow_emd_repo is not None) and not args.mmwaveflow_512:
+        raise ValueError('mmWaveFlow EMD settings require --mmwaveflow-512')
     device = resolve_device(args.device)
     model, checkpoint, checkpoint_norm = load_model_checkpoint(args.checkpoint, device)
     root = Path(args.cache)
@@ -247,6 +257,14 @@ def main(argv=None) -> int:
     loader = _loader(evaluation_data, args.batch_size, args.num_workers, device)
     manifest = cache_manifest(root, index)
     cap = int(model.config.max_points)
+    fixed512 = None
+    if args.mmwaveflow_512:
+        if cap < 512:
+            raise ValueError('Fixed-512 generation requires checkpoint count support of at least 512')
+        from .mmwaveflow_evaluation import Fixed512Comparison
+        fixed512 = Fixed512Comparison(device, seed=args.seed,
+                                      require_emd=args.mmwaveflow_require_emd,
+                                      emd_repo=args.mmwaveflow_emd_repo)
 
     model.eval()
     count_loss_sum = capped_count_loss_sum = 0.0
@@ -345,6 +363,10 @@ def main(argv=None) -> int:
                             model,batch,i,args.sample_steps,args.seed,sample_id,checkpoint_norm,
                             radar_position,radar_direction)
                         truth, prediction = row['reference_point_count'], row['generated_point_count']
+                        if fixed512 is not None:
+                            fixed512.add(model, batch, i, generated_world=generated_world,
+                                         reference_world=to_world(reference_norm, batch['center'][i], xyz_scale),
+                                         scale=xyz_scale, steps=args.sample_steps, sample_id=sample_id)
                         if architecture in ('radar_density_v3', 'radar_visibility_v4'):
                             from radar_diffusion.density import hard_local_counts
                             anchors = batch['surface_features'][i:i+1, :, :3]
@@ -551,9 +573,17 @@ def main(argv=None) -> int:
         "radar_direction": radar_direction.astype(float).tolist(),
         "xyz_scale_m": xyz_scale,
     }
+    if fixed512 is not None:
+        report['mmwaveflow_fixed512'] = fixed512.report(
+            index, split=args.split, steps=args.sample_steps,
+            selected_conditions=len(selected_indices), cohort_seed=args.cohort_seed)
     console = {k: v for k, v in report.items()
                if k not in {"true_count_histogram", "generated_count_histogram",
-                            "overflow_details_first_25", "spatial_metrics", "generation_validation"}}
+                            "overflow_details_first_25", "spatial_metrics", "generation_validation",
+                            "mmwaveflow_fixed512"}}
+    if fixed512 is not None:
+        console['mmwaveflow_fixed512'] = {k: v for k, v in report['mmwaveflow_fixed512'].items()
+                                         if k not in ('condition_samples', 'protocol')}
     if args.one_nna_cd:
         payload = generated_protocol['one_nna_cd']
         console['one_nna_cd'] = {

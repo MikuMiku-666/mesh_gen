@@ -101,6 +101,37 @@ DDP 入口默认使用两张卡，每卡 batch size 为 64，全局为 128，可
 
 服务器可运行 `python -m pytest -q tests/test_prepare_mmbody.py tests/test_data.py tests/test_evaluation_protocol.py tests/test_training_epochs.py tests/test_distributed_training.py` 验证划分、预读、选模和训练入口。
 
+## 最终评测的固定 512 点附加对照
+
+离线评测可增加 `--mmwaveflow-512`，在原报告旁追加 `mmwaveflow_fixed512` 字段。原有空间、点数、密度、集合级指标继续按自主可变点数结果计算。新增字段同时提供三组逐帧平方 CD。
+
+| 字段 | 生成结果与 GT |
+|---|---|
+| `native_full` | 原生可变点数生成与完整实测 GT |
+| `resampled_native` | 同一原生生成点云与 GT 分别抽样或重复到 512 点 |
+| `fixed512_generation` | 同一模型直接生成 512 点，与相同的 512 点 GT 比较 |
+
+采样复用公开 mmBody 加载器的规则，超过 512 点随机无放回抽取，少于 512 点重复已有点并随机补齐余数。使用局部固定种子，记录每个条件的 GT 指纹。报告包含逐帧均值、公开配置测试 batch size 为 256 时的不等权尾批均值，以及与 `native_full` 的配对 CD 差值。两组 512 点对照另计算原版 `PyTorchEMD.earth_mover_distance(reference, generated, False) / 512`。
+
+```bash
+python -m radar_diffusion.evaluate \
+  --cache data_cache/mmbody_fit50_mmwaveflow_v4_s48 \
+  --checkpoint runs/mmbody_fit50_mmwaveflow_v4_s48_cosine_variable_cd/best_generated.pt \
+  --split test --max-examples 0 --sample-steps 50 --samples-per-condition 1 \
+  --batch-size 8 --device cuda:0 --mmwaveflow-512 \
+  --output runs/mmbody_fit50_mmwaveflow_v4_s48_cosine_variable_cd/test_native_and_512.json
+```
+
+EMD 使用作者指定的 PyTorchEMD CUDA 扩展，需按其说明在实际运行环境编译安装。若只放在独立目录，可加 `--mmwaveflow-emd-repo /path/to/PyTorchEMD`，该目录需要包含 `emd.py` 和编译好的 `emd_cuda`。安装为 `PyTorchEMD.emd` 时可以直接自动发现。[原版 PyTorchEMD](https://github.com/daerduoCarey/PyTorchEMD)
+
+需要强制完整 CD/EMD 对照时，在上述命令中增加 `--mmwaveflow-require-emd`。扩展不可用时会在评测开始前明确报错。省略此开关时仍可得到 CD 对照，EMD 显式为 null，并记录缺失原因和 `strict_cd_and_emd_available=false`。该扩展在当前加速卡环境的兼容性需要服务器验证。
+
+坐标按米计算，GT 与预测共同减去该次采样的 GT 质心，保留预测相对 GT 的位置偏差。CD 使用公开实现的非零 GT 掩码、两个方向平方最近邻均值之和，EMD 使用原版近似运输平方代价除以 512，两者记录为平方米。这里没有对生成云单独做居中，也没有在主指标前插入体素降采样。公开主评测代码直接对解码结果计算指标；README 的 1mm 体素下采样提示涉及生成结果的后续使用。
+
+固定点数和 CD/EMD 实现可以对齐到公开代码。完整论文复现仍有 SMPL 与深度输入、15 帧上下文导致的端点缺失、跨模型坐标约定与原始随机采样序列等差异，因此报告显式记录 `publication_protocol_fully_matched=false`，并列出差异。公开主评测对 GT 输入单独居中，本方法将物理坐标输出变换到同一 GT 坐标框架中比较。报告保留这些坐标语义，避免把位置误差变化当成点数影响。[公开评测代码](https://github.com/suchang-99/mmWaveFlow/blob/main/model/mWGModel.py)
+
+服务器回归命令为 `python -m pytest -q tests/test_mmwaveflow_evaluation.py tests/test_evaluation_protocol.py tests/test_cli.py`。
+
 ## 原采集数据的 V4 准备
 
 本次仅准备训练入口与验收，不启动正式训练。模型是否改善生成分布，需要训练后的留出集、多 seed 对照；缓存与代码验证通过不代表生成质量已改善。
