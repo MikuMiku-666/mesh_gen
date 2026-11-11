@@ -148,12 +148,12 @@ def _parse_metadata(data: Mapping[str, Any]) -> dict[str, Any]:
     checkpoint_step = metadata_integer("checkpoint_step", minimum=0)
     seed = metadata_integer("seed")
     n_samples = metadata_integer("n_samples", minimum=0)
-    if n_samples != 2:
-        raise ValueError("metadata.n_samples must be 2 (generated samples A and B)")
-    generated_labels = raw.get("generated_labels", ["Generated A", "Generated B"])
-    if (not isinstance(generated_labels, (list, tuple)) or len(generated_labels) != 2
+    if n_samples not in (1, 2):
+        raise ValueError("metadata.n_samples must be 1 or 2")
+    generated_labels = raw.get("generated_labels", ["Generated A", "Generated B"][:n_samples])
+    if (not isinstance(generated_labels, (list, tuple)) or len(generated_labels) != n_samples
             or any(not isinstance(label, str) or not label for label in generated_labels)):
-        raise ValueError("metadata.generated_labels must contain two nonempty strings")
+        raise ValueError("metadata.generated_labels must contain one nonempty string per sample")
     radar = _coordinate_array(raw.get("radar_position_m"), "metadata.radar_position_m", (3,))
     return {
         "sequence": sequence,
@@ -201,11 +201,11 @@ def _validate_data(data: Mapping[str, Any]) -> dict[str, Any]:
     generated_points = _coordinate_array(
         data.get("generated_points"), "generated_points", (None, 3)
     )
+    metadata = _parse_metadata(data)
     generated_offsets = _offsets(
-        data.get("generated_offsets"), "generated_offsets", length=frame_count * 2 + 1,
+        data.get("generated_offsets"), "generated_offsets", length=frame_count * metadata['n_samples'] + 1,
         point_count=len(generated_points),
     )
-    metadata = _parse_metadata(data)
     bounds_raw = data.get("bounds_points")
     bounds_points = (_coordinate_array(bounds_raw, "bounds_points", (None, 3))
                      if bounds_raw is not None else np.empty((0, 3)))
@@ -293,7 +293,7 @@ def _geometric_radial_velocities(data: Mapping[str, Any], radius: float | None) 
             continue
         delta_time = timestamps[current] - timestamps[previous]
         velocity = (vertices[current] - vertices[previous]) / delta_time
-        for key, stride, result in (("gt", 1, gt), ("generated", 2, generated)):
+        for key, stride, result in (("gt", 1, gt), ("generated", data['metadata']['n_samples'], generated)):
             offsets = data[f"{key}_offsets"]
             frame_slice = slice(offsets[frame * stride], offsets[(frame + 1) * stride])
             points = data[f"{key}_points"][frame_slice]
@@ -372,15 +372,17 @@ def render_video(
     progress_position: int = 0,
     velocity_comparison_note: str | None = None,
 ) -> dict[str, Any]:
-    """Write a three-panel 3D comparison video and its first-frame preview.
+    """Write a two- or three-panel 3D comparison and first-frame preview.
 
-    The three panels show the same full SMPL surface alongside GT, generated
-    sample A, and generated sample B. All geometry remains in its supplied
+    Panels show the same full SMPL surface alongside GT and one or two generated
+    samples. All geometry remains in its supplied
     absolute world coordinates and uses one shared view range for the sequence.
     """
     if not isinstance(data, Mapping):
         raise ValueError("data must be a mapping of NumPy arrays")
     validated = _validate_data(data)
+    n_samples = validated['metadata']['n_samples']
+    panel_count = n_samples + 1
     if frame_annotations is not None and (len(frame_annotations) != len(validated['frame_indices'])
             or any(not isinstance(s,str) for s in frame_annotations)):
         raise ValueError('frame_annotations must provide one string per frame')
@@ -469,7 +471,7 @@ def render_video(
             figsize=(width / 100.0, height / 100.0), dpi=100, facecolor="white"
         )
         grid = figure.add_gridspec(
-            1, 3, left=0.018, right=0.965 if radial_velocity else 0.995,
+            1, panel_count, left=0.018, right=0.965 if radial_velocity else 0.995,
             bottom=0.105, top=0.835, wspace=0.035,
         )
         axes: list[Any] = []
@@ -486,7 +488,7 @@ def render_video(
         box_aspect = validated["box_aspect"]
         radar = validated["metadata"]["radar_position_m"]
 
-        for panel_index in range(3):
+        for panel_index in range(panel_count):
             axis = figure.add_subplot(grid[0, panel_index], projection="3d")
             axes.append(axis)
             try:
@@ -532,7 +534,8 @@ def render_video(
             axis.set_title("", pad=10, fontsize=11)
 
         header = figure.suptitle("", y=0.965, fontsize=13)
-        legend = "Radar points: dark gray / blue / orange    |    SMPL: translucent gray surface and joints    |    Radar: star"
+        point_legend = 'dark gray / blue' if n_samples == 1 else 'dark gray / blue / orange'
+        legend = f"Radar points: {point_legend}    |    SMPL: translucent gray surface and joints    |    Radar: star"
         if radial_velocity:
             match_label = 'unrestricted nearest vertex' if velocity_radius is None else f'{velocity_radius:g} m match radius'
             legend = f"Gray points: velocity unavailable ({match_label})    |    SMPL: translucent surface and joints    |    Radar: star"
@@ -561,35 +564,24 @@ def render_video(
         def draw_frame(frame_number: int) -> np.ndarray:
             gt_start = int(validated["gt_offsets"][frame_number])
             gt_end = int(validated["gt_offsets"][frame_number + 1])
-            sample_a = frame_number * 2
-            sample_b = sample_a + 1
             generated_offsets = validated["generated_offsets"]
-            a_start, a_end = int(generated_offsets[sample_a]), int(generated_offsets[sample_a + 1])
-            b_start, b_end = int(generated_offsets[sample_b]), int(generated_offsets[sample_b + 1])
-            clouds = (
-                validated["gt_points"][gt_start:gt_end],
-                validated["generated_points"][a_start:a_end],
-                validated["generated_points"][b_start:b_end],
-            )
+            slices = [slice(int(generated_offsets[frame_number*n_samples+s]),
+                            int(generated_offsets[frame_number*n_samples+s+1]))
+                      for s in range(n_samples)]
+            clouds = [validated['gt_points'][gt_start:gt_end]] + [
+                validated['generated_points'][s] for s in slices]
             frame_vertices = validated["vertices"][frame_number]
             frame_mesh = frame_vertices[validated["faces"]]
             frame_bones = validated["joints"][frame_number][_BONE_EDGES]
-            meshes[0].set_verts(frame_mesh)
-            bones[0].set_segments(frame_bones)
-            meshes[1].set_verts(frame_mesh)
-            bones[1].set_segments(frame_bones)
-            meshes[2].set_verts(frame_mesh)
-            bones[2].set_segments(frame_bones)
+            for mesh, bone in zip(meshes, bones):
+                mesh.set_verts(frame_mesh)
+                bone.set_segments(frame_bones)
             counts = [len(cloud) for cloud in clouds]
             generated_labels = validated["metadata"]["generated_labels"]
-            panel_labels = (
-                f"GT | N = {counts[0]}",
-                f"{generated_labels[0]} | N = {counts[1]}",
-                f"{generated_labels[1]} | N = {counts[2]}",
-            )
+            panel_labels = [f"GT | N = {counts[0]}"] + [
+                f"{label} | N = {count}" for label, count in zip(generated_labels, counts[1:])]
             if radial_velocity:
-                velocities = (gt_velocity[gt_start:gt_end], generated_velocity[a_start:a_end],
-                              generated_velocity[b_start:b_end])
+                velocities = [gt_velocity[gt_start:gt_end]] + [generated_velocity[s] for s in slices]
                 sources = ("CSV V" if gt_csv_velocity is not None else "SMPL V", "SMPL V", "SMPL V")
                 if velocity_sources is not None:
                     sources = velocity_sources
