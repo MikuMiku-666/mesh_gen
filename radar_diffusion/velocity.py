@@ -110,11 +110,11 @@ class VelocityBranch(nn.Module):
         return torch.where(mask, (mean + scale * noise) * self.config.velocity_scale, 0.)
 
 
-def load_velocity_branch(path, xyz_checkpoint, device):
+def load_velocity_branch(path, xyz_checkpoint, device, *, require_xyz_match=True):
     payload = load_checkpoint_file(path)
     if payload.get('format') != 'conditional_velocity_v1':
         raise ValueError('Unsupported velocity checkpoint')
-    if payload['xyz_checkpoint_sha256'] != file_digest(xyz_checkpoint):
+    if require_xyz_match and payload['xyz_checkpoint_sha256'] != file_digest(xyz_checkpoint):
         raise ValueError('Velocity branch was trained with a different XYZ checkpoint')
     branch = VelocityBranch(VelocityConfig(**payload['velocity_config'])).to(device)
     branch.load_state_dict(payload['velocity_state_dict'])

@@ -14,7 +14,10 @@ from radar_diffusion.geometry import SMPLGeometry
 from radar_diffusion.model_v2 import ModelConfigV2,SingleFrameGeneratorV2
 from radar_diffusion.prepare import prepare_cache
 from radar_diffusion.prepare_v2 import augment_cache
-from radar_diffusion.video_render import (VELOCITY_NEAR_ZERO_COLOR, VELOCITY_PALETTE,
+from radar_diffusion.video_render import (VELOCITY_GREEN_NEAR_ZERO_COLOR,
+                                           VELOCITY_GREEN_PALETTE,
+                                           VELOCITY_GREEN_PALETTE_NAME,
+                                           VELOCITY_NEAR_ZERO_COLOR, VELOCITY_PALETTE,
                                            VELOCITY_PALETTE_NAME, render_video, resolve_ffmpeg,
                                            _validate_data)
 from tools.render_sequence_video import select_clip,main
@@ -44,6 +47,16 @@ def test_velocity_palette_uses_black_for_low_speed():
     assert VELOCITY_NEAR_ZERO_COLOR=='#000000'
     np.testing.assert_allclose(palette(.5)[:3],to_rgb(VELOCITY_NEAR_ZERO_COLOR),atol=1e-6)
     assert stops[.44]==stops[.56]==VELOCITY_NEAR_ZERO_COLOR
+    assert stops[0.]=='#1168b5' and stops[1.]=='#d32f28'
+
+
+def test_velocity_green_palette_uses_light_green_for_low_speed():
+    from matplotlib.colors import LinearSegmentedColormap, to_rgb
+    palette=LinearSegmentedColormap.from_list(VELOCITY_GREEN_PALETTE_NAME,VELOCITY_GREEN_PALETTE,N=257)
+    stops=dict(VELOCITY_GREEN_PALETTE)
+    assert VELOCITY_GREEN_NEAR_ZERO_COLOR=='#b7f0b1'
+    np.testing.assert_allclose(palette(.5)[:3],to_rgb(VELOCITY_GREEN_NEAR_ZERO_COLOR),atol=1e-6)
+    assert stops[.44]==stops[.56]==VELOCITY_GREEN_NEAR_ZERO_COLOR
     assert stops[0.]=='#1168b5' and stops[1.]=='#d32f28'
 
 

@@ -19,9 +19,45 @@ from radar_diffusion.train import load_model_checkpoint,model_geometry_kwargs,re
 from radar_diffusion.velocity import file_digest,load_velocity_branch
 from radar_diffusion.evaluation_protocol import condition_seed
 from radar_diffusion.metrics import evaluate_cloud_pair,summarize_metric_rows,CHAMFER_TAIL_KEYS,REFERENCE_DENSITY_KEYS
-from radar_diffusion.video_render import render_video,resolve_ffmpeg,_validate_data
+from radar_diffusion.video_render import (render_video,resolve_ffmpeg,_validate_data,
+                                          VELOCITY_GREEN_DARK_PALETTE_NAME,
+                                          VELOCITY_GREEN_PALETTE_NAME, VELOCITY_PALETTE_NAME)
 from tools.render_sequence_video import pack_clouds,select_saved_frames,select_clip,predict_velocity
 from tools.visualize_generation import _validate_checkpoint_cache
+
+
+def nearest_vertex_distance(points, vertices):
+    from scipy.spatial import cKDTree
+    values = np.asarray(points, dtype=np.float64)
+    if not len(values):
+        return np.empty(0, dtype=np.float64)
+    return cKDTree(np.asarray(vertices, dtype=np.float64)).query(values)[0]
+
+
+def geometric_velocity_pair(data, frame, raw, projected, radar):
+    """Unrestricted nearest-SMPL-vertex velocity and distance; no training."""
+    from radar_diffusion.geometric_velocity import nearest_radial_velocity
+
+    vertices = np.asarray(data['smpl_vertices'])
+    timestamps = np.asarray(data['timestamps'])
+    frame_ids = np.asarray(data['frame_indices'])
+    previous, current = max(0, frame - 1), max(1, frame)
+    empty = [np.full(len(values), np.nan) for values in (raw, projected)]
+    empty_distance = [np.full(len(values), np.nan) for values in (raw, projected)]
+    if frame_ids[current] - frame_ids[previous] != 1:
+        return empty, empty_distance
+    delta_time = float(timestamps[current] - timestamps[previous])
+    if not np.isfinite(delta_time) or delta_time <= 0:
+        return empty, empty_distance
+    velocity = (vertices[current] - vertices[previous]) / delta_time
+    result, distances = [], []
+    for values in (raw, projected):
+        predicted = nearest_radial_velocity(
+            values, vertices[current], velocity, np.asarray(radar, dtype=np.float64),
+            max_distance_m=None, positive_direction='toward')
+        result.append(predicted['velocity'])
+        distances.append(nearest_vertex_distance(values, vertices[current]))
+    return result, distances
 
 
 def main(argv=None):
@@ -32,8 +68,16 @@ def main(argv=None):
     p.add_argument('--origin',type=float,nargs=3,help='Scene origin in final CSV coordinates; overrides profile')
     p.add_argument('--occupancy-bank',help='Train-only relative motif NPZ; enables correlated occupancy resampling')
     p.add_argument('--resample-max-move',type=float,default=.12,help='Maximum assignment move for accepted multi-point motifs')
-    p.add_argument('--velocity-source',choices=('recompute','preserve'),default='recompute')
+    p.add_argument('--velocity-source',choices=('recompute','preserve','geometric','hybrid'),default='recompute',
+                   help='recompute: learned; geometric: unrestricted nearest SMPL vertex; hybrid: near geometric, far learned')
+    p.add_argument('--hybrid-radius',type=float,default=.15,
+                   help='Hybrid near/far threshold in meters (default .15)')
     p.add_argument('--cache');p.add_argument('--xyz-checkpoint');p.add_argument('--velocity-checkpoint')
+    p.add_argument('--allow-velocity-parent-mismatch',action='store_true',
+                   help='Allow a V4 XYZ checkpoint with a V3-trained velocity branch; qualitative only')
+    p.add_argument('--velocity-palette',choices=(VELOCITY_PALETTE_NAME,VELOCITY_GREEN_PALETTE_NAME,
+                                                 VELOCITY_GREEN_DARK_PALETTE_NAME),
+                   default=VELOCITY_PALETTE_NAME)
     p.add_argument('--velocity-output',choices=('mean','sample'),default='mean')
     p.add_argument('--quantize-v',action='store_true',help='Apply Doppler quantization to projected panel only')
     p.add_argument('--source-panel',type=int,choices=(0,1),default=1,
@@ -47,8 +91,12 @@ def main(argv=None):
     a=p.parse_args(argv)
     if (a.frames is not None and a.frames<1) or a.cpu_threads<1:p.error('Frames/threads must be positive')
     if not np.isfinite(a.velocity_limit) or a.velocity_limit<=0:p.error('Invalid velocity color limit')
-    if a.velocity_source=='recompute' and not all((a.cache,a.xyz_checkpoint,a.velocity_checkpoint)):
-        p.error('recompute requires cache, xyz-checkpoint, velocity-checkpoint')
+    if a.velocity_source in ('recompute','hybrid') and not all((a.cache,a.xyz_checkpoint,a.velocity_checkpoint)):
+        p.error(f'{a.velocity_source} requires cache, xyz-checkpoint, velocity-checkpoint')
+    if a.velocity_source=='geometric' and a.velocity_checkpoint:
+        p.error('geometric velocity does not use --velocity-checkpoint')
+    if not np.isfinite(a.hybrid_radius) or a.hybrid_radius<=0:
+        p.error('hybrid-radius must be positive')
     output=Path(a.output)
     if output.suffix.lower()!='.mp4':p.error('Output must end in .mp4')
     if any(output.with_suffix(s).exists() for s in ('.mp4','.npz','.json','.preview.png')):
@@ -68,11 +116,12 @@ def main(argv=None):
         trained={r['sequence'] for r in bank.metadata.get('accepted_frames',[])}
         if original['split'] in ('val','test') and original['sequence'] in trained:
             raise ValueError('Target held-out sequence was used in the occupancy bank')
-    device=resolve_device(a.device);model=branch=None;indices=None;loaded_hash=None
-    if a.velocity_source=='recompute':
+    device=resolve_device(a.device);model=branch=None;indices=None;loaded_hash=None;vp=None
+    if a.velocity_source in ('recompute','hybrid'):
         loaded_hash=file_digest(a.velocity_checkpoint)
         model,cp,norm=load_model_checkpoint(a.xyz_checkpoint,device)
-        branch,vp=load_velocity_branch(a.velocity_checkpoint,a.xyz_checkpoint,device)
+        branch,vp=load_velocity_branch(a.velocity_checkpoint,a.xyz_checkpoint,device,
+                                       require_xyz_match=not a.allow_velocity_parent_mismatch)
         if file_digest(a.velocity_checkpoint)!=loaded_hash:raise ValueError('V checkpoint changed while loading')
         if original.get('xyz_checkpoint_sha256')!=file_digest(a.xyz_checkpoint):
             raise ValueError('Source XYZ checkpoint differs from the saved archive')
@@ -84,6 +133,7 @@ def main(argv=None):
     spatial={'raw':[],'projected':[]}
     if bank:spatial['projection_only']=[]
     occupancy=[];resampling=[];occupancy_rows={'projection_only':[],'resampled':[]}
+    hybrid_near=hybrid_far=0
     for i in tqdm(range(len(data['frame_indices'])),desc='Project saved XYZ + predict V',unit='frame',
                   position=a.progress_position,dynamic_ncols=True):
         slot=2*i+a.source_panel;lo,hi=data['generated_offsets'][slot:slot+2]
@@ -119,8 +169,20 @@ def main(argv=None):
                 seed=condition_seed(a.seed,f"{original['sequence']}:{item['frame_index']}:grid-V",0)
                 pair.append(predict_velocity(branch,torch.from_numpy(relative).to(device),encoded,
                                              batch['surface_features'],device,seed,a.velocity_output))
+        elif a.velocity_source=='geometric':
+            pair,_=geometric_velocity_pair(data,i,raw,projected,original['radar_position_m'])
         else:
             pair=[data['generated_velocity_toward_mps'][lo:hi].copy() for _ in range(2)]
+        if a.velocity_source=='hybrid':
+            geo_pair,geo_distance=geometric_velocity_pair(
+                data,i,raw,projected,original['radar_position_m'])
+            hybrid=[]
+            for learned,geometric,distance in zip(pair,geo_pair,geo_distance):
+                near=(np.isfinite(distance) & (distance<=a.hybrid_radius)
+                      & np.isfinite(geometric))
+                hybrid.append(np.where(near,geometric,learned))
+                hybrid_near+=int(near.sum());hybrid_far+=int((~near).sum())
+            pair=hybrid
         if a.quantize_v:pair[1]=grid.quantize_velocity(pair[1])
         clouds.extend((raw,projected));velocities.extend(pair)
         shifts.extend(result['displacement_m'].tolist())
@@ -141,8 +203,26 @@ def main(argv=None):
         'grid_sampling_seed':a.seed,
         'model_condition_radar_position_m':original['radar_position_m'],
         'radar_position_m':list(grid.config.origin_csv_m),'velocity_source':a.velocity_source,
-        'grid_velocity_output':a.velocity_output if branch else 'preserved source V',
+        'grid_velocity_output':('hybrid: near geometric, far learned'
+            if a.velocity_source=='hybrid' else
+            (a.velocity_output if branch else
+             ('geometric nearest vertex (unrestricted)' if a.velocity_source=='geometric'
+              else 'preserved source V'))),
         'grid_velocity_checkpoint_sha256':loaded_hash,'grid_velocity_epoch':vp['epoch'] if branch else None,
+        'velocity_parent_mismatch':bool(a.allow_velocity_parent_mismatch),
+        'velocity_parent_xyz_sha256':vp.get('xyz_checkpoint_sha256') if vp else None,
+        'xyz_checkpoint_sha256':file_digest(a.xyz_checkpoint) if branch else original.get('xyz_checkpoint_sha256'),
+        'geometric_velocity_radius_m':None,
+        'geometric_velocity_radar_position_m':(original.get('radar_position_m')
+            if a.velocity_source in ('geometric','hybrid') else None),
+        'geometric_velocity_source':('full SMPL mesh vertices, frame difference'
+            if a.velocity_source in ('geometric','hybrid') else None),
+        'hybrid_radius_m':a.hybrid_radius if a.velocity_source=='hybrid' else None,
+        'hybrid_near_points':hybrid_near if a.velocity_source=='hybrid' else None,
+        'hybrid_far_points':hybrid_far if a.velocity_source=='hybrid' else None,
+        'hybrid_near_fraction':(hybrid_near/(hybrid_near+hybrid_far)
+            if a.velocity_source=='hybrid' and (hybrid_near+hybrid_far) else None),
+        'velocity_palette':a.velocity_palette,
         'quantize_v':a.quantize_v,'grid_experiment':'Same raw XYZ; no diffusion rerun, no dropping, merging or jitter'}
     if bank:
         meta.update(generated_labels=['Raw generated XYZ','Occupancy resampled XYZ'],
@@ -153,13 +233,29 @@ def main(argv=None):
         generated_velocity_toward_mps=np.concatenate(velocities),metadata=np.asarray(json.dumps(meta)))
     output.parent.mkdir(parents=True,exist_ok=True)
     with output.with_suffix('.npz').open('xb') as stream:np.savez_compressed(stream,**saved)
-    mode=a.velocity_output if branch else 'preserved'
+    if a.velocity_source=='hybrid':
+        sources=('Measured V','Hybrid V','Grid + hybrid V')
+        note=(f'GT measured V | raw generated XYZ + hybrid V (<= {a.hybrid_radius:g} m geometric, '
+              f'far learned) | occupancy resampled XYZ + same hybrid V; V3 branch on V4, qualitative')
+    elif branch:
+        mode=a.velocity_output
+        sources=('Measured V',f'Learned {mode} V',f'Grid + {mode} V')
+        note=('GT | raw generated XYZ | correlated occupancy resampling; fixed N, train-only motifs'
+              if bank else 'GT | same raw generated XYZ | sampling-grid projected XYZ; no pointwise GT V labels for generated points')
+    elif a.velocity_source=='geometric':
+        sources=('Measured V','Geometric V','Grid + geometric V')
+        note=('GT measured V | raw generated XYZ + unrestricted nearest-vertex geometric V | '
+              'occupancy resampled XYZ + same geometric V; no training')
+    else:
+        sources=('Measured V','Preserved V','Grid + preserved V')
+        note=('GT | raw generated XYZ | correlated occupancy resampling; fixed N, train-only motifs'
+              if bank else 'GT | same raw generated XYZ | sampling-grid projected XYZ; preserved source V')
     result=render_video(saved,output,radial_velocity=True,gt_csv_velocity=saved['gt_velocity_toward_mps'],
         gt_csv_sign='toward',predicted_velocity_toward_mps=saved['generated_velocity_toward_mps'],
-        velocity_sources=('Measured V',f'Learned {mode} V',f'Grid + {mode} V'),velocity_limit_mps=a.velocity_limit,
+        velocity_sources=sources,velocity_limit_mps=a.velocity_limit,
+        velocity_palette=a.velocity_palette,
         fps=a.fps,width=a.width,height=a.height,ffmpeg=encoder,frame_annotations=captions,progress_position=a.progress_position,
-        velocity_comparison_note=('GT | raw generated XYZ | correlated occupancy resampling; fixed N, train-only motifs'
-            if bank else 'GT | same raw generated XYZ | sampling-grid projected XYZ; no pointwise GT V labels for generated points'))
+        velocity_comparison_note=note)
     def stats(x):
         return dict(mean=float(np.mean(x)),p95=float(np.percentile(x,95)),maximum=float(np.max(x))) if len(x) else None
     summary=dict(projection_displacement_m=stats(shifts),gt_grid_residual_m=stats(gt_shifts),

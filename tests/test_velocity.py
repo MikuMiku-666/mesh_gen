@@ -242,3 +242,6 @@ def test_train_resume_evaluate_and_xyzv_sample(tmp_path,monkeypatch):
     other.write_bytes(b'another XYZ model')
     with pytest.raises(ValueError, match='different XYZ checkpoint'):
         load_velocity_branch(run/'best.pt', other, torch.device('cpu'))
+    branch, payload = load_velocity_branch(run/'best.pt', other, torch.device('cpu'),
+                                           require_xyz_match=False)
+    assert branch is not None and payload['format']=='conditional_velocity_v1'

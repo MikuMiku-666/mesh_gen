@@ -12,6 +12,8 @@ from tqdm import tqdm
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from tools.render_sequence_batch import digest,run_logged,save
 from tools.build_velocity_gallery import build_gallery
+from radar_diffusion.video_render import (VELOCITY_GREEN_DARK_PALETTE_NAME,
+                                          VELOCITY_GREEN_PALETTE_NAME, VELOCITY_PALETTE_NAME)
 
 
 def main(argv=None):
@@ -21,9 +23,15 @@ def main(argv=None):
     p.add_argument('--grid-profile',choices=('debug-current','training-audit'),default='training-audit')
     p.add_argument('--origin',type=float,nargs=3)
     p.add_argument('--frames',type=int,default=250);p.add_argument('--seed',type=int,default=20261108)
+    p.add_argument('--fps',type=float,help='Playback FPS; default derives from timestamps')
     p.add_argument('--device',default='cuda:1');p.add_argument('--resample-max-move',type=float,default=.12)
     p.add_argument('--velocity-output',choices=('mean','sample'),default='mean')
     p.add_argument('--velocity-limit',type=float,default=2.)
+    p.add_argument('--allow-velocity-parent-mismatch',action='store_true',
+                   help='Allow a V4 XYZ checkpoint with a V3-trained velocity branch; qualitative only')
+    p.add_argument('--velocity-palette',choices=(VELOCITY_PALETTE_NAME,VELOCITY_GREEN_PALETTE_NAME,
+                                                 VELOCITY_GREEN_DARK_PALETTE_NAME),
+                   default=VELOCITY_PALETTE_NAME)
     p.add_argument('--actions',nargs='+',help='Optional subset; otherwise all saved actions')
     p.add_argument('--workers',type=int,default=10,help='Concurrent isolated video processes')
     p.add_argument('--cpu-threads',type=int,default=2,help='CPU compute threads per video process')
@@ -79,7 +87,12 @@ def main(argv=None):
                 '--velocity-source','recompute','--velocity-output',a.velocity_output,
                 '--resample-max-move',str(a.resample_max_move),'--frames',str(a.frames),
                 '--seed',str(a.seed),'--device',a.device,'--velocity-limit',str(a.velocity_limit),
+                '--velocity-palette',a.velocity_palette,
                 '--progress-position','1','--cpu-threads',str(a.cpu_threads)]
+            if a.fps is not None:
+                command+=['--fps',str(a.fps)]
+            if a.allow_velocity_parent_mismatch:
+                command.append('--allow-velocity-parent-mismatch')
             if a.origin is not None:command+=['--origin',*map(str,a.origin)]
             update(c,status='running',error=None)
             tqdm.write(c['action']+' | '+c['sequence']);started=time.monotonic()

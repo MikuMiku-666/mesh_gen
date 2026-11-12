@@ -28,7 +28,7 @@ def digest(path):
     return value.hexdigest()
 
 
-def plan_clips(cache, index, split, length, one_per_action=False, priorities=()):
+def plan_clips(cache, index, split, length, one_per_action=False, priorities=(), actions=()):
     clips, skipped = [], []
     splits = ('val','test') if split == 'heldout' else (split,)
     sequence_splits = {name:part for part in splits for name in index['splits'][part]}
@@ -42,6 +42,9 @@ def plan_clips(cache, index, split, length, one_per_action=False, priorities=())
         action=name.split('_move_',1)[1].rsplit('_',1)[0]
         clips.append(dict(sequence=name,action=action,split=sequence_splits[name],**interval,
             output=f'{name}_{interval["start_frame"]}_{interval["end_frame"]}.mp4',status='pending'))
+    if actions:
+        wanted=set(actions)
+        clips=[clip for clip in clips if clip['action'] in wanted]
     if one_per_action:
         chosen={}
         for clip in sorted(clips,key=lambda c:(-c['pose_motion_score'],c['sequence'])):
@@ -125,9 +128,12 @@ def main(argv=None):
     device_args.add_argument('--devices', nargs='+', help='Distribute concurrent sequences across these devices')
     p.add_argument('--workers', type=int, default=1, help='Concurrent video processes; size to available GPU memory')
     p.add_argument('--velocity-checkpoint',help='Three-panel learned-V comparison for every clip')
+    p.add_argument('--allow-velocity-parent-mismatch',action='store_true',
+                   help='Allow a V4 XYZ checkpoint with a V3-trained velocity branch; qualitative only')
     p.add_argument('--velocity-output',choices=('mean','sample'),default='mean')
     p.add_argument('--velocity-limit',type=float,default=2.)
     p.add_argument('--ffmpeg',help='Optional ffmpeg executable path')
+    p.add_argument('--actions',nargs='+',help='Only render these action names')
     p.add_argument('--one-per-action',action='store_true',help='Choose one eligible active clip per action')
     p.add_argument('--prioritize-actions',nargs='+',default=['jumpjack','walking','boxing'])
     p.add_argument('--plan-only', action='store_true')
@@ -169,6 +175,10 @@ def main(argv=None):
             velocity_checkpoint_sha256=digest(args.velocity_checkpoint),
             xyz_checkpoint_sha256=digest(args.checkpoint),
             cache_index_sha256=digest(Path(args.cache)/'index.json'))
+    if args.actions:
+        settings['actions']=list(args.actions)
+    if args.allow_velocity_parent_mismatch:
+        settings['allow_velocity_parent_mismatch']=True
     if manifest_path.exists():
         manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
         if manifest['settings'] != settings:
@@ -190,7 +200,8 @@ def main(argv=None):
                     right = (other_cache/other['sequences'][name]['file']).resolve()
                     if left!=right:
                         raise ValueError(f'The 48- and 96-anchor caches use different radar files for {name}')
-        clips,skipped=plan_clips(cache,index,args.split,args.frames,args.one_per_action,args.prioritize_actions)
+        clips,skipped=plan_clips(cache,index,args.split,args.frames,args.one_per_action,
+                                 args.prioritize_actions,tuple(args.actions or ()))
         if not clips:raise ValueError('No eligible continuous clips in this split')
         manifest = dict(settings=settings,
                         selection='Maximum summed SMPL rotation change in a continuous window; earliest tie. '
@@ -198,6 +209,9 @@ def main(argv=None):
                         skipped=skipped,clips=clips)
         save(manifest_path, manifest)
     clips = manifest['clips']
+    if args.actions:
+        missing=sorted(set(args.actions)-{c['action'] for c in clips})
+        if missing:raise ValueError(f'Requested actions not found: {missing}')
     print(f'{len(clips)} clips, {len({c["action"] for c in clips})} actions', flush=True)
     print('Action order: '+', '.join(dict.fromkeys(c['action'] for c in clips)),flush=True)
     if manifest.get('skipped'):
@@ -244,6 +258,7 @@ def main(argv=None):
                         metadata.get('velocity_checkpoint_sha256')==settings['velocity_checkpoint_sha256']
                         and metadata.get('xyz_checkpoint_sha256')==settings['xyz_checkpoint_sha256']
                         and metadata.get('velocity_output')==args.velocity_output
+                        and metadata.get('velocity_parent_mismatch')==args.allow_velocity_parent_mismatch
                         and metadata.get('radial_velocity_coloring',{}).get('shared_color_limit_mps')==args.velocity_limit))):
                 with lock:
                     clip['status'] = 'complete'
@@ -270,6 +285,8 @@ def main(argv=None):
                     persist()
                 return
             command+=['--velocity-limit',str(args.velocity_limit)]
+            if args.allow_velocity_parent_mismatch:
+                command.append('--allow-velocity-parent-mismatch')
         command+=['--progress-position','1']
         if output.with_suffix('.npz').exists():
             if args.compare_checkpoint:

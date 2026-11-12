@@ -178,11 +178,14 @@ def collect_clip(args):
     if args.steps<1 or args.steps>model.config.diffusion_steps:
         raise ValueError('--steps must be between 1 and the model diffusion schedule length')
     velocity_checkpoint = getattr(args, 'velocity_checkpoint', None)
+    allow_velocity_parent_mismatch = bool(getattr(args, 'allow_velocity_parent_mismatch', False))
     velocity_digest = file_digest(velocity_checkpoint) if velocity_checkpoint else None
     dataset=RadarFrameDataset(args.cache,args.split,include_velocity=bool(velocity_checkpoint))
     scale,radar,direction,_=_validate_checkpoint_cache(model,checkpoint,norm,dataset.index)
-    branch, velocity_payload = (load_velocity_branch(velocity_checkpoint,args.checkpoint,device)
-                               if velocity_checkpoint else (None,None))
+    branch, velocity_payload = (load_velocity_branch(
+        velocity_checkpoint,args.checkpoint,device,
+        require_xyz_match=not allow_velocity_parent_mismatch)
+        if velocity_checkpoint else (None,None))
     if velocity_checkpoint and file_digest(velocity_checkpoint) != velocity_digest:
         raise ValueError('Velocity checkpoint changed while loading; retry with a saved epoch copy')
     indices,rows,times=select_clip(dataset,args.sequence,args.start_frame,args.frames)
@@ -303,6 +306,8 @@ def collect_clip(args):
             velocity_checkpoint=str(velocity_checkpoint),velocity_epoch=velocity_payload['epoch'],
             velocity_checkpoint_sha256=velocity_digest,velocity_config=velocity_payload['velocity_config'],
             velocity_output=args.velocity_output, xyz_checkpoint_sha256=file_digest(args.checkpoint),
+            velocity_parent_mismatch=allow_velocity_parent_mismatch,
+            velocity_parent_xyz_sha256=velocity_payload.get('xyz_checkpoint_sha256'),
             velocity_display='physical m/s; positive toward radar; measured labels kept out of prediction')
         velocity_arrays=dict(gt_velocity_toward_mps=np.concatenate(measured_v),
                              generated_velocity_toward_mps=np.concatenate(predicted_v))
@@ -326,6 +331,8 @@ def main(argv=None):
     p.add_argument('--comparison-rho',type=float,help='Select an AR(1) mode from a temporal gallery NPZ')
     p.add_argument('--radial-velocity',action='store_true',help='Color each point by SMPL radial velocity')
     p.add_argument('--velocity-checkpoint',help='Learned V comparison: measured GT / learned V on GT XYZ / learned V on generated XYZ')
+    p.add_argument('--allow-velocity-parent-mismatch',action='store_true',
+                   help='Allow a V4 XYZ checkpoint with a V3-trained velocity branch; qualitative only')
     p.add_argument('--velocity-output',choices=('mean','sample'),default='mean',
                    help='Conditional mean for pointwise diagnosis, or sampled V for generation inspection')
     p.add_argument('--velocity-limit',type=float,default=2.,help='Shared +/- m/s color limit; values are not clipped')
