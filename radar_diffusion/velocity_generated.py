@@ -112,6 +112,9 @@ def collate_mixed_velocity(items):
     for i, item in enumerate(items):
         points[i, :counts[i]] = item['generated_points']
     batch.update(generated_points=points, generated_mask=torch.arange(size)[None] < counts[:, None])
+    batch['sample_valid'] = torch.tensor([item.get('sample_valid', True) for item in items], dtype=torch.bool)
+    batch['mask'] &= batch['sample_valid'][:, None]
+    batch['generated_mask'] &= batch['sample_valid'][:, None]
     return batch
 
 

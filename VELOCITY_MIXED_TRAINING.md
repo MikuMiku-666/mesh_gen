@@ -1,5 +1,61 @@
 # GT 与预生成点混合的速度分支训练
 
+## 双卡入口（当前推荐）
+
+生成和训练均支持 `torchrun --standalone --nproc-per-node=2`。原 `python` 单卡入口仍可用。
+先同步代码，在tmux终端执行：
+
+```bash
+cd /mnt/data/lzy/workspace/mesh_gen
+conda activate PT
+bash tools/run_velocity_mixed_dual.sh check
+bash tools/run_velocity_mixed_dual.sh smoke
+bash tools/run_velocity_mixed_dual.sh all
+```
+
+`check`运行合成CPU/Gloo两进程回归及原专项；`smoke`在两张真实卡上生成128个train/32个val条件、每条件2套，
+并从头训练1轮，产物在独立的 `_smoke` 目录。检查真实CUDA/NCCL闭环后再运行`all`。
+smoke训练使用每卡32；生成阶段按序列划分，短序列的所选条件不足32时会自然形成小批，
+因此smoke不保证覆盖全量预生成batch32的峰值显存。
+这些检查需用户在服务器执行，本地未代跑。
+
+`all`先预生成全部218930个train条件＋512个val条件、每条件3套，再从头训练速度分支10轮。
+使用显式卡号0、1，覆盖旧tmux环境里的`CUDA_VISIBLE_DEVICES=0`；如需改卡用`VELOCITY_GPUS=1,2 bash ...`。
+脚本提供`prepare`和`train`分步入口，日志同时输出终端及`runs/velocity_mixed_dual_logs/`。
+任一阶段失败都会停止后续阶段。
+
+- 全量缓存：`data_cache/v4_cosine_velocity_pool_full_d3_ddp_b32_v2`
+- 全量权重：`runs/v4_cosine_velocity_mixed_scratch_full_d3_k4_ddp_b32_v2/{best,last}.pt`
+- 生成 `--batch-size 32` 是**每卡32条件**；分配整条序列以保持同序列batch边界和随机seed不变。
+- 训练 `--batch-size 64` 是**全局64/每卡32**；不传此参数时默认每卡32（单卡32、双卡64）。
+  新采样器精确划分全局批次，不重复真实样本、不丢最后小批次。
+  某卡末批没有样本时只使用掩码哑样本保持DDP同步，该哑样本不进入损失或统计。
+- 每个rank按实际有效帧数量缩放损失，使DDP平均梯度对应全局有效帧均值；即使某卡没有有效监督也参与同步。
+- 混合验证按rank无重复分片，汇总计数与误差总和后再求均值。原真实点固定验证仅主卡执行并广播结果，保留原有口径。
+- 只有rank0保存epoch日志、best/last；导出仍可读取`conditional_velocity_v1`，权重键不带DDP前缀。
+- 两卡各自预加载参考数据与生成缓存，CPU内存约为单卡进程的两倍；XYZ主干各卡冻结，训练仅更新速度分支。
+- 生成进度按完整序列保存，rank各写自己的完成记录/进度；全部完成后rank0校验分片并合并最终index。
+  中断后同代码同参数`--resume`可用不同卡数续建，world size不影响生成identity；不能并发启动两套独立launcher写同一池。
+- **旧版生成代码的identity不兼容新版，请使用上述新输出根。**旧数据/训练进程不自动迁移或停止。
+  新版单/双卡可以使用同一个已经完成的新版pool。训练卡数记入identity，更换卡数需新训练根＋权重初始化。
+- 修改同步代码仍会改变capacity队列指纹；队列运行时不要同步。所有服务器任务由用户启动。
+
+底层训练命令示例（从头训练，不传`--init-checkpoint`）：
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1 python -m torch.distributed.run --standalone --nproc-per-node=2 \
+  --module radar_diffusion.train_velocity_mixed \
+  --cache data_cache/single_person_v4_visibility_training \
+  --generated-cache data_cache/v4_cosine_velocity_pool_full_d3_ddp_b32_v2 \
+  --xyz-checkpoint runs/v4_s48_ddp_b128_cosine/best_generated.pt \
+  --output runs/v4_cosine_velocity_mixed_scratch_full_d3_k4_ddp_b32_v2 \
+  --epochs 10 --batch-size 64 --learning-rate 1e-3 \
+  --gt-weight .5 --knn-k 4 --knn-radius-m .20 --knn-sigma-m .10 \
+  --preload-data --device cuda
+```
+
+下文保留单卡流程和监督定义；单卡也使用新版全局batch语义（与原单卡batch数值相同）。
+
 本方案新增离线生成缓存与独立训练入口，原 `train_velocity` 及导出流程保持兼容。
 本地只修改代码；测试、生成、训练由用户在服务器执行。同步前确认 capacity 整条队列已结束：
 新增 `radar_diffusion/*.py` 同样会改变 runner 的代码指纹。不要停止或重启正在运行的任务来同步。
