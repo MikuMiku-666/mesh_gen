@@ -1,6 +1,6 @@
 # V4 输入/容量验证计划（2026-11-12）
 
-**状态：计划已记录；探针未实现，未启动新训练。** 本文用于明天继续，不代表已有验证结果。服务器数据、权重和训练进程保持只读；本地代码改动由用户通过 Git 同步。
+**状态（2026-11-12 更新）：own-data capacity sweep 已启动；baseline 从 step 24000 续跑，local/combined 排队，统一使用 `--preload-data`。探针仍未实现。服务器数据、权重和训练进程默认只读；训练进程变更需用户明确确认，本地代码改动由用户通过 Git 同步。**
 
 ## 1. 背景与目标
 
@@ -106,10 +106,12 @@ mmBody 的 `runs/mmbody_fit50_mmwaveflow_v4_s48_cosine_midfinal` 不属于自有
 
 ```bash
 python tools/run_v4_capacity_experiments.py --datasets own \
-  --variants baseline local combined --devices 0 1
+  --variants baseline local combined --devices 0 1 --preload-data
 ```
 
 预算够再加 `inducing64 inducing128 depth8`；1 seed 只做筛选，结论要 3 seeds。
+
+**数据管线前提（2026-11-12 实测）**：own cache 有 132 个序列且全局 shuffle；不要用 runner 的小 LRU/低 worker 默认（8 序列；历史服务器 0 workers，本地 runner 现为 4）做长跑。必须加 `--preload-data`（约 2.32 GiB/rank，~7 s/rank），否则每个样本都要重新 `np.load`、SHA256 校验和可见性对齐，实测约 46 ms/sample、GPU 利用率很低；preload 后约 0.07 ms/sample，step 从 ~1.8 s 降到 ~0.1 s。数据管线参数属于 manifest identity，改参数必须新建输出根；保留 checkpoint 的续跑方法见 `tools/V4_CAPACITY_EXPERIMENTS.md`。
 
 解释：
 

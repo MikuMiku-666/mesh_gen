@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import sys
 
 import pytest
 
@@ -32,8 +33,9 @@ def test_plan_lists_default_variants_datasets_and_fixed_training_options(tmp_pat
     assert baseline[baseline.index("--batch-size") + 1] == "32"
     assert baseline[baseline.index("--eval-every") + 1] == "0"
     assert baseline[baseline.index("--generation-eval-every") + 1] == "0"
-    assert baseline[baseline.index("--num-workers") + 1] == "0"
+    assert baseline[baseline.index("--num-workers") + 1] == "4"
     assert baseline[baseline.index("--memory-sequences") + 1] == "8"
+    assert "--no-progress" not in baseline
 
     local = next(run for run in plan["runs"] if run["variant"] == "local")
     local_command = local["commands"]["train"]
@@ -56,6 +58,26 @@ def test_data_loading_overrides_are_forwarded_and_manifested(tmp_path):
     assert training_config["preload_data"] is True
     assert training_config["num_workers"] == 4
     assert training_config["memory_sequences"] == 24
+
+
+def test_run_stage_tees_child_output_to_log_and_console(tmp_path, capsys):
+    run_dir = tmp_path / "run"
+    state = {"run_id": "own__baseline__seed1234", "dataset": "own", "variant": "baseline",
+             "seed": 1234, "status": "pending", "stage": "pending", "pid": None,
+             "output_dir": str(run_dir), "log_path": str(run_dir / "runner.log")}
+    manifest = {"identity": {"fingerprint": "test"}, "runs": [state]}
+    args = _args(tmp_path, "--datasets", "own", "--variants", "baseline")
+    child = [sys.executable, "-c",
+             "print(''.join(['tee', '-', 'output', '-', 'marker']))"]
+
+    runner._run_stage(child, {"run_id": state["run_id"]}, manifest,
+                      tmp_path / "manifest.json", tmp_path, "train", args)
+
+    assert state["pid"] is None
+    log_text = (run_dir / "runner.log").read_text(encoding="utf-8")
+    assert "stage=train" in log_text
+    assert "tee-output-marker" in log_text
+    assert "tee-output-marker" in capsys.readouterr().out
 
 
 def test_plan_only_prints_without_creating_output(tmp_path, capsys):

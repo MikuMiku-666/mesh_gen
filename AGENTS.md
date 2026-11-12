@@ -8,6 +8,14 @@
 - 区分全局点数、局部点数占比、绝对位置、覆盖和采样随机性；F1候选冠军不等于全部指标最优。
 - 优先本地修改，由用户通过Git同步；服务器数据、权重和训练进程只读。生成图片、图册、压缩包和日志遵循 `.gitignore`。
 
+## 训练数据管线
+
+- 自有数据（132 序列、全局 shuffle）的 V4/capacity 长跑必须加 `--preload-data`。runner 的小 LRU 默认（`--memory-sequences 8`；历史服务器 `--num-workers 0`，本地 runner 现为 4）只适合短 smoke：8 序列 LRU 会在几乎每个样本上重新 `np.load`、SHA256 校验和可见性对齐，实测约 46 ms/sample、step 约 1.8 s；preload 后约 0.07 ms/sample、step 约 0.1 s。
+- Preload 约 2.32 GiB/rank（约 7 s，2 rank 约 4.6 GiB）。内存不足时改用 `--num-workers 4` 并提高 `--memory-sequences`，不要用 0/8 跑长任务。
+- 数据管线参数属于 capacity runner 的 manifest identity；改参数必须新建输出根，不能用 `--resume` 直接改。保留 checkpoint 的切换步骤见 `tools/V4_CAPACITY_EXPERIMENTS.md`。
+- 队列运行期间不要同步 `radar_diffusion/*.py` 或 `tools/run_v4_capacity_experiments.py`；runner 在每阶段前校验 code hash，代码变化会导致后续阶段被拒绝。
+- 训练进程默认只读；停止/重启需用户明确确认。
+
 ## 测试与验证
 
 - 需要运行测试或生成验证产物时，优先提供可在服务器上直接运行的命令，供用户同步代码后执行。只有用户明确要求在本地生成时，才在本地运行相应测试或生成验证产物。

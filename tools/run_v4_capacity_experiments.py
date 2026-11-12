@@ -15,6 +15,7 @@ from pathlib import Path
 import subprocess
 import sys
 import signal
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -144,7 +145,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--lr", type=float, default=4e-4)
     parser.add_argument("--warmup-steps", type=int, default=500)
     parser.add_argument("--save-every", type=int, default=1000)
-    parser.add_argument("--num-workers", type=int, default=0)
+    parser.add_argument("--num-workers", type=int, default=4,
+                        help="Dataloader workers per rank; 0 starves the GPU on shuffled sequence caches")
     parser.add_argument("--memory-sequences", type=int, default=8)
     parser.add_argument("--preload-data", action="store_true",
                         help="Preload training and selection splits into host memory")
@@ -200,7 +202,7 @@ def _train_common_args(spec: dict[str, Any], args: argparse.Namespace) -> list[s
         "--lr", str(args.lr), "--warmup-steps", str(args.warmup_steps),
         "--seed", str(spec["seed"]), "--ema-decay", "0.999",
         "--eval-every", "0", "--generation-eval-every", "0",
-        "--save-every", str(args.save_every), "--no-progress",
+        "--save-every", str(args.save_every),
         "--num-workers", str(args.num_workers),
         "--memory-sequences", str(args.memory_sequences),
     ]
@@ -471,13 +473,28 @@ def _run_stage(command: list[str], spec: dict[str, Any], manifest: dict[str, Any
     log_path.parent.mkdir(parents=True, exist_ok=True)
     state.update(status="running", stage=stage, pid=None, error=None)
     _save_manifest(manifest_path, manifest, output_root)
-    print(f"[{spec['run_id']}] stage={stage}; log={log_path}", flush=True)
+    print(f"[{spec['run_id']}] stage={stage}; output tees to console and {log_path}", flush=True)
     with log_path.open("a", encoding="utf-8") as log:
         log.write(f"\n[{_now()}] stage={stage} command={json.dumps(command)}\n")
         log.flush()
         process = subprocess.Popen(command, cwd=REPO_ROOT, env=_command_env(spec, args),
-                                   stdout=log, stderr=subprocess.STDOUT, text=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   text=True, bufsize=1,
                                    start_new_session=(os.name != "nt"))
+
+        def _pump_output() -> None:
+            assert process.stdout is not None
+            for line in process.stdout:
+                log.write(line)
+                log.flush()
+                try:
+                    sys.stdout.write(line)
+                    sys.stdout.flush()
+                except (BrokenPipeError, ValueError):
+                    pass
+
+        pump = threading.Thread(target=_pump_output, daemon=True)
+        pump.start()
         try:
             state["pid"] = process.pid
             _save_manifest(manifest_path, manifest, output_root)
@@ -508,13 +525,14 @@ def _run_stage(command: list[str], spec: dict[str, Any], manifest: dict[str, Any
             except Exception:
                 pass
             raise
-        state["pid"] = None
-        _save_manifest(manifest_path, manifest, output_root)
-        if return_code:
-            print(f"[{spec['run_id']}] stage={stage} failed with exit code {return_code}; log={log_path}",
-                  flush=True)
-            raise subprocess.CalledProcessError(return_code, command)
-        print(f"[{spec['run_id']}] stage={stage} completed; log={log_path}", flush=True)
+        finally:
+            pump.join()
+    state["pid"] = None
+    _save_manifest(manifest_path, manifest, output_root)
+    if return_code:
+        print(f"[{spec['run_id']}] stage={stage} failed with exit code {return_code}", flush=True)
+        raise subprocess.CalledProcessError(return_code, command)
+    print(f"[{spec['run_id']}] stage={stage} completed", flush=True)
 
 
 def _run_timed_stage(command: list[str], spec: dict[str, Any], manifest: dict[str, Any],
