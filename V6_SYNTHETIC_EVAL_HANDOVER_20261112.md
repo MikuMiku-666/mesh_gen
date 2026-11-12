@@ -1,5 +1,50 @@
 # V4 合成点云 → mm-smpl V6 单人版评测交接（2026-11-12）
 
+> **执行修订（2026-11-12）：以下新增入口替代本文第 4 节的旧命令。**
+> 本地目录为 `E:\Project\mesh_gen`；Git 同步由用户执行。不要使用旧的训练日志重定向命令。
+> 本轮只做代码检查和修改，未在本地执行测试或在服务器启动任务。
+
+使用 `tools/run_v6_synthetic_eval.sh` 分阶段运行，默认单卡顺序执行，避免两个写入进程争用；
+V6 checkpoint 在脚本中显式指定。先确认现有 capacity **整条队列**结束，再同步本轮代码：
+本轮修改了 `radar_diffusion/train_velocity.py`，capacity runner 的 code hash 会包含它。
+
+```bash
+cd /mnt/data/lzy/workspace/mesh_gen
+git pull --ff-only
+bash tools/run_v6_synthetic_eval.sh check
+CUDA_VISIBLE_DEVICES=0 bash tools/run_v6_synthetic_eval.sh pilot
+```
+
+`check` 检查必要资产、编译三个 Python 入口并运行专项回归；`pilot` 导出 walking 序列并评测，
+自动检查每条 coverage 非零且 `fps_source=in_memory_fallback`。pilot 使用 V=0，仅检查流程和耗时。
+pilot 通过后，在现有持久终端中执行以下命令；或将整个命令块放在已配置的 tmux 会话中。
+
+```bash
+cd /mnt/data/lzy/workspace/mesh_gen
+mkdir -p runs/v6_synth_logs_v2
+set -euo pipefail
+export CUDA_VISIBLE_DEVICES=0
+bash tools/run_v6_synthetic_eval.sh velocity 2>&1 | tee runs/v6_synth_logs_v2/velocity.log
+bash tools/run_v6_synthetic_eval.sh export 2>&1 | tee runs/v6_synth_logs_v2/export.log
+bash tools/run_v6_synthetic_eval.sh evaluate 2>&1 | tee runs/v6_synth_logs_v2/evaluate.log
+bash tools/run_v6_synthetic_eval.sh compare 2>&1 | tee runs/v6_synth_logs_v2/compare.log
+```
+
+- 速度分支默认目录：`runs/v4_s48_cosine_velocity_v2`；启用 `--preload-data`，日志放在该目录外。
+  原命令先创建 `train.log` 会触发“非空输出但没有 last.pt”拒绝启动。`--split val` 指验证集，实际训练仍使用 train。
+- 正式产物：`runs/v6_synth_v4cosine_v2`；pilot 使用独立的 `_pilot` 目录。
+- 导出默认 `--resume`：每套配置 identity 相同且序列完成记录、CSV/标签哈希匹配才跳过；不兼容旧目录。
+  batch size 影响随机数流，现已纳入 identity。改变 steps、batch、权重、bank 等配置须新建输出根。
+- 导出额外检查 V6 test 成员、不与 mesh-gen train 重叠、bank 拟合序列不重叠，以及 CSV/cache 时间戳和行号。
+- 汇总采用 GT 与四套合成结果的**统一交集**；有限指标逐项统一有效行，同时输出序列宏均值、覆盖率和各套与 GT 的成对交集数量。
+  各套与 GT 的成对交集统计保存在 `pairwise_summary`，用于发现统一交集掩盖的覆盖损失。
+- `comparison/comparison.md` 为15条总体；`comparison_val/comparison.md` 为8条生成器验证集；
+  `comparison_test/comparison.md` 为7条生成器测试集。V4和速度分支都经过 val 选模，8条 val 不能称为严格独立测试。
+- `gt_s20261112` 是使用真实点数的 oracle **对照**，不是 V6 指标的数学上界，误差不保证比 pred 更低。
+- 代码接口检查通过不代表服务器闭环通过；运行 `check` 和 `pilot` 后再开始长任务。
+
+---
+
 **状态：工具已实现，尚未在服务器执行；本文档中的所有命令由使用者在服务器上运行。**
 本地 mm-smpl 不改代码；本方案只新增 mesh_gen 两个工具节点，数据、权重、训练进程仍按原有约定（服务器只读、用户手动同步）。
 

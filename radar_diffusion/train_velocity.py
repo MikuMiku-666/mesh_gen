@@ -132,6 +132,8 @@ def main(argv=None):
     parser.add_argument('--device', default='auto')
     parser.add_argument('--no-progress', action='store_true',
                         help='Disable terminal training/validation progress bars')
+    parser.add_argument('--preload-data', action='store_true',
+                        help='Keep decoded train/validation sequences in CPU memory')
     args = parser.parse_args(argv)
     if (args.epochs < 1 or args.batch_size < 1 or args.components < 1
             or args.max_train_examples < 0 or args.max_eval_examples < 0
@@ -195,6 +197,10 @@ def main(argv=None):
         raise ValueError('Training split has no conditions')
     if set(training.names) & set(validation.names):
         raise ValueError('Training and validation sequences overlap')
+    if args.preload_data:
+        for label, dataset in (('train', training), ('val', validation)):
+            size = dataset.preload()
+            print(f'Preloaded {label}: {size / 1024**3:.2f} GiB', flush=True)
     rng = torch.Generator().manual_seed(args.seed)
     train_loader = DataLoader(Subset(training, indices), batch_size=args.batch_size, shuffle=True,
                               generator=rng, collate_fn=collate_frames)

@@ -139,8 +139,12 @@ def read_timestamps(path: Path) -> list[str]:
     with path.open("r", encoding="utf-8-sig") as handle:
         for line in handle:
             line = line.strip()
-            if line:
-                stamps.append(line.split(",", 1)[0])
+            if not line:
+                raise ValueError(f'Blank CSV row would shift alignment: {path}')
+            stamp = line.split(",", 1)[0]
+            if not np.isfinite(float(stamp)):
+                raise ValueError(f'Invalid timestamp: {path}')
+            stamps.append(stamp)
     return stamps
 
 
@@ -162,7 +166,19 @@ def collect_sequences(args: argparse.Namespace):
         selected = list(args.sequences)
     else:
         selected = sorted(available)
+    source = json.loads(args.source_split_manifest.read_text(encoding='utf-8-sig'))
+    test_names = set(source.get('groups', {}).get('test', []))
+    train_names = set(next(iter(datasets.values())).index['splits']['train'])
+    if not selected or set(selected) - test_names or set(selected) & train_names:
+        raise ValueError('Select nonempty V6 test members outside mesh-gen train')
     return datasets, available, selected
+
+
+def atomic_json(path: Path, value) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + f'.{os.getpid()}.tmp')
+    temporary.write_text(json.dumps(value, indent=2, ensure_ascii=False), encoding='utf-8')
+    os.replace(temporary, path)
 
 
 def write_manifest(args: argparse.Namespace, sequences: list[str]) -> Path:
@@ -182,7 +198,9 @@ def write_manifest(args: argparse.Namespace, sequences: list[str]) -> Path:
         manifest.pop(key, None)
     path = Path(args.output_root) / "split.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+    if path.exists() and json.loads(path.read_text(encoding='utf-8')) != manifest:
+        raise ValueError('Existing output split differs; use a new output root')
+    atomic_json(path, manifest)
     return path
 
 
@@ -223,17 +241,32 @@ def export_sequence(
     source_smpl = source_root / "smpl" / "smpl.json"
     if not source_csv.is_file() or not source_smpl.is_file():
         raise FileNotFoundError(f"Source sequence is incomplete: {source_root}")
-    if args.resume and csv_path.is_file() and csv_path.stat().st_size > 0:
-        return {"sequence": sequence, "skipped": True}
+    completion_path = sequence_root / 'export_complete.json'
+    if args.resume and completion_path.is_file():
+        record = json.loads(completion_path.read_text(encoding='utf-8'))
+        if (csv_path.is_file() and file_digest(csv_path) == record['csv_sha256']
+                and (sequence_root / 'smpl' / 'smpl.json').is_file()
+                and file_digest(source_smpl) == record['smpl_sha256']
+                and file_digest(sequence_root / 'smpl' / 'smpl.json') == record['smpl_sha256']
+                and file_digest(source_csv) == record['source_csv_sha256']):
+            return record
+        raise ValueError(f'{sequence}: completed export changed; use a new output root')
 
     data = dataset._load(sequence)
     timestamps = read_timestamps(source_csv)
     frame_count = len(timestamps)
     if frame_count != len(data["timestamps"]):
         raise ValueError(f"{sequence}: source CSV frames {frame_count} != cache frames {len(data['timestamps'])}")
+    if not np.array_equal(np.asarray(timestamps, dtype=np.float64), data['timestamps']):
+        raise ValueError(f'{sequence}: source/cache timestamps differ')
+    labels = json.loads(source_smpl.read_text(encoding='utf-8-sig'))['frames']
+    if len(labels) != frame_count or any(f.get('frame_index') != i for i, f in enumerate(labels)):
+        raise ValueError(f'{sequence}: SMPL row/frame alignment differs')
     centers = np.asarray(data["centers"], dtype=np.int64)
-    if len(centers) and not np.array_equal(centers, np.arange(centers[0], centers[0] + len(centers))):
-        raise ValueError(f"{sequence}: accepted condition windows are not contiguous")
+    if (len(np.unique(centers)) != len(centers) or (centers < 0).any()
+            or (centers >= frame_count).any()
+            or not np.array_equal(data['frame_indices'][centers], centers)):
+        raise ValueError(f'{sequence}: invalid cache row/frame alignment')
     frame_to_local = {int(frame): local for local, frame in enumerate(centers)}
     sequence_position = dataset.names.index(sequence)
     base = dataset.cumulative[sequence_position - 1] if sequence_position else 0
@@ -322,7 +355,7 @@ def export_sequence(
     if calibration.is_dir():
         shutil.copytree(calibration, sequence_root / "calibration", dirs_exist_ok=True)
 
-    return {
+    record = {
         "sequence": sequence,
         "split": split,
         "frames": frame_count,
@@ -333,7 +366,12 @@ def export_sequence(
         "min_count": int(np.min(count_values)) if count_values else 0,
         "max_count": int(np.max(count_values)) if count_values else 0,
         "mean_grid_displacement_m": float(np.mean(displacement)) if displacement else None,
+        'csv_sha256': file_digest(csv_path),
+        'source_csv_sha256': file_digest(source_csv),
+        'smpl_sha256': file_digest(source_smpl),
     }
+    atomic_json(completion_path, record)
+    return record
 
 
 def main(argv=None) -> int:
@@ -348,7 +386,10 @@ def main(argv=None) -> int:
     branch = None
     velocity_sha = None
     if args.velocity_checkpoint is not None:
-        branch, _ = load_velocity_branch(args.velocity_checkpoint, args.checkpoint, device)
+        branch, velocity_payload = load_velocity_branch(args.velocity_checkpoint, args.checkpoint, device)
+        if (branch.config.positive_direction != 'away' or branch.config.csv_units_per_mps != 1
+                or velocity_payload['cache_index_sha256'] != file_digest(args.cache / 'index.json')):
+            raise ValueError('Velocity checkpoint must match the cache and use away-positive m/s')
         velocity_sha = file_digest(args.velocity_checkpoint)
 
     datasets, available, sequences = collect_sequences(args)
@@ -359,18 +400,25 @@ def main(argv=None) -> int:
     if args.occupancy_bank:
         bank = OccupancyBank.load(args.occupancy_bank)
         bank.check_grid(grid)
+        fitted = {entry['sequence'] for entry in bank.metadata['accepted_frames']}
+        if fitted & set(sequences):
+            raise ValueError('Occupancy bank contains evaluation sequences')
 
     manifest_path = write_manifest(args, sequences)
     print(f"manifest: {manifest_path} ({len(sequences)} sequences)", flush=True)
 
     metadata = {
-        "format": "v6_synthetic_export_v1",
+        "format": "v6_synthetic_export_v2",
         "cache": str(Path(args.cache).resolve()),
         "checkpoint": str(Path(args.checkpoint).resolve()),
         "checkpoint_sha256": file_digest(args.checkpoint),
+        "cache_index_sha256": file_digest(args.cache / 'index.json'),
+        "source_split_sha256": file_digest(args.source_split_manifest),
+        "occupancy_bank_sha256": file_digest(args.occupancy_bank) if bank else None,
         "velocity_checkpoint": str(Path(args.velocity_checkpoint).resolve()) if args.velocity_checkpoint else None,
         "velocity_checkpoint_sha256": velocity_sha,
         "steps": args.steps,
+        "batch_size": args.batch_size,
         "solver": args.solver,
         "grid_profile": args.grid_profile,
         "grid_origin_csv_m": list(args.origin),
@@ -386,6 +434,15 @@ def main(argv=None) -> int:
     for set_name, count_mode, set_seed in sets:
         set_root = Path(args.output_root) / set_name
         set_root.mkdir(parents=True, exist_ok=True)
+        identity = {key: value for key, value in metadata.items() if key != 'sets'}
+        identity.update(set=set_name, count_mode=count_mode, seed=set_seed)
+        identity_path = set_root / 'export_identity.json'
+        if identity_path.exists():
+            if json.loads(identity_path.read_text(encoding='utf-8')) != identity or not args.resume:
+                raise ValueError(f'{set_name}: existing export; use --resume with identical settings or a new root')
+        elif any(set_root.iterdir()):
+            raise ValueError(f'{set_name}: legacy/incomplete identity; use a new output root')
+        atomic_json(identity_path, identity)
         stats = []
         for sequence in sequences:
             dataset, split = available[sequence]
@@ -398,12 +455,10 @@ def main(argv=None) -> int:
             stats.append(record)
             print(f"[{set_name}] {sequence}: {record}", flush=True)
         metadata["sets"][set_name] = {"count_mode": count_mode, "seed": set_seed, "sequences": stats}
-        (set_root / "export_meta.json").write_text(
-            json.dumps({"set": set_name, "count_mode": count_mode, "seed": set_seed,
-                        "sequences": stats}, indent=2), encoding="utf-8")
+        atomic_json(set_root / 'export_meta.json', dict(identity=identity, sequences=stats))
 
-    (Path(args.output_root) / "export_meta.json").write_text(
-        json.dumps(metadata, indent=2), encoding="utf-8")
+    # Separate process reports avoid overwriting another GPU worker's metadata.
+    atomic_json(Path(args.output_root) / ('export_meta_' + '_'.join(s[0] for s in sets) + '.json'), metadata)
     return 0
 
 

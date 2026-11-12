@@ -1,0 +1,105 @@
+"""Server-side regressions for V6 export identity and comparison cohorts."""
+import csv
+import json
+from types import SimpleNamespace
+
+import pytest
+import numpy as np
+import torch
+
+from tools.compare_v6_synthetic_eval import main, summarize
+from tools.export_v6_synthetic import export_sequence, read_timestamps, write_manifest
+
+
+def test_shared_cohort_and_missing_metrics(tmp_path):
+    def write(name, frames):
+        root = tmp_path / name
+        root.mkdir()
+        with (root / 'per_frame.csv').open('w', newline='') as handle:
+            writer = csv.writer(handle)
+            writer.writerow(['sequence', 'frame', 'mpjpe_mm', 'pa_mpjpe_mm'])
+            writer.writerows(frames)
+        return root
+    gt = write('gt', [('a', 0, 10, 'nan'), ('a', 1, 100, 20)])
+    a = write('a', [('a', 0, 11, 15), ('a', 1, 110, 30)])
+    b = write('b', [('a', 0, 12, 16)])
+    out = tmp_path / 'out'
+    main(['--gt-dir', str(gt), '--set', f'a={a}', '--set', f'b={b}', '--output-dir', str(out)])
+    result = json.loads((out / 'comparison.json').read_text())
+    assert result['a']['summary']['gt_mpjpe_mm'] == 10
+    assert result['a']['summary']['delta_mpjpe_mm'] == 1
+    assert result['a']['summary']['frames'] == result['b']['summary']['frames'] == 1
+    assert result['a']['summary']['run_pa_mpjpe_mm'] is None
+    assert result['a']['pairwise_summary']['frames'] == 2
+
+
+def test_sequence_macro_is_distinct_from_frame_mean():
+    gt = {('a', 0): {'mpjpe_mm': 0}, ('a', 1): {'mpjpe_mm': 0}, ('b', 0): {'mpjpe_mm': 0}}
+    run = {key: {'mpjpe_mm': 3 if key[0] == 'b' else 0} for key in gt}
+    summary, _ = summarize(gt, run)
+    assert summary['run_mpjpe_mm'] == 1
+    assert summary['sequence_macro_run_mpjpe_mm'] == 1.5
+    with pytest.raises(ValueError, match='No common'):
+        summarize(gt, {})
+
+
+def test_manifest_refuses_changed_sequences(tmp_path):
+    source = tmp_path / 'source.json'
+    source.write_text(json.dumps(dict(format='smpl_sequence_split_v2', actions={'a': 'walk', 'b': 'sit'})))
+    args = SimpleNamespace(source_split_manifest=source, output_root=tmp_path / 'out')
+    write_manifest(args, ['a'])
+    write_manifest(args, ['a'])
+    with pytest.raises(ValueError, match='split differs'):
+        write_manifest(args, ['b'])
+
+
+def test_csv_blank_rows_do_not_silently_shift_frames(tmp_path):
+    path = tmp_path / 'cloud.csv'
+    path.write_text('1.000\n\n2.000\n')
+    with pytest.raises(ValueError, match='Blank CSV'):
+        read_timestamps(path)
+
+
+def test_export_gaps_and_resume_integrity(tmp_path):
+    source = tmp_path / 'source' / 'a'
+    (source / 'pointcloud').mkdir(parents=True)
+    (source / 'smpl').mkdir()
+    csv_path = source / 'pointcloud' / 'pcdata_aligned.csv'
+    csv_path.write_text('1\n2\n3\n')
+    (source / 'smpl' / 'smpl.json').write_text(json.dumps(dict(
+        frames=[dict(frame_index=i, persons=[]) for i in range(3)])))
+
+    class Dataset:
+        names = ['a']
+        cumulative = [2]
+
+        def _load(self, name):
+            return dict(timestamps=np.array([1., 2., 3.]), centers=np.array([0, 2]),
+                        frame_indices=np.arange(3))
+
+        def __getitem__(self, index):
+            return dict(frame_index=index * 2, sequence='a', counts=torch.tensor(0),
+                        features=torch.zeros(1, 173), points=torch.zeros(0, 3), center=torch.zeros(3))
+
+    class Model:
+        def sample(self, features, **kwargs):
+            n = len(features)
+            return dict(points=torch.zeros(n, 0, 3), counts=torch.zeros(n, dtype=torch.long),
+                        mask=torch.zeros(n, 0, dtype=torch.bool))
+
+    args = SimpleNamespace(output_root=tmp_path / 'out', source_data_root=tmp_path / 'source',
+                           resume=True, batch_size=2, steps=1, solver='ddim')
+    kwargs = dict(args=args, set_name='pred_s1', count_mode='pred', set_seed=1,
+                  dataset=Dataset(), split='test', sequence='a', model=Model(), branch=None,
+                  xyz_scale=1., grid=SimpleNamespace(project=lambda points: {'points': points}),
+                  bank=None, device=torch.device('cpu'))
+    record = export_sequence(**kwargs)
+    assert record['frames'] == 3 and record['generated_frames'] == 2
+    assert export_sequence(**kwargs) == record
+    # A CSV alone is not a completion marker; interruption during label copy must regenerate.
+    completion = tmp_path / 'out' / 'pred_s1' / 'a' / 'export_complete.json'
+    completion.unlink()
+    assert export_sequence(**kwargs) == record
+    csv_path.write_text('1\n2\n4\n')
+    with pytest.raises(ValueError, match='completed export changed'):
+        export_sequence(**kwargs)
