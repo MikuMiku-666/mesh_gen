@@ -34,7 +34,8 @@ PROTOCOL_VERSION = "sampler_comparison_v1"
 METRIC_KEYS = (
     "selection_f1_10cm", "f1_5cm", "f1_10cm", "f1_20cm", "chamfer_m",
     *CHAMFER_TAIL_KEYS, "centroid_l2_m", "voxel_iou_10cm",
-    "count_absolute_error", *REFERENCE_DENSITY_KEYS,
+    "count_absolute_error", "local_count_mae_all_regions", "local_occupancy_f1",
+    "local_unmatched_count_absolute_error", *REFERENCE_DENSITY_KEYS,
 )
 
 
@@ -69,11 +70,41 @@ def _draw_noise(shape, device, dtype, generator):
     ).to(device=device, dtype=dtype)
 
 
-def _row(batch, index, result, scale, radar_position, radar_direction, sample_id):
+def _local_region_metrics(model, batch, index, generated, reference, scale):
+    """Same GT-matched region partition as the offline evaluator."""
+    if not hasattr(model.config, "local_radius_m"):
+        return {}
+    from radar_diffusion.density import hard_local_counts
+    anchors = batch["surface_features"][index:index + 1, :, :3]
+    radius = model.config.local_radius_m / scale
+
+    def region_counts(cloud):
+        valid = torch.ones(1, len(cloud), dtype=torch.bool, device=cloud.device)
+        return hard_local_counts(cloud[None], valid, anchors, radius)[0]
+
+    generated_regions = region_counts(generated)
+    reference_regions = region_counts(reference)
+    generated_occupied = generated_regions > 0
+    reference_occupied = reference_regions > 0
+    true_positive = (generated_occupied & reference_occupied).sum().item()
+    denominator = generated_occupied.sum().item() + reference_occupied.sum().item()
+    return dict(
+        local_count_mae_all_regions=float((generated_regions - reference_regions).abs().mean()),
+        local_occupancy_f1=2 * true_positive / denominator if denominator else 1.0,
+        local_unmatched_count_absolute_error=float(
+            (generated_regions[-1] - reference_regions[-1]).abs()),
+    )
+
+
+def _row(batch, index, result, model, scale, radar_position, radar_direction, sample_id):
     center = batch["center"][index].detach().cpu().numpy().astype(np.float64)
-    generated = to_world(result["points"][index][result["mask"][index]], center, scale)
-    truth = to_world(batch["points"][index][batch["mask"][index]], center, scale)
+    generated_norm = result["points"][index][result["mask"][index]]
+    reference_norm = batch["points"][index][batch["mask"][index]]
+    generated = to_world(generated_norm, center, scale)
+    truth = to_world(reference_norm, center, scale)
     row = evaluate_cloud_pair(generated, truth, radar_position, radar_direction)
+    row.update(_local_region_metrics(
+        model, batch, index, generated_norm, reference_norm, scale))
     generated_count = int(result["counts"][index])
     reference_count = int(batch["counts"][index])
     row.update(
@@ -275,7 +306,8 @@ def main(argv=None) -> int:
                         spec["conditions"] += batch_size
                     for i in range(batch_size):
                         spec["rows"].append(_row(
-                            batch, i, result, xyz_scale, radar_position, radar_direction, repeat
+                            batch, i, result, model, xyz_scale, radar_position,
+                            radar_direction, repeat
                         ))
 
     _check_shared_counts(results)
@@ -321,16 +353,18 @@ def main(argv=None) -> int:
             configs=labels,
             baseline=baseline_label,
             shared_draws=(
-                "per (batch, repeat) one count-head draw and one initial-noise draw, "
-                "reused by every config"
+                "per (batch index, repeat) one count-head draw and one initial-noise "
+                "draw, reused by every config; seeds are seed + 100003*repeat + batch_index"
             ),
             pairing=(
                 "per (condition, repeat) configs share counts and initial noise; "
                 "first-order DPM-Solver++ is algebraically identical to DDIM"
             ),
             timing=(
-                "sample_seconds includes internal condition encoding; count_head_seconds "
-                "is the separate count-drawing pass; no rendering in this tool"
+                "sample_seconds includes internal condition encoding and is synchronized "
+                "on the sampler device when the backend exposes synchronize; "
+                "count_head_seconds is the separate count-drawing pass; no rendering "
+                "in this tool"
             ),
             primary_metric="sequence macro empty-aware F1@10cm",
             interpretation=(
