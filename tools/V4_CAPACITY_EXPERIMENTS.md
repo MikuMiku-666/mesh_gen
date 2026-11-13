@@ -102,6 +102,69 @@ Training validation and generation selection are disabled (`--eval-every 0 --gen
 
 ## Server verification commands
 
+### Recover completed checkpoints after a code-hash conflict
+
+On 2026-11-13 a read-only audit found that all three own-data runs in
+`runs/v4_capacity_20261112_preload_v2` reached step 51300 (15 epochs).
+Baseline/local have test and val reports; combined saved `last.pt` but the runner
+refused its evaluation because the project code hash changed. The manifest's
+bound hash matches commit `a814871288aa7f16c36b6c749ec72204821e9100`.
+The package changes through `f741016` concern velocity training/inference and
+video rendering; the XYZ model, training and evaluation sources are unchanged.
+Do not rewrite the historical manifest or weaken its resume checks.
+
+`tools/evaluate_v4_capacity_checkpoints.py` creates an independent evaluation
+manifest. It reads the saved checkpoints directly and never invokes training.
+Original reports, logs, weights and manifests remain untouched. By default it
+re-evaluates every source run with generation seeds 20261103/20261104/20261105.
+Each model uses the same fixed cohort, 512 conditions per split, 50 sampling
+steps and 2 draws per condition per seed, inherited from the source manifest.
+Thus each model has 6 draws per condition and 3 seed-level measurements.
+Training seed 1234 is unchanged: these repeats measure generation variability,
+not variation between independent training runs.
+
+After syncing via Git, run on the server (in the existing PT environment):
+
+```bash
+cd /mnt/data/lzy/workspace/mesh_gen
+conda activate PT
+python -m pytest -q tests/test_v4_capacity_checkpoint_evaluation.py tests/test_v4_capacity_experiments.py
+
+python tools/evaluate_v4_capacity_checkpoints.py \
+  --source-root runs/v4_capacity_20261112_preload_v2 \
+  --output-root runs/v4_capacity_20261113_eval_multiseed \
+  --eval-seeds 20261103 20261104 20261105 \
+  --devices 0
+```
+
+Add `--plan-only` to preview the plan without creating any files. Run inside
+tmux if the SSH session may disconnect. An interrupted evaluation resumes with
+the exact same command plus `--resume`, skipping only reports recorded by the
+new manifest. The script checks report hashes on reuse. Changing seeds, devices,
+code, source manifest, cache indexes or checkpoints requires a fresh output root.
+Do not sync code while this evaluation queue is running.
+
+Outputs in the new root:
+
+- `aggregate_summary.csv` / `.json`: one row per model and split; equal-weight
+  seed means (`*_mean`) and sample standard deviations across seeds (`*_std`,
+  ddof=1). A single seed has null std. Missing values remain null and are not
+  averaged over a smaller subset of seeds. These are not confidence intervals.
+- `summary.csv` / `.json`: per-generation-seed results. The `seed` column remains
+  the training seed; the run ID contains `eval_seed...`.
+- `<source_run_id>__eval_seed<seed>/evaluation_test.json`, `evaluation_val.json`
+  and `runner.log`: full reports and per-stage output.
+- `manifest.json`: source identity plus current code, checkpoint and cache hashes,
+  evaluation seeds, exact commands, progress and errors.
+
+Aggregation checks that model reports have identical generation protocol
+fingerprints for each dataset/split/seed. Keep test and val separate and consider
+F1/Chamfer, counts and GT-referenced density jointly; no best seed is selected.
+To evaluate only combined, add `--run-ids own__combined__seed1234` with a new output
+root. For the shared multi-seed comparison, use all three models as above.
+
+### Training runner regression checks
+
 After syncing the code, run the focused regression tests on the server:
 
 ```bash
