@@ -27,6 +27,7 @@ SMPL 运动条件下的雷达点云生成。已实现单人、单雷达、单帧
 - [生成评测协议：抽样、主指标、checkpoint 与比较](EVALUATION_PROTOCOL_20261103.md)
 - [连续序列三维视频：GT / 生成 A / 生成 B，均叠加 SMPL](SEQUENCE_VIDEO_QUICKSTART.md)
 - [V3 视频观察与时间连续性诊断记录：已确认行为、用户反馈与待验证方案](TEMPORAL_CONTINUITY_FINDINGS_20261103.md)
+- [中心抖动与时序生成设计记录（2026-11-16）：Video Diffusion 迁移、128 点上下采样、统计选档与 Flow 消融](TEMPORAL_POINT_CLOUD_DESIGN_20261116.md)
 
 - [实现使用说明：数据划分、训练、验证、生成](SINGLE_FRAME_QUICKSTART.md)
 - [固定单人划分报告](splits/single_person_v1_report.md)
