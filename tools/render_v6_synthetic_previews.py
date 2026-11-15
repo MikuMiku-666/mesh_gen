@@ -7,6 +7,7 @@ pose inference/rendering to mm-smpl's existing viewer; keeps raw rotations.
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import csv
+import hashlib
 import html
 import json
 import os
@@ -81,16 +82,20 @@ def choose_clip(source, sequence, seconds, evaluated):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--smpl-root', type=Path, default=Path('/mnt/data/lzy/workspace/mm-smpl'))
+    p.add_argument('--checkpoint', type=Path,
+                   help='V6 checkpoint; default matches existing official V6 test videos')
+    p.add_argument('--beta-window', type=int, default=1,
+                   help='Causal shape aggregation; original official V6 test videos use 1')
     p.add_argument('--export-root', type=Path, default=Path('runs/v6_synth_v4cosine_v2'))
     p.add_argument('--set', default='pred_s20261112')
     p.add_argument('--seconds', type=float, default=15.)
     p.add_argument('--devices', default='0,1', help='Physical GPU IDs; one independent sequence job per GPU')
     p.add_argument('--render-workers', type=int, default=4, help='CPU workers per GPU job')
-    p.add_argument('--output', type=Path, default=Path('runs/v6_synth_v4cosine_v2/videos_test_15s'))
+    p.add_argument('--output', type=Path, default=Path('runs/v6_synth_v4cosine_v2/videos_test_15s_official'))
     p.add_argument('--overwrite', action='store_true')
     args = p.parse_args()
-    if not np.isfinite(args.seconds) or args.seconds <= 0 or args.render_workers < 1:
-        p.error('Duration and worker count must be positive')
+    if not np.isfinite(args.seconds) or args.seconds <= 0 or args.render_workers < 1 or args.beta_window < 1:
+        p.error('Duration, worker count and beta window must be positive')
     args.smpl_root, args.export_root, args.output = (path.resolve() for path in
                                                    (args.smpl_root, args.export_root, args.output))
     devices = [value.strip() for value in args.devices.split(',') if value.strip()]
@@ -111,7 +116,10 @@ def main():
     real = evaluated(gt_report / 'per_frame.csv')
     synthetic = evaluated(args.export_root / 'evaluation' / args.set / 'per_frame.csv')
     clips = [choose_clip(source, sequence, args.seconds, real[sequence] & synthetic[sequence]) for sequence in sequences]
-    checkpoint = args.smpl_root / 'checkpoints/smplv6/v6_ptv2_enc3_g6_8_10_w51_b32/best.pt'
+    checkpoint = args.checkpoint or Path('checkpoints/smplv6/v6_ptv2_official_enc3_g6_8_10_w51_b32/best.pt')
+    if not checkpoint.is_absolute():
+        checkpoint = args.smpl_root / checkpoint
+    checkpoint = checkpoint.resolve()
     for path in (checkpoint, args.export_root / 'split.json', args.smpl_root / 'tools/visualize_smpl_predictions.py'):
         if not path.is_file():
             raise FileNotFoundError(path)
@@ -120,10 +128,17 @@ def main():
         import imageio_ffmpeg
         ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
     args.output.mkdir(parents=True, exist_ok=True)
-    manifest = dict(set=args.set, checkpoint=str(checkpoint), clips=clips,
+    digest = hashlib.sha256()
+    with checkpoint.open('rb') as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b''):
+            digest.update(chunk)
+    manifest = dict(set=args.set, checkpoint=str(checkpoint), checkpoint_sha256=digest.hexdigest(),
+        beta_window=args.beta_window, rotation_smoothing='none', clips=clips,
+        clip_selection_reference=str(gt_report),
         layout='Top: real input, GT mesh | V6 prediction. Bottom: generated input, GT mesh | V6 prediction.',
-        note='Existing exported clouds, FP32 visualization inference, beta window=60, no rotation smoothing. '
-             'FP32 preview numbers can differ slightly from AMP evaluation. Camera angles match; each input viewer fits its own bounds.')
+        note='Existing exported clouds, FP32 visualization inference, no rotation smoothing. '
+             'Native evaluation frame lists select clips only: these videos are not a re-evaluation of the old error table. '
+             'Camera angles match; each input viewer fits its own bounds.')
     target_manifest = args.output / 'manifest.json'
     if target_manifest.exists() and json.loads(target_manifest.read_text()) != manifest and not args.overwrite:
         raise FileExistsError('Preview settings changed: use a new --output or --overwrite')
@@ -148,7 +163,7 @@ def main():
                     '--data-root', str(data_root), '--split-manifest', str(args.export_root / 'split.json'),
                     '--cache-root', str(empty_cache), '--sequence', sequence, '--out-dir', str(out),
                     '--start-frame', str(start), '--max-frames', str(frames), '--fps', str(clip['fps']),
-                    '--beta-window', '60', '--rotation-smoothing', 'none', '--batch-size', '32',
+                    '--beta-window', str(args.beta_window), '--rotation-smoothing', 'none', '--batch-size', '32',
                     '--render-workers', str(args.render_workers), '--render-chunk-size', '32',
                     '--width', '1440', '--height', '720', '--elev', '18', '--azim', '-60', '--device', 'cuda']
                 log = args.output / f'{sequence}_{label}.log'
