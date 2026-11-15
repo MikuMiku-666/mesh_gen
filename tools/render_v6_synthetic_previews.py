@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from radar_diffusion.data import rotation_6d
 
 
-def choose_clip(source, sequence, seconds, evaluated):
+def choose_clip(source, sequence, seconds, evaluated, fps=15.):
     """Choose active GT motion, without using prediction error or a best seed."""
     root = source / sequence
     with (root / 'pointcloud/pcdata_aligned.csv').open(encoding='utf-8-sig') as handle:
@@ -73,8 +73,9 @@ def choose_clip(source, sequence, seconds, evaluated):
     index = max(candidates, key=lambda j: (activity[j], -abs(starts[j] + length / 2 - len(times) / 2)))
     start = int(starts[index])
     return dict(sequence=sequence, start_frame=start, frames=length, stop_frame_exclusive=start + length,
-                fps=length / seconds, acquisition_fps=1 / dt, source_span_seconds=float(times[start + length - 1] - times[start]),
-                video_seconds=seconds, common_evaluated_fraction=float(coverage[index]),
+                fps=fps, acquisition_fps=1 / dt, source_span_seconds=float(times[start + length - 1] - times[start]),
+                source_requested_seconds=seconds, video_seconds=length / fps,
+                common_evaluated_fraction=float(coverage[index]),
                 selection='Highest GT pose/translation activity in a 15s window with >=90% common evaluated frames; '
                           'fallback to maximum coverage. No prediction-error selection.')
 
@@ -88,14 +89,16 @@ def main():
                    help='Causal shape aggregation; original official V6 test videos use 1')
     p.add_argument('--export-root', type=Path, default=Path('runs/v6_synth_v4cosine_v2'))
     p.add_argument('--set', default='pred_s20261112')
-    p.add_argument('--seconds', type=float, default=15.)
+    p.add_argument('--seconds', type=float, default=15., help='Duration of original data to select; no frames dropped')
+    p.add_argument('--fps', type=float, default=15., help='Playback FPS; lower values slow down the same source frames')
     p.add_argument('--devices', default='0,1', help='Physical GPU IDs; one independent sequence job per GPU')
     p.add_argument('--render-workers', type=int, default=4, help='CPU workers per GPU job')
-    p.add_argument('--output', type=Path, default=Path('runs/v6_synth_v4cosine_v2/videos_test_15s_official'))
+    p.add_argument('--output', type=Path, default=Path('runs/v6_synth_v4cosine_v2/videos_test_15s_official_fps15'))
     p.add_argument('--overwrite', action='store_true')
     args = p.parse_args()
-    if not np.isfinite(args.seconds) or args.seconds <= 0 or args.render_workers < 1 or args.beta_window < 1:
-        p.error('Duration, worker count and beta window must be positive')
+    if (not np.isfinite(args.seconds) or args.seconds <= 0 or not np.isfinite(args.fps) or args.fps <= 0
+            or args.render_workers < 1 or args.beta_window < 1):
+        p.error('Duration, FPS, worker count and beta window must be positive')
     args.smpl_root, args.export_root, args.output = (path.resolve() for path in
                                                    (args.smpl_root, args.export_root, args.output))
     devices = [value.strip() for value in args.devices.split(',') if value.strip()]
@@ -115,7 +118,8 @@ def main():
         return result
     real = evaluated(gt_report / 'per_frame.csv')
     synthetic = evaluated(args.export_root / 'evaluation' / args.set / 'per_frame.csv')
-    clips = [choose_clip(source, sequence, args.seconds, real[sequence] & synthetic[sequence]) for sequence in sequences]
+    clips = [choose_clip(source, sequence, args.seconds, real[sequence] & synthetic[sequence], args.fps)
+             for sequence in sequences]
     checkpoint = args.checkpoint or Path('checkpoints/smplv6/v6_ptv2_official_enc3_g6_8_10_w51_b32/best.pt')
     if not checkpoint.is_absolute():
         checkpoint = args.smpl_root / checkpoint
@@ -133,7 +137,7 @@ def main():
         for chunk in iter(lambda: handle.read(1024 * 1024), b''):
             digest.update(chunk)
     manifest = dict(set=args.set, checkpoint=str(checkpoint), checkpoint_sha256=digest.hexdigest(),
-        beta_window=args.beta_window, rotation_smoothing='none', clips=clips,
+        beta_window=args.beta_window, rotation_smoothing='none', playback_fps=args.fps, clips=clips,
         clip_selection_reference=str(gt_report),
         layout='Top: real input, GT mesh | V6 prediction. Bottom: generated input, GT mesh | V6 prediction.',
         note='Existing exported clouds, FP32 visualization inference, no rotation smoothing. '
@@ -184,6 +188,7 @@ def main():
             job.result()
     cards = ''.join(f'<h2>{html.escape(clip["sequence"])}</h2>'
         '<p>Top: real points / V6. Bottom: generated points / V6. Left: GT mesh; right: prediction.</p>'
+        f'<p>Source: {clip["source_requested_seconds"]:g}s; playback: {clip["fps"]:g} FPS, {clip["video_seconds"]:.1f}s; all source frames retained.</p>'
         f'<video controls preload="none" style="width:100%;max-width:1100px" src="{clip["sequence"]}_15s.mp4"></video>' for clip in clips)
     (args.output / 'index.html').write_text('<!doctype html><meta charset="utf-8"><title>V6 15s comparison</title>'
         '<h1>V6 real / synthetic input comparison</h1>' + cards, encoding='utf-8')
