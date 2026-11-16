@@ -307,6 +307,7 @@ Flow Matching 参考：[原论文](https://arxiv.org/abs/2210.02747)、[Rectifie
 
 ## 9. 参考资料和现有入口
 
+- [多帧联合生成实现方案与耗时分析交接](TEMPORAL_ISAB_IMPLEMENTATION_HANDOVER_20261116.md)：本文实现侧接续，时序 ISAB 最小侵入改法与 FLOPs/显存估算（未实现）。
 - [真实雷达分布评测标准](EVALUATION_STANDARD.md)：本设计不取代该标准。
 - [V3 时序连续性记录与历史 AR(1) 对照](TEMPORAL_CONTINUITY_FINDINGS_20261103.md)：包含 2026-11-06 的验证集统计，不能当作当前 V4 的结果。
 - [V6 合成点云评测交接](V6_SYNTHETIC_EVAL_HANDOVER_20261112.md)：现有 15 条评测子集、四套导出及覆盖口径。
