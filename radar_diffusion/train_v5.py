@@ -4,12 +4,14 @@ import copy
 from dataclasses import asdict
 import json
 from pathlib import Path
+import sys
 
 import numpy as np
 import torch
 import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel
 from torch.utils.data import DataLoader, Subset
+from tqdm import tqdm
 
 from .count_tiers import TierPolicy
 from .data_v5 import RadarClipDataset, collate_clips
@@ -228,6 +230,16 @@ def main(argv=None):
         print(json.dumps(dict(event='start', train_clips=len(train), frames=config.clip_frames,
                               context_frames=config.context_frames or config.window+config.clip_frames-1,
                               levels=config.count_levels, target_steps=target_steps), ensure_ascii=False), flush=True)
+    # Auto-disables when stderr is not a terminal, so redirected runs keep the JSON lines only.
+    progress = tqdm(total=target_steps, initial=step, desc='V5 train', unit='step',
+                    dynamic_ncols=True, mininterval=.5, disable=None,
+                    file=sys.stderr) if rank == 0 else None
+
+    def announce(text):
+        if progress is not None and not progress.disable:
+            progress.write(text)
+        else:
+            print(text, flush=True)
 
     def save(names):
         state = {'global': _rng_snapshot(), 'diffusion': diffusion_generator.get_state()}
@@ -269,17 +281,29 @@ def main(argv=None):
                             target.copy_(source)
                 sampler.advance()
                 step += 1
-                if rank == 0 and (step == 1 or step % args.log_every == 0):
-                    event = dict(step=step, epoch=sampler.epoch,
-                                 **{k: float(v.detach()) for k, v in wrapper.last_losses.items()})
+                log_due = rank == 0 and (step == 1 or step % args.log_every == 0)
+                if rank == 0 and (progress is not None or log_due):
+                    values = {k: float(v.detach()) for k, v in wrapper.last_losses.items()}
+                    if progress is not None:
+                        progress.set_postfix(epoch=sampler.epoch, loss=f"{values['loss']:.4f}",
+                                             diff=f"{values['diffusion_loss']:.3f}",
+                                             tier=f"{values['tier_loss']:.3f}",
+                                             presence=f"{values['presence_loss']:.3f}",
+                                             refresh=False)
+                if progress is not None:
+                    progress.update(1)
+                if log_due:
+                    event = dict(step=step, epoch=sampler.epoch, **values)
                     log.write(json.dumps(event, allow_nan=False)+'\n')
                     log.flush()
-                    print(json.dumps(event, allow_nan=False), flush=True)
+                    announce(json.dumps(event, allow_nan=False))
                 names = []
                 if step % args.eval_every == 0 or step == target_steps:
                     if distributed:
                         dist.barrier()
                     if rank == 0:
+                        if progress is not None:
+                            progress.set_description('V5 validate')
                         losses = validation_losses(evaluation, val_loader, device, args.validation_seed)
                         event = dict(step=step, validation=losses)
                         if losses['loss'] < best_loss:
@@ -298,7 +322,9 @@ def main(argv=None):
                                 names.append('best_generated.pt')
                         log.write(json.dumps(event, allow_nan=False)+'\n')
                         log.flush()
-                        print(json.dumps(event, allow_nan=False), flush=True)
+                        announce(json.dumps(event, allow_nan=False))
+                        if progress is not None:
+                            progress.set_description('V5 train')
                     if distributed:
                         dist.barrier()
                 if step % args.save_every == 0 or step % args.eval_every == 0 or step == target_steps:
@@ -307,6 +333,8 @@ def main(argv=None):
                 if step == target_steps:
                     break
     finally:
+        if progress is not None:
+            progress.close()
         if log is not None:
             log.close()
         if distributed:
