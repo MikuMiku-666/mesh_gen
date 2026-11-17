@@ -6,6 +6,8 @@ SMPL 运动条件下的雷达点云生成。已实现单人、单雷达、单帧
 
 评测以真实雷达点云的非均匀分布为目标：聚团本身不判错，比较位置、尺度、点数占比及覆盖是否符合GT。详见[雷达分布评测标准](EVALUATION_STANDARD.md)。
 
+新增 V5：30 帧 SMPL 条件、连续 6 帧联合扩散，ISAB 摘要跨帧交流，自主选择 32/64/128/256 点预算；训练、分配评测和多帧推理见 [V5 时序版本使用说明](TEMPORAL_V5_QUICKSTART.md)。目前通过本地简单测试，尚未正式训练验证效果。
+
 - [密度条件 V3：22D 缓存、运动先验、局部密度训练与评测](DENSITY_V3_QUICKSTART.md)
 - [实测 V 监督：冻结 V3、训练速度分支与 XYZV 采样](VELOCITY_GENERATION_QUICKSTART.md)
 - [手臂速度修正：近处学习预测、部位运动场与远处外推（待实现）](ARM_VELOCITY_CORRECTION_DESIGN_20261111.md)

@@ -183,6 +183,9 @@ def load_checkpoint_file(path: str | Path) -> dict[str, Any]:
 
 
 def create_model(config_values: dict[str, Any]):
+    if config_values.get('architecture') == 'radar_temporal_v5':
+        from radar_diffusion.model_v5 import ModelConfigV5, TemporalGeneratorV5
+        return TemporalGeneratorV5(ModelConfigV5(**config_values))
     if config_values.get('architecture') == 'radar_visibility_v4':
         from radar_diffusion.model_v4 import ModelConfigV4, SingleFrameGeneratorV4
         return SingleFrameGeneratorV4(ModelConfigV4(**config_values))
@@ -213,8 +216,8 @@ def load_model_checkpoint(path: str | Path, device: torch.device):
     if not isinstance(config, dict):
         raise ValueError("Checkpoint is missing its model config")
     model = create_model(config)
-    if config.get('architecture') == 'radar_visibility_v4' and not checkpoint.get('physics'):
-        raise ValueError('V4 checkpoint missing physics provenance')
+    if config.get('architecture') in ('radar_visibility_v4', 'radar_temporal_v5') and not checkpoint.get('physics'):
+        raise ValueError('V4/V5 checkpoint missing physics provenance')
     weights = checkpoint.get('ema_state_dict')
     if weights is None:
         weights = checkpoint.get("model_state_dict", checkpoint.get("model_state"))
@@ -227,7 +230,7 @@ def load_model_checkpoint(path: str | Path, device: torch.device):
     if not isinstance(normalization, dict):
         raise ValueError("Checkpoint is missing feature/XYZ normalization")
     _validate_normalization(normalization, int(config["feature_dim"]))
-    if config.get('architecture') in ('radar_density_v3', 'radar_visibility_v4') and not math.isclose(
+    if config.get('architecture') in ('radar_density_v3', 'radar_visibility_v4', 'radar_temporal_v5') and not math.isclose(
             config['xyz_scale'], normalization['xyz_scale'], rel_tol=0, abs_tol=1e-7):
         raise ValueError('V3 local-density XYZ scale differs from checkpoint normalization')
     return model, checkpoint, normalization

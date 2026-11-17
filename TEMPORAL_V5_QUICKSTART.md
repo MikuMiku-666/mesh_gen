@@ -1,0 +1,143 @@
+# V5 时序点云生成与自主点数分档
+
+实现日期：2026-11-16，架构 `radar_temporal_v5`，不是 mm-smpl 的版本号。新增 30 帧共享条件、6 帧输出。本地小型合成数据测试已通过，**尚未正式训练，不能声称中心抖动或 V6 骨盆误差已有改善**。
+
+本实现承接 [时序设计](TEMPORAL_POINT_CLOUD_DESIGN_20261116.md) 和 [ISAB 实现方案](TEMPORAL_ISAB_IMPLEMENTATION_HANDOVER_20261116.md)。用户本轮要求同时实现时序生成和自主分档，取代此前讨论中暂不同时改变数量机制的边界。真实雷达的非均匀分布仍按 [评测标准](EVALUATION_STANDARD.md) 判断。
+
+## 实现范围
+
+- 新训练默认读取共享 **30 帧 SMPL 条件**，联合生成中间 **6 帧**；排列为前 12 帧条件＋6 帧目标＋后 12 帧条件，属于离线生成。每个目标仍使用自己的 15 帧局部窗、关节、表面与可见性条件。
+- 每个 ISAB 块先从当前**带噪点集**读取 R=32 个摘要，然后沿物理帧轴对同槽位摘要做时间注意力和相对位置偏置，再回读到点。时序分数规模为 `R*F²`，不把全部点做跨帧全连接，不假设点行号跨帧对应。
+- 片段共享一个扩散步，各帧各点使用独立高斯创新；保留 v prediction、DDIM 和 V4 逐帧中心/局部占据/局部数量似然/密度监督。本版没有新增时序平滑损失、相关噪声或流模型。
+- XYZ 保持相对各帧已知 SMPL Th 的坐标，另输入片段内 Th 位移，输出按各帧 Th 还原世界坐标，不按目标点云质心居中。
+- 新点数头自主选择 **32/64/128/256 个实际输出点**，整段共用一档；各帧另有非空概率头，空帧输出 0 个有效点。
+- 片段只能来自同序列连续有效中心，检查原始帧号与时间间隔。打乱完整片段，不能将随机 batch 行当邻帧。支持 preload、消费游标、EMA、完整恢复与 torchrun。
+
+训练入口、输出根、架构和评测协议独立。旧 V2–V4 点数 MAE 和历史选模协议保持原定义；**V5 不再报告原始点数 MAE**。
+
+## 30 帧感受野与 6 帧生成
+
+`--context-frames 30 --clip-frames 6` 将两个长度独立配置：
+
+- 30 帧 SMPL 参数经过已有 GRU 编码，保留全部 30 个特征 token。6 个目标分别通过带相对帧位置偏置的注意力读取这些 token，更新去噪条件与点数/非空头条件。
+- 只有 6 帧点云进入加噪、v 预测、点云时序 ISAB 和输出。额外 24 帧提供人体运动条件；GT 点云监督仍为 6 帧。
+- 共享条件每个片段编码一次，采样时在反向扩散循环外计算。新增注意力是 `6*30`，原点云时序项仍为 `R*6²`；整体开销增加多少需实测，不按 30 帧点云估算。
+- 现有完整 V4 缓存保存了全序列 SMPL 特征和 Th，可以直接读取，无需重建缓存。数据集利用连续、重叠的已验收局部窗确认更长上下文的身份和时间连续性；边缘或上下文不足的目标片段会减少。局部窗和已有 train-only 归一化保留。
+- 模型配置 `context_frames=0` 保留原结构：六个 15 帧局部窗联合覆盖 20 帧。旧 checkpoint 缺少该字段时按 0 加载，参数结构不变；新训练入口默认 30。
+- 从 0 切到 30 需要新输出根和对应训练，不能直接作为同任务 resume 改参数。长条件能提供更完整的运动信息，但对中心抖动的改善仍需定量对照；30 帧条件分支不改变“带噪点集只在 6 帧内部交流”的范围。
+
+例如生成第 100–105 帧，共享条件读取第 88–117 帧。若比较 20 与 30 帧感受野，固定六个目标帧、档位、采样步数和 seed，并核对报告中的实际条件清单；更严格的上下文筛选可能改变可用帧集合。
+
+## 分档与采样协议
+
+此前只确定了候选档位，没有确定经验分位数对应的边界，也未验证动作内正态性。因此本版先用明确、可配置的默认规则，不称为统计最优：
+
+1. 取片段中非空帧原始 N 的中位数。
+2. 按最近档位分配，默认边界 **48/96/192**，边界取较小档。例如中位数 100→128，230→256。
+3. 该档位是整段标签，每个非空 GT 帧标准化到 K。全空片段不监督档位，但保留非空概率监督。
+4. 推理只用条件预测，不传 GT N、档位或空帧掩码。默认按概率采样；`--decision mode` 单独标记为确定性对照。
+
+`--count-levels` 配置预算；`--tier-boundaries` 可传入另行在 **train** 上确定的边界，数量为档位数减一。配置随 checkpoint 固定，不从 val/test 拟合，不在 resume 时更改。训练 `config.json` 记录 train 点数经验分位数和档位直方图，统计单位为**训练片段中的帧出现次数**，重叠片段重复计数，不等于原始唯一帧总体分布，也不是正态性检验。
+
+此前“统一 128，大于 128 下采样、小于 128 上采样”的设想可用 **`--count-levels 128`** 运行，需新输出根；单档时档位损失为零，仍学习空帧概率。
+
+标准化：
+
+- **N>K**：按固定世界原点 10cm 网格分组，对分组后的点行秩作系统采样。每格获得其原始质量比例对应的向下或向上取整预算；格内选真实行，无放回。不使用均匀表面目标或默认 FPS。
+- **0<N<K**：保留全部真实行，再均衡重复，各行重复次数最多差一次；不扰动坐标制造新位置。
+- **N=0**：保持空帧、全 false mask。
+- `source_rows` 追踪人工重复；原本坐标相同的真实回波不去重。数据集启用 XYZV 时两者用同一行索引。
+- seed、序列名和原帧号保证重采样复现，**不保证中心不会抖动**。跨片段选择不同 K 时也可能改变采样子集，需评测验证。
+
+## 训练与恢复
+
+本次只改本地代码；服务器数据、权重和训练进程未修改。**capacity 队列运行时不要同步其 code hash 覆盖的代码**，包括本次 `radar_diffusion/*.py`，按 [AGENTS.md](AGENTS.md) 和 [capacity 说明](tools/V4_CAPACITY_EXPERIMENTS.md) 安排同步。
+
+同步后先在服务器运行小测试及短 smoke（以下命令未在服务器执行）：
+
+```bash
+cd /mnt/data/lzy/workspace/mesh_gen
+python -m pytest -q tests/test_v5_temporal.py tests/test_model_v2.py tests/test_model_v3.py tests/test_model_v4.py
+
+python -m radar_diffusion.train_v5 \
+  --cache data_cache/single_person_v4_visibility_training \
+  --output runs/v5_temporal_tiers_f6_smoke \
+  --steps 2 --batch-size 1 --clip-frames 6 --context-frames 30 \
+  --count-levels 32 64 128 256 --noise-schedule cosine \
+  --preload-data --num-workers 0 --device cuda:0 \
+  --eval-every 2 --save-every 2 --validation-clips 2 \
+  --generation-clips 1 --generation-steps 2 --generation-repeats 1
+```
+
+正式实验从新根开始。20 epochs 仅作可调整的初始预算，不代表已验证收敛：
+
+```bash
+python -m radar_diffusion.train_v5 \
+  --cache data_cache/single_person_v4_visibility_training \
+  --output runs/v5_temporal_tiers_f6_c30 \
+  --epochs 20 --batch-size 2 --clip-frames 6 --context-frames 30 \
+  --count-levels 32 64 128 256 --noise-schedule cosine \
+  --preload-data --num-workers 0 --device cuda:0
+```
+
+可选 `--init-v4 runs/single_person_v4_visibility/best_generated.pt` 仅复用兼容空间权重，要求归一化、几何、可见性来源一致；不复制旧自由点数头、扩散 schedule 或优化器。结构尺寸不兼容会报错。
+
+双卡将入口换成 `torchrun --standalone --nproc_per_node=2 -m radar_diffusion.train_v5`，使用新输出根并指定服务器可用后端，例如 `--device cuda --dist-backend gloo`。`batch-size` 是**每卡片段数**，F=6、batch=2 即每卡 12 帧。本地已通过两进程 CPU/Gloo 的微型训练与恢复，未验证厂商双卡性能。Preload 默认开启，每 rank 独占一份 CPU 数据；内存不足才关闭并提高 worker/LRU，不用全局 shuffle 的 0 worker/8 序列 LRU 跑长任务。
+
+续训保持原模型、数据、验证和优化器设置，增加 `--resume <同任务 last.pt>`，延长总 epochs/steps。identity 不同会拒绝恢复。检查点：
+
+- `last.pt`：完整恢复点，含模型、EMA、优化器、消费游标和各 rank RNG。
+- `best_loss.pt`：固定验证条件的最低损失。
+- `best_generated.pt`：独立 V5 协议的序列宏 F1@10cm 候选，不代表全部质量最优。
+
+## 评测
+
+```bash
+python -m radar_diffusion.evaluate_v5 \
+  --cache data_cache/single_person_v4_visibility_training \
+  --checkpoint runs/v5_temporal_tiers_f6_c30/best_generated.pt \
+  --split val --max-clips 32 --sample-steps 50 --repeats 2 \
+  --seed 20261116 --device cuda:0 --preload-data \
+  --output runs/validation/v5_temporal_tiers_f6_c30/val.json \
+  --export-dir runs/validation/v5_temporal_tiers_f6_c30/clips
+```
+
+协议 `temporal_tier_allocation_v5_v1`。报告记录条件指纹、预处理设置、采样和权重来源。片段组按序列均衡固定，候选片段默认不重叠。对比时保持条件、配置、步数、seed、重复数一致。
+
+| 指标 | 含义 |
+|---|---|
+| `allocation.accuracy` / `confusion` | argmax 档位与协议目标的匹配；混淆矩阵行为目标、列为预测。 |
+| `nll` / `brier` / `probability_mass_tv` | 档位概率校准、平均预测概率与经验档位比例的质量 TV。 |
+| `lower_tier_rate` / `higher_tier_rate` | 相对**协议目标档位**选小/选大，不是原始 N>K 就判错。 |
+| `sampled_*` | 自主采样实际选档表现；全空参考片段不进入档位指标；每次重复算一次片段决策。 |
+| `presence` | 非空概率 Brier、非空判定准确率、参考及生成空帧率。 |
+| `preprocessing` | 非空帧的人工重复率、原始观测保留比例、原始 N 分位数。 |
+| `spatial` | 生成/原始 GT、生成/标准化 GT、标准化/原始 GT 三组；世界中心、Chamfer/F1、尾部、5/10/20cm 质量 TV 和邻域 W1，含序列宏统计。 |
+| `temporal` | 三组的均值及逐轴 lower median 中心增量差、真实/生成步长、速度差、非等间隔加速度差；空帧配对记 null 并计数。 |
+
+选档准确只说明符合预算协议，**不单独证明空间分配合理**。重点检查 `canonical_vs_raw`：标准化是否先改变了 GT 中心、时间增量和密度。步长小不自动更好，中心要匹配真实运动。局部数量似然仍作为训练监督，局部诊断改为归一化质量 TV，不把原始 N 的 MAE 换个名字。冻结 V6 的骨盆误差还需另做相同条件下游实测。
+
+## 只用 SMPL 条件生成
+
+用现有 `python -m radar_diffusion.prepare condition ...` 为连续 F 帧分别导出条件；每个文件保留自己的 W 帧窗。使用同一 SMPL 文件、FPS、资产、雷达参数、`--surface-velocity`、`--physics-training-cache`，参见 [V4 条件导出](PHYSICS_VISIBILITY_TRAINING.md)。
+
+```bash
+python -m radar_diffusion.sample_v5 \
+  --checkpoint runs/v5_temporal_tiers_f6_c30/best_generated.pt \
+  --conditions generated/condition100.npz generated/condition101.npz \
+    generated/condition102.npz generated/condition103.npz \
+    generated/condition104.npz generated/condition105.npz \
+  --context-smpl /path/to/same_sequence/smpl/smpl.json \
+  --output generated/v5_clip100.npz --steps 50 --samples 2 --device cuda:0
+```
+
+输入不读取 GT 雷达。30 帧模型用 `--context-smpl` 指向导出这六个局部条件时的同一 SMPL JSON，自动按导出文件 FPS 和目标帧号截取完整 30 帧，检查身份/时间连续性和局部窗口对齐；旧 `context_frames=0` 模型继续使用原来的六文件接口。输出世界坐标 `points[S,F,Nmax,3]`、mask、counts、档位概率和时间戳。padding 置零，按 mask 使用。`--tier-value 128` 为强制档位诊断，会明确标记。本版生成 XYZ，未新增 V 的时序生成分支。
+
+## 消融与限制
+
+- 相同设置、新输出根加 `--no-temporal-attention` 得到空间独立去噪对照；保留相同分档与条件。加 `--count-levels 128` 可固定预算。
+- 本地 33 项测试通过，含 CPU/GPU 上 30 帧首尾条件到 6 帧输出的有效梯度、原 checkpoint 严格加载、上下文断点过滤，以及原/新分支训练、精确恢复、评测和 SMPL 推理。原版还通过两进程 CPU/Gloo 一步训练、保存、续训到第二步；没有正式效果或速度/显存结论。
+- **长序列片段间重建引导未实现**，本版只报告片段内部时序，不保证独立片段的接缝连续，不逐行平均无序点集。
+- 动作内正态性、经验覆盖选边界、冻结 V6 归因、真实训练和留出测试仍待执行。默认四档中点边界不是已被统计证明的最终选择。
+
+实现入口为 `radar_diffusion/{model_v5,data_v5,count_tiers,train_v5,evaluate_v5,sample_v5}.py`，测试 `tests/test_v5_temporal.py`。通用 checkpoint 工厂支持 V5；旧单帧 sample/evaluate 遇到 V5 时提示使用新入口。

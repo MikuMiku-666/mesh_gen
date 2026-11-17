@@ -218,6 +218,8 @@ def main(argv=None) -> int:
         raise ValueError('mmWaveFlow EMD settings require --mmwaveflow-512')
     device = resolve_device(args.device)
     model, checkpoint, checkpoint_norm = load_model_checkpoint(args.checkpoint, device)
+    if getattr(model.config, 'architecture', None) == 'radar_temporal_v5':
+        raise ValueError('V5 requires python -m radar_diffusion.evaluate_v5')
     root = Path(args.cache)
     index = json.loads((root / "index.json").read_text(encoding="utf-8"))
     if args.split not in index.get("splits", {}):

@@ -82,6 +82,8 @@ def main(argv=None) -> int:
     device = resolve_device(args.device)
     model, checkpoint, normalization = load_model_checkpoint(args.checkpoint, device)
     config = model.config
+    if getattr(config, 'architecture', None) == 'radar_temporal_v5':
+        raise ValueError('V5 requires python -m radar_diffusion.sample_v5 with consecutive conditions')
     if args.count is not None and args.count > int(config.max_points):
         raise ValueError(f"Forced count {args.count} exceeds checkpoint cap {config.max_points}")
     raw, center, feature_version, radar_position = _read_condition(

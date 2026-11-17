@@ -1,0 +1,318 @@
+"""Independent, resumable V5 clip training. Does not resume V4 experiments."""
+import argparse
+import copy
+from dataclasses import asdict
+import json
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.distributed as dist
+from torch.nn.parallel import DistributedDataParallel
+from torch.utils.data import DataLoader, Subset
+
+from .count_tiers import TierPolicy
+from .data_v5 import RadarClipDataset, collate_clips
+from .evaluate_v5 import PROTOCOL, clip_kwargs, to_device, cohort_indices, evaluate_clips
+from .model_v5 import ModelConfigV5, TemporalGeneratorV5
+from .sampling import FullEpochBatchSampler
+from .train import (_init_distributed, _DDPTrainingModule, _atomic_torch_save,
+                    _rng_snapshot, _restore_rng, cache_manifest, create_model,
+                    load_checkpoint_file, load_model_checkpoint, make_generator,
+                    resolve_device, seed_everything)
+
+
+def loss_kwargs(batch):
+    return dict(**clip_kwargs(batch), tier=batch['tier'], tier_valid=batch['tier_valid'])
+
+
+@torch.no_grad()
+def validation_losses(model, loader, device, seed):
+    generator = make_generator(device, seed)
+    totals, examples = {}, 0
+    model.eval()
+    for batch in loader:
+        batch = to_device(batch, device)
+        n = len(batch['features'])
+        losses = model.loss(batch['features'], batch['points'], batch['mask'], batch['counts'],
+                            generator=generator, **loss_kwargs(batch))
+        for key, value in losses.items():
+            totals[key] = totals.get(key, 0.) + float(value)*n
+        examples += n
+    if not examples:
+        raise ValueError('no validation clips')
+    return {k: v/examples for k, v in totals.items()}
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--cache', required=True)
+    p.add_argument('--output', required=True)
+    duration = p.add_mutually_exclusive_group(required=True)
+    duration.add_argument('--epochs', type=int)
+    duration.add_argument('--steps', type=int)
+    p.add_argument('--resume')
+    p.add_argument('--init-v4', help='warm start spatial weights only; independent optimizer and schedule')
+    p.add_argument('--device', default='auto')
+    p.add_argument('--batch-size', type=int, default=2, help='clips per device, each containing F physical frames')
+    p.add_argument('--lr', type=float, default=2e-4)
+    p.add_argument('--ema-decay', type=float, default=.999)
+    p.add_argument('--seed', type=int, default=1234)
+    p.add_argument('--preload-data', action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument('--num-workers', type=int, default=0)
+    p.add_argument('--memory-sequences', type=int, default=8)
+    p.add_argument('--prefetch-factor', type=int, default=2)
+    p.add_argument('--clip-stride', type=int, default=1)
+    p.add_argument('--resample-voxel-m', type=float, default=.1)
+    p.add_argument('--clip-frames', type=int)
+    p.add_argument('--context-frames', type=int,
+                   help='total shared SMPL context; new runs default to 30, 0 restores the original V5 branch')
+    p.add_argument('--count-levels', type=int, nargs='+')
+    p.add_argument('--tier-boundaries', type=float, nargs='+')
+    p.add_argument('--temporal-attention', action=argparse.BooleanOptionalAction, default=None,
+                   help='disable only for the matched spatial-only ablation')
+    for key in ('width', 'heads', 'blocks', 'inducing', 'diffusion-steps'):
+        p.add_argument('--'+key, type=int)
+    p.add_argument('--noise-schedule', choices=('linear', 'cosine'))
+    p.add_argument('--eval-every', type=int, default=1000)
+    p.add_argument('--save-every', type=int, default=1000)
+    p.add_argument('--log-every', type=int, default=50)
+    p.add_argument('--validation-clips', type=int, default=128)
+    p.add_argument('--generation-clips', type=int, default=8, help='0 disables generated-candidate selection')
+    p.add_argument('--generation-steps', type=int, default=50)
+    p.add_argument('--generation-repeats', type=int, default=2)
+    p.add_argument('--validation-seed', type=int, default=20261116)
+    p.add_argument('--dist-backend', default='auto', choices=('auto', 'nccl', 'gloo'))
+    p.add_argument('--dist-timeout-minutes', type=int, default=360)
+    p.add_argument('--local-rank', '--local_rank', dest='local_rank', type=int)
+    args = p.parse_args(argv)
+    for key in ('batch_size', 'clip_stride', 'eval_every', 'save_every', 'log_every',
+                'validation_clips', 'generation_steps', 'generation_repeats', 'memory_sequences', 'prefetch_factor'):
+        if getattr(args, key) < 1:
+            raise ValueError(f'{key} must be positive')
+    if (args.steps is not None and args.steps < 1 or args.epochs is not None and args.epochs < 1
+            or args.num_workers < 0 or args.generation_clips < 0
+            or not np.isfinite(args.lr) or args.lr <= 0 or not 0 <= args.ema_decay < 1):
+        raise ValueError('invalid duration, worker count, learning rate or EMA decay')
+    if args.resume and args.init_v4:
+        raise ValueError('resume and init-v4 are mutually exclusive')
+    distributed = _init_distributed(args)
+    rank = distributed['rank'] if distributed else 0
+    world = distributed['world_size'] if distributed else 1
+    device = distributed['device'] if distributed else resolve_device(args.device)
+    seed_everything(args.seed+rank)
+    root = Path(args.cache)
+    index = json.loads((root/'index.json').read_text(encoding='utf-8'))
+    if index.get('partial') or not index.get('physics') or not index.get('geometry'):
+        raise ValueError('V5 requires the complete V4 geometry/visibility training cache')
+    if set(index['splits'].get('train', [])) & set(index['splits'].get('val', [])):
+        raise ValueError('train/val sequences overlap')
+    manifest = cache_manifest(root, index)
+    overrides = {key: getattr(args, key) for key in (
+        'clip_frames', 'context_frames', 'count_levels', 'tier_boundaries', 'temporal_attention',
+        'width', 'heads', 'blocks', 'inducing', 'diffusion_steps', 'noise_schedule') if getattr(args, key) is not None}
+    if 'count_levels' in overrides:
+        overrides['count_levels'] = tuple(overrides['count_levels'])
+        overrides['max_points'] = max(overrides['count_levels'])
+    if 'tier_boundaries' in overrides:
+        overrides['tier_boundaries'] = tuple(overrides['tier_boundaries'])
+    saved = load_checkpoint_file(args.resume) if args.resume else None
+    if saved:
+        if saved.get('protocol') != PROTOCOL:
+            raise ValueError('resume requires a V5 checkpoint with the same protocol')
+        config = ModelConfigV5(**saved['model_config'])
+        if any(getattr(config, k) != v for k, v in overrides.items()):
+            raise ValueError('resume model configuration changed; use a new output root')
+    else:
+        overrides.setdefault('context_frames', 30)
+        config = ModelConfigV5(feature_dim=index['feature_dim'], window=index['window'],
+            surface_points=index['geometry']['surface_points'], xyz_scale=index['normalization']['xyz_scale'], **overrides)
+    if args.generation_steps > config.diffusion_steps:
+        raise ValueError('generation-steps exceeds diffusion-steps')
+    policy = TierPolicy(config.count_levels, config.tier_boundaries)
+    data_settings = dict(seed=args.seed, voxel_m=args.resample_voxel_m, stride=args.clip_stride,
+                         preload=args.preload_data, num_workers=args.num_workers,
+                         memory_sequences=args.memory_sequences, prefetch_factor=args.prefetch_factor)
+    identity = dict(model_config=asdict(config), data_settings=data_settings,
+                    cache_fingerprint=manifest['fingerprint'], world_size=world, batch_size=args.batch_size,
+                    lr=args.lr, ema_decay=args.ema_decay, validation_clips=args.validation_clips,
+                    validation_seed=args.validation_seed, generation_clips=args.generation_clips,
+                    generation_steps=args.generation_steps, generation_repeats=args.generation_repeats,
+                    validation_stride=config.clip_frames)
+    # JSON normalizes tuple/list differences across configuration serialization.
+    identity = json.loads(json.dumps(identity))
+    saved_identity = copy.deepcopy(saved.get('identity')) if saved else None
+    if saved_identity:
+        saved_identity['model_config'].setdefault('context_frames', 0)
+    if saved and saved_identity != identity:
+        raise ValueError('resume data/model/selection identity differs; keep settings or start a new run')
+    output = Path(args.output)
+    occupied = not saved and output.exists() and any(output.iterdir()) if rank == 0 else False
+    if distributed:
+        message = [occupied]
+        dist.broadcast_object_list(message, src=0)
+        occupied = message[0]
+    if occupied:
+        raise ValueError('new V5 training requires an empty output root')
+    output.mkdir(parents=True, exist_ok=True)
+    if distributed:
+        dist.barrier()
+    datasets = dict(frames=config.clip_frames, context_frames=config.context_frames, policy=policy, seed=args.seed,
+        voxel_m=args.resample_voxel_m, memory_sequences=args.memory_sequences, preload=args.preload_data)
+    train = RadarClipDataset(root, 'train', stride=args.clip_stride, **datasets)
+    val = RadarClipDataset(root, 'val', stride=config.clip_frames, **datasets) if rank == 0 else None
+    if not len(train) or rank == 0 and not len(val):
+        raise ValueError('no usable continuous train/validation clips')
+    if (not args.preload_data and args.num_workers == 0 and len(train.base.names) > args.memory_sequences
+            and ((args.steps or 0) > 100 or args.epochs is not None)):
+        raise ValueError('long globally shuffled training requires --preload-data or workers with a larger LRU')
+    sampler = FullEpochBatchSampler(len(train), args.batch_size, args.seed, rank=rank,
+                                   world_size=world, distributed=bool(distributed))
+    options = dict(num_workers=args.num_workers, collate_fn=collate_clips,
+                   generator=torch.Generator().manual_seed(args.seed+rank))
+    if args.num_workers:
+        options.update(persistent_workers=True, prefetch_factor=args.prefetch_factor)
+    loader = DataLoader(train, batch_sampler=sampler, **options)
+    model = create_model(asdict(config)).to(device)
+    initialization = None
+    if args.init_v4:
+        source, source_checkpoint, norm = load_model_checkpoint(args.init_v4, device)
+        if (norm != index['normalization'] or source_checkpoint.get('physics') != index['physics']
+                or source_checkpoint.get('geometry') != index['geometry']):
+            raise ValueError('V4 initialization requires identical normalization/geometry/physics provenance')
+        initialization = model.initialize_spatial(source)
+        del source
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
+    step, best_loss, best_generated = 0, float('inf'), -float('inf')
+    if saved:
+        model.load_state_dict(saved['model_state_dict'])
+        optimizer.load_state_dict(saved['optimizer_state_dict'])
+        sampler.load_state_dict(saved['train_sampler_state'])
+        step, best_loss, best_generated = saved['step'], saved['best_loss'], saved['best_generated']
+        initialization = saved.get('initialization')
+    ema = copy.deepcopy(model).eval().requires_grad_(False) if args.ema_decay else None
+    if saved and ema is not None:
+        ema.load_state_dict(saved['ema_state_dict'])
+    diffusion_generator = make_generator(device, args.seed+rank*100003)
+    if saved:
+        state = saved['rank_rng_states'][rank]
+        _restore_rng(state['global'])
+        diffusion_generator.set_state(state['diffusion'].cpu())
+    wrapper = _DDPTrainingModule(model)
+    training = DistributedDataParallel(wrapper, device_ids=[device.index] if device.type == 'cuda' else None,
+        find_unused_parameters=True) if distributed else wrapper
+    target_steps = args.steps if args.steps is not None else args.epochs*sampler.batches_per_epoch
+    if target_steps <= step:
+        raise ValueError('requested training duration already reached by checkpoint')
+    evaluation = ema if ema is not None else model
+    if rank == 0:
+        val_indices = cohort_indices(val, args.validation_clips, args.validation_seed)
+        val_loader = DataLoader(Subset(val, val_indices), batch_size=args.batch_size,
+                                collate_fn=collate_clips, num_workers=0,
+                                generator=torch.Generator().manual_seed(args.validation_seed))
+        record = dict(protocol=PROTOCOL, identity=identity, arguments=vars(args),
+            train_clips=len(train), validation_cohort=val_indices,
+            effective_frames_per_global_batch=args.batch_size*world*config.clip_frames,
+            preloaded_bytes_per_rank=train.preloaded_bytes,
+            initialization=initialization,
+            checkpoint_meanings=dict(best_loss='lowest fixed-cohort validation loss',
+                best_generated='highest fixed-cohort sequence-macro F1@10cm candidate; inspect all metrics'))
+        raw_counts = np.concatenate(train.clip_counts)
+        tier_labels = np.asarray([policy.assign(counts)[0] for counts in train.clip_counts
+                                  if (counts > 0).any()], dtype=np.int64)
+        record['training_tier_statistics'] = dict(split='train', unit='training_clip_frame_occurrences',
+            raw_count_quantiles={str(q): float(np.quantile(raw_counts, q)) for q in (0, .5, .8, .9, .95, .99, 1)},
+            nonempty_clip_tier_histogram=np.bincount(tier_labels, minlength=len(policy.levels)).tolist(),
+            empirical_policy='fixed configurable boundaries; no Gaussian fit or held-out threshold fitting')
+        (output/'config.json').write_text(json.dumps(record, indent=2, ensure_ascii=False)+'\n', encoding='utf-8')
+        print(json.dumps(dict(event='start', train_clips=len(train), frames=config.clip_frames,
+                              context_frames=config.context_frames or config.window+config.clip_frames-1,
+                              levels=config.count_levels, target_steps=target_steps), ensure_ascii=False), flush=True)
+
+    def save(names):
+        state = {'global': _rng_snapshot(), 'diffusion': diffusion_generator.get_state()}
+        states = [None]*world if distributed else [state]
+        if distributed:
+            dist.all_gather_object(states, state)
+        if rank == 0:
+            payload = dict(format_version=5, protocol=PROTOCOL, model_config=asdict(config),
+                model_state_dict=model.state_dict(), ema_state_dict=ema.state_dict() if ema is not None else None,
+                optimizer_state_dict=optimizer.state_dict(), step=step, best_loss=best_loss,
+                best_generated=best_generated, train_sampler_state=sampler.state_dict(), rank_rng_states=states,
+                normalization=index['normalization'], physics=index['physics'], geometry=index['geometry'],
+                feature_version=index.get('feature_version'), radar_position_m=index.get('radar_position_m'),
+                cache_manifest=manifest, identity=identity, data_settings=data_settings, initialization=initialization)
+            for name in names:
+                _atomic_torch_save(payload, output/name)
+
+    log = (output/'train.jsonl').open('a', encoding='utf-8') if rank == 0 else None
+    try:
+        while step < target_steps:
+            for cpu_batch in loader:
+                batch = to_device(cpu_batch, device)
+                model.train()
+                optimizer.zero_grad(set_to_none=True)
+                loss = training(batch['features'], batch['points'], batch['mask'], batch['counts'],
+                                generator=diffusion_generator, **loss_kwargs(batch))
+                if not bool(torch.isfinite(loss)):
+                    raise FloatingPointError('nonfinite V5 training loss')
+                loss.backward()
+                norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.)
+                if not bool(torch.isfinite(norm)):
+                    raise FloatingPointError('nonfinite V5 gradient norm')
+                optimizer.step()
+                if ema is not None:
+                    with torch.no_grad():
+                        for target, source in zip(ema.parameters(), model.parameters()):
+                            target.mul_(args.ema_decay).add_(source, alpha=1-args.ema_decay)
+                        for target, source in zip(ema.buffers(), model.buffers()):
+                            target.copy_(source)
+                sampler.advance()
+                step += 1
+                if rank == 0 and (step == 1 or step % args.log_every == 0):
+                    event = dict(step=step, epoch=sampler.epoch,
+                                 **{k: float(v.detach()) for k, v in wrapper.last_losses.items()})
+                    log.write(json.dumps(event, allow_nan=False)+'\n')
+                    log.flush()
+                    print(json.dumps(event, allow_nan=False), flush=True)
+                names = []
+                if step % args.eval_every == 0 or step == target_steps:
+                    if distributed:
+                        dist.barrier()
+                    if rank == 0:
+                        losses = validation_losses(evaluation, val_loader, device, args.validation_seed)
+                        event = dict(step=step, validation=losses)
+                        if losses['loss'] < best_loss:
+                            best_loss = losses['loss']
+                            names.append('best_loss.pt')
+                        if args.generation_clips:
+                            report = evaluate_clips(evaluation, val, val_indices[:args.generation_clips], device,
+                                steps=args.generation_steps, repeats=args.generation_repeats, seed=args.validation_seed)
+                            report['checkpoint'] = dict(step=step, weights='ema' if ema is not None else 'online')
+                            score = report['spatial']['generated_vs_raw']['sequence_macro']['f1_10cm']['mean']
+                            event['generated_candidate_f1_10cm'] = score
+                            (output/f'validation_{step:08d}.json').write_text(
+                                json.dumps(report, indent=2, allow_nan=False)+'\n', encoding='utf-8')
+                            if score is not None and score > best_generated:
+                                best_generated = score
+                                names.append('best_generated.pt')
+                        log.write(json.dumps(event, allow_nan=False)+'\n')
+                        log.flush()
+                        print(json.dumps(event, allow_nan=False), flush=True)
+                    if distributed:
+                        dist.barrier()
+                if step % args.save_every == 0 or step % args.eval_every == 0 or step == target_steps:
+                    names.append('last.pt')
+                    save(names)
+                if step == target_steps:
+                    break
+    finally:
+        if log is not None:
+            log.close()
+        if distributed:
+            dist.destroy_process_group()
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
