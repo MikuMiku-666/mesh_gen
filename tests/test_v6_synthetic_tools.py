@@ -9,6 +9,38 @@ import torch
 
 from tools.compare_v6_synthetic_eval import main, summarize
 from tools.export_v6_synthetic import export_sequence, read_timestamps, write_manifest
+from tools.evaluate_v6_xyz_pair import pelvis_comparison
+from tools.export_v6_xyz_pair import select_clip_rows
+
+
+def test_paired_full_export_keeps_gaps_and_preview_is_contiguous():
+    starts = list(range(3, 9)) + list(range(18, 24))
+    assert select_clip_rows(starts, 3, 0, 20) == [3, 6, 18, 21]
+    assert select_clip_rows(starts, 3, 6, 20) == [18, 21]
+    with pytest.raises(ValueError, match='continuous'):
+        select_clip_rows(starts, 3, 9, 20)
+
+
+def test_pelvis_comparison_uses_only_consecutive_shared_endpoints(tmp_path):
+    for version, shift in [('real', 0.), ('v4', .002), ('v5', .001)]:
+        folder = tmp_path/version
+        folder.mkdir()
+        fields = ['sequence', 'frame', 'pelvis_error_mm'] + [
+            f'{kind}_pelvis_{axis}_m' for kind in ('predicted', 'gt') for axis in 'xyz']
+        with (folder/'per_frame.csv').open('w', newline='') as handle:
+            writer = csv.writer(handle)
+            writer.writerow(fields)
+            for frame in ([0, 1, 3] if version == 'v4' else [0, 1, 2, 3]):
+                x = frame * .001
+                error = shift if frame else 0.
+                writer.writerow(['test', frame, error*1000, x+error, 0, 0, x, 0, 0])
+    pelvis_comparison(tmp_path, tmp_path, {'sequences': {'test': {'original_start': 100}}})
+    report = json.loads((tmp_path/'pelvis_temporal.json').read_text())
+    assert report['common_frames'] == 3 and report['consecutive_pairs'] == 1
+    assert report['temporal']['v4_step_error_mm']['mean'] == pytest.approx(2.)
+    assert report['temporal']['v5_step_error_mm']['mean'] == pytest.approx(1.)
+    with (tmp_path/'pelvis_steps.csv').open(newline='') as handle:
+        assert next(csv.DictReader(handle))['original_frame'] == '101'
 
 
 def test_shared_cohort_and_missing_metrics(tmp_path):

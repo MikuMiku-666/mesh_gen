@@ -82,13 +82,30 @@ python -m radar_diffusion.train_v5 \
 
 可选 `--init-v4 runs/single_person_v4_visibility/best_generated.pt` 仅复用兼容空间权重，要求归一化、几何、可见性来源一致；不复制旧自由点数头、扩散 schedule 或优化器。结构尺寸不兼容会报错。
 
-双卡将入口换成 `torchrun --standalone --nproc_per_node=2 -m radar_diffusion.train_v5`，使用新输出根并指定服务器可用后端，例如 `--device cuda --dist-backend gloo`。`batch-size` 是**每卡片段数**，F=6、batch=2 即每卡 12 帧。本地已通过两进程 CPU/Gloo 的微型训练与恢复，未验证厂商双卡性能。Preload 默认开启，每 rank 独占一份 CPU 数据；内存不足才关闭并提高 worker/LRU，不用全局 shuffle 的 0 worker/8 序列 LRU 跑长任务。
+双卡将入口换成 `torchrun --standalone --nproc_per_node=2 -m radar_diffusion.train_v5`，使用新输出根并指定服务器可用后端，例如 `--device cuda --dist-backend gloo`。`batch-size` 是**每卡片段数**，F=6、batch=2 即每卡 12 帧。本地已通过两进程 CPU/Gloo 的微型训练与恢复，未验证厂商双卡性能。Preload 默认开启，每 rank 独占一份 CPU 数据。
 
-续训保持原模型、数据、验证和优化器设置，增加 `--resume <同任务 last.pt>`，延长总 epochs/steps。identity 不同会拒绝恢复。检查点：
+续训保持原模型、数据指纹、采样设置、批大小、验证和优化器设置，增加 `--resume <同任务 last.pt>`，延长总 epochs/steps。V5 允许在续训时调整数据加载方式、worker 数、LRU 和预取量。消费游标在每次优化器更新后前进。检查点：
 
 - `last.pt`：完整恢复点，含模型、EMA、优化器、消费游标和各 rank RNG。
 - `best_loss.pt`：固定验证条件的最低损失。
 - `best_generated.pt`：独立 V5 协议的序列宏 F1@10cm 候选，不代表全部质量最优。
+
+### Windows 单卡低内存续训
+
+将完整 V4 缓存的 `index.json`、它引用的点云、几何、可见性文件及可见性 `index.json` 原样复制到本地，保留各文件的相对路径。复制 `last.pt` 和两个 best 权重到本地训练目录。下面沿用原始运行的单卡 batch 16 和 20 个 epoch：
+
+```powershell
+python -m radar_diffusion.train_v5 `
+  --cache data_cache/v5_4070/single_person_v4_visibility_training `
+  --output runs/v5_temporal_tiers_f6_c30_b16_4070 `
+  --resume runs/v5_temporal_tiers_f6_c30_b16_4070/last.pt `
+  --epochs 20 --batch-size 16 --device cuda:0 `
+  --mmap-data --num-workers 1 --prefetch-factor 1 --memory-sequences 32 --save-every 100
+```
+
+从保存了多张 GPU 随机数状态的服务器断点首次迁移时，追加 `--resume-source-cuda-index 0`，其中 `0` 是保存时训练进程看到的 GPU 索引。本地恢复时可直接使用上面的命令。`--mmap-data` 启动时在输出目录内逐序列校验数据并生成临时映射文件，随后由系统按需读取页面，约需额外 3 GiB 磁盘空间。上述设置由一个 worker 预取一个批次，沿用原来的全局片段顺序。
+
+在上述命令中启用 `--adaptive-prefetch --num-workers 6 --prefetch-factor 4 --ram-reserve-gib 4` 可让 V5 在单进程训练中自动试探预取量。worker 数和每个 worker 的预取批数是上限。从断点记录的可用档位开始，每档跳过 16 步预热并用 96 个训练步比较步速，训练内验证和保存耗时另计。候选档需要至少快 5% 才保留，可用内存连续低于阈值时降档。切换只重建读取器，并从已消费的批次之后继续。日志用 `adaptive_prefetch` 记录试探、保留和回退。
 
 ## 评测
 
@@ -132,6 +149,36 @@ python -m radar_diffusion.evaluate_v5 \
 ```
 
 `spatial.v4_generated_vs_raw` 和 `temporal.v4_generated_vs_raw` 是 V4 的独立摘要。比较质心位移时看 `paired_temporal.v4` 和 `paired_temporal.v5` 的 `sequence_macro.mean_step_error_m`。这两个数使用同一批片段内部的有效转移及采样重复，要求两模型和 GT 在参与的帧都有点。各项指标的 `overall` 会给出有效和跳过的样本数。
+
+### 冻结 V6-XYZ 的下游评测
+
+用同一份三通道 V6-XYZ 权重分别推理实测雷达、V4 和 V5。输入序列来自生成器 test 与 V6 test 的交集。两种生成器自主预测点数，使用同一组目标帧和 DDIM 步数。导出保留世界坐标、原始时间戳和对应 SMPL 标签。合成 CSV 的 V 列为格式占位，V6-XYZ 使用 XYZ。
+
+快速评测用 `--frames-per-sequence 156`，取每条序列靠近中点的连续帧。服务器全量用 `--frames-per-sequence 0`，按原始行号导出所有可用且互不重叠的 V5 片段。缺少生成条件的行保留时间戳和空点云。V6 沿用 checkpoint 的窗口和质量过滤，只在三组都有结果且对应指标有限的帧上比较。若要复现本地结果，使用本地评测的 V4 125,000 步、V5 165,000 步和 V6-XYZ 第 27 轮权重，权重哈希记录在各阶段的元数据中。
+
+```bash
+cd /mnt/data/lzy/workspace/mesh_gen
+PYTHON=/root/miniconda3/envs/PT/bin/python
+SMPL_ROOT=/mnt/data/lzy/workspace/mm-smpl
+OUT=runs/validation/v6_xyz_v4_v5_full
+# 指定已同步到服务器的 V5 权重文件
+: "${V5_CHECKPOINT:?Set V5_CHECKPOINT to the transferred checkpoint}"
+
+"$PYTHON" -m tools.export_v6_xyz_pair \
+  --cache data_cache/single_person_v4_visibility_training \
+  --v4-checkpoint runs/single_person_v4_visibility/best_generated.pt \
+  --v5-checkpoint "$V5_CHECKPOINT" --source-data-root "$SMPL_ROOT/dataset" \
+  --source-split-manifest "$SMPL_ROOT/checkpoints/smpl/dataset_split.json" \
+  --output-root "$OUT" --frames-per-sequence 0 \
+  --sample-steps 50 --seed 20261116 --device cuda:0
+
+"$PYTHON" -m tools.evaluate_v6_xyz_pair \
+  --export-root "$OUT" --mm-smpl-root "$SMPL_ROOT" \
+  --v6-checkpoint "$SMPL_ROOT/checkpoints/smplv6/v6_xyz_ptv2_official_g6_8_10_w51_b32/best.pt" \
+  --device cuda --batch-size 6
+```
+
+两条命令都支持在参数和输入一致时加 `--resume`。`evaluation/{real,v4,v5}` 保留 V6 完整单组报告，`comparison/comparison.md` 汇总公共帧的 MPJPE、根对齐 MPJPE、MPVPE、根对齐 MPVPE、PA-MPJPE、骨盆位置和根旋转误差。逐帧骨盆位移见 `comparison/pelvis_steps.csv`，使用原始帧号，只有连续且三组共同有效的端点才参与。
 
 ## 只用 SMPL 条件生成
 

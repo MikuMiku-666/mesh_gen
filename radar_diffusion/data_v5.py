@@ -9,13 +9,56 @@ from .count_tiers import TierPolicy, canonical_indices, frame_seed
 from .data import RadarFrameDataset, MODEL_CONDITION_KEYS, standardize_features
 
 
+class _MappedRadarFrameDataset(RadarFrameDataset):
+    """Decode and validate once, then let the OS page in frame slices on demand."""
+
+    def __init__(self, cache_root, split, memory_sequences, include_velocity, mapped_root):
+        super().__init__(cache_root, split, 1, include_velocity)
+        self.mapped_root = mapped_root / split
+        self.mapped_root.mkdir()
+        self.arrays = {}
+        keys = ('features', 'translations', 'attributes', 'offsets', 'centers',
+                'frame_indices', 'timestamps', 'joint_features', 'surface_features',
+                'geometry_valid', 'region_features', 'global_features')
+        for name in self.names:
+            data = super()._load(name)
+            path = self.mapped_root / f'{len(self.arrays)}.bin'
+            layout = {}
+            with path.open('wb') as stream:
+                for key in keys:
+                    if key in data:
+                        array = data[key]
+                        layout[key] = (array.shape, array.dtype, stream.tell())
+                        array.tofile(stream)
+            self.arrays[name] = (path, layout)
+        self.loaded.clear()
+        self.memory_sequences = max(1, memory_sequences)
+
+    def _load(self, name):
+        if name not in self.loaded:
+            path, layout = self.arrays[name]
+            mapped = np.memmap(path, mode='r', dtype=np.uint8)
+            self.loaded[name] = {key: np.ndarray(shape, dtype, buffer=mapped, offset=offset)
+                                 for key, (shape, dtype, offset) in layout.items()}
+            if len(self.loaded) > self.memory_sequences:
+                self.loaded.popitem(last=False)
+        self.loaded.move_to_end(name)
+        return self.loaded[name]
+
+
 class RadarClipDataset(Dataset):
     def __init__(self, cache_root, split='train', *, frames=6, stride=1,
                  policy=None, seed=1234, voxel_m=.1, memory_sequences=8,
-                 preload=False, include_velocity=False, context_frames=0):
+                 preload=False, include_velocity=False, context_frames=0, mapped_root=None):
         if type(frames) is not int or frames < 1 or type(stride) is not int or stride < 1:
             raise ValueError('frames and stride must be positive integers')
-        self.base = RadarFrameDataset(cache_root, split, memory_sequences, include_velocity)
+        if mapped_root is None:
+            self.base = RadarFrameDataset(cache_root, split, memory_sequences, include_velocity)
+        else:
+            if preload:
+                raise ValueError('mapped data and in-memory preload are mutually exclusive')
+            self.base = _MappedRadarFrameDataset(cache_root, split, memory_sequences,
+                                                 include_velocity, mapped_root)
         self.index, self.root = self.base.index, self.base.root
         self.frames, self.policy = frames, policy or TierPolicy()
         if (type(context_frames) is not int or context_frames < 0

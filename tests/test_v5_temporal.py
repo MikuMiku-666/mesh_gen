@@ -211,7 +211,8 @@ def test_v5_train_resume_evaluate_and_smpl_only_sample(fixture, tmp_path, contex
     model, cp, _ = load_model_checkpoint(run/'last.pt', torch.device('cpu'))
     assert cp['step'] == 1 and model.config.clip_frames == 3 and model.config.context_frames == context_frames
     assert (run/'best_loss.pt').is_file() and (run/'best_generated.pt').is_file()
-    train([*common, '--steps', '2', '--resume', str(run/'last.pt')])
+    # Changing the data loader on resume must preserve the exact optimizer trajectory.
+    train([*common, '--steps', '2', '--resume', str(run/'last.pt'), '--mmap-data'])
     _, cp, _ = load_model_checkpoint(run/'last.pt', torch.device('cpu'))
     assert cp['step'] == 2
     uninterrupted = tmp_path/'v5_uninterrupted'
