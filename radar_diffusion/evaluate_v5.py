@@ -8,10 +8,12 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from tqdm import tqdm
 
 from .count_tiers import TierPolicy, allocation_metrics, frame_seed
 from .data import MODEL_CONDITION_KEYS
 from .data_v5 import RadarClipDataset, collate_clips
+from .evaluation_protocol import condition_seed
 from .metrics import evaluate_cloud_pair, summarize_metric_rows, reference_distribution_standard
 from .train import load_model_checkpoint, make_generator, resolve_device
 
@@ -29,6 +31,8 @@ def to_device(batch, device):
 
 def cohort_indices(dataset, limit, seed):
     """Fixed, sequence-balanced clip cohort; index RNG never reads target clouds."""
+    if limit == 0:
+        return list(range(len(dataset)))
     rng = np.random.default_rng(seed)
     groups = defaultdict(list)
     for i, name in enumerate(dataset.sequence_names):
@@ -102,14 +106,34 @@ def summarize(rows, temporal=False):
     return dict(overall=overall, sequence_macro=macro, per_sequence=per_sequence)
 
 
+def sample_v4_frames(model, batch, item, *, steps, seed, repeat, scale):
+    """Independent V4 draws on the frame conditions of the selected V5 clip."""
+    features = batch['features'][0]
+    geometry = {key: batch[key][0] for key in MODEL_CONDITION_KEYS if key in batch}
+    clouds = []
+    for i, frame in enumerate(item['frame_index'].tolist()):
+        identity = f'{item["sequence"]}:{frame}'
+        generator = make_generator(features.device, condition_seed(seed, identity, repeat))
+        kwargs = {key: value[i:i+1] for key, value in geometry.items()}
+        result = model.sample(features[i:i+1], steps=steps, generator=generator, **kwargs)
+        points = result['points'][0, result['mask'][0]].cpu().numpy()
+        clouds.append(points * scale + item['center'][i].numpy())
+    return clouds
+
+
 @torch.no_grad()
 def evaluate_clips(model, dataset, indices, device, *, steps=50, repeats=2, seed=20261116,
-                   decision='sample', export_dir=None):
+                   decision='sample', export_dir=None, v4_model=None):
     if not indices or repeats < 1:
         raise ValueError('evaluation requires clips and positive repeats')
     model.eval()
     spatial = {key: [] for key in ('generated_vs_raw', 'generated_vs_canonical', 'canonical_vs_raw')}
     temporal = {key: [] for key in spatial}
+    if v4_model is not None:
+        v4_model.eval()
+        spatial['v4_generated_vs_raw'] = []
+        temporal['v4_generated_vs_raw'] = []
+    common_temporal = {'v4': [], 'v5': []}
     logits, targets, valid, sampled = [], [], [], []
     presence_probability, presence_target, predicted_presence = [], [], []
     repeat_fraction, retained_fraction, raw_counts = [], [], []
@@ -153,6 +177,15 @@ def evaluate_clips(model, dataset, indices, device, *, steps=50, repeats=2, seed
             pairs = dict(generated_vs_raw=(generated, raw), generated_vs_canonical=(generated, canonical))
             if repeat == 0:
                 pairs['canonical_vs_raw'] = (canonical, raw)
+            if v4_model is not None:
+                v4_clouds = sample_v4_frames(v4_model, batch, item, steps=steps, seed=seed,
+                                            repeat=repeat, scale=scale)
+                pairs['v4_generated_vs_raw'] = (v4_clouds, raw)
+                # Mark the same transitions as missing when either model emits an empty frame.
+                common_gt = [gt if len(v4) and len(v5) else gt[:0]
+                             for gt, v4, v5 in zip(raw, v4_clouds, generated)]
+                for version, clouds in (('v4', v4_clouds), ('v5', generated)):
+                    common_temporal[version].extend(temporal_rows(clouds, common_gt, times, name, first, repeat))
             for key, (left, right) in pairs.items():
                 for i, (gen, ref) in enumerate(zip(left, right)):
                     row = evaluate_cloud_pair(gen, ref, position)
@@ -169,7 +202,7 @@ def evaluate_clips(model, dataset, indices, device, *, steps=50, repeats=2, seed
                     tier=result['tier'].cpu().numpy(), center=center, timestamps=times,
                     frame_indices=item['frame_index'].numpy(), sequence=np.asarray(name))
     p, y, chosen_presence = map(torch.cat, (presence_probability, presence_target, predicted_presence))
-    return dict(protocol=PROTOCOL, tier_policy=asdict(dataset.policy),
+    report = dict(protocol=PROTOCOL, tier_policy=asdict(dataset.policy),
                 conditions=identities, clips=len(indices), repeats=repeats, steps=steps, seed=seed,
                 cohort_fingerprint=hashlib.sha256(json.dumps(identities, sort_keys=True).encode()).hexdigest(),
                 canonicalization=dict(version='voxel_mass_systematic_balanced_repeat_v1',
@@ -192,15 +225,40 @@ def evaluate_clips(model, dataset, indices, device, *, steps=50, repeats=2, seed
                 spatial={k: summarize(v) for k, v in spatial.items()},
                 temporal={k: summarize(v, temporal=True) for k, v in temporal.items()},
                 reference_distribution_standard=reference_distribution_standard())
+    if v4_model is not None:
+        report['v4_sampling'] = dict(solver='ddim', seed_scope='independent per frame and repeat',
+                                     count_source='sampled from the V4 count head')
+        report['paired_temporal'] = dict(
+            scope='same within-clip transitions and repeats; both predictions and GT must be nonempty',
+            **{version: summarize(rows, temporal=True) for version, rows in common_temporal.items()})
+    return report
+
+
+def validate_checkpoint_cache(model, checkpoint, norm, index):
+    if (int(index['window']) != model.config.window or int(index['feature_dim']) != model.config.feature_dim
+            or index['normalization'] != norm
+            or any(index.get(key) != checkpoint.get(key) for key in ('physics', 'geometry', 'feature_version'))):
+        raise ValueError(f'{model.config.architecture} checkpoint does not match the evaluation cache')
+    position = checkpoint.get('radar_position_m')
+    cache_position = index.get('radar_position_m')
+    if position is not None and cache_position is not None and not np.allclose(
+            position, cache_position, rtol=0, atol=1e-6):
+        raise ValueError('Checkpoint and cache use different radar positions')
+
+
+def checkpoint_metadata(path, checkpoint):
+    return dict(path=str(Path(path).resolve()), step=checkpoint.get('step'),
+                weights='ema' if checkpoint.get('ema_state_dict') is not None else 'online')
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--cache', required=True)
     p.add_argument('--checkpoint', required=True)
+    p.add_argument('--v4-checkpoint', help='Evaluate V4 frame by frame on the same clips and include it in the report')
     p.add_argument('--output', required=True)
     p.add_argument('--split', choices=('val', 'test'), default='val')
-    p.add_argument('--max-clips', type=int, default=32)
+    p.add_argument('--max-clips', type=int, default=32, help='0 evaluates all eligible clips')
     p.add_argument('--sample-steps', type=int, default=50)
     p.add_argument('--repeats', type=int, default=2)
     p.add_argument('--seed', type=int, default=20261116)
@@ -209,6 +267,8 @@ def main(argv=None):
     p.add_argument('--preload-data', action='store_true')
     p.add_argument('--export-dir')
     args = p.parse_args(argv)
+    if args.max_clips < 0:
+        p.error('--max-clips must be nonnegative')
     device = resolve_device(args.device)
     model, checkpoint, norm = load_model_checkpoint(args.checkpoint, device)
     if model.config.architecture != 'radar_temporal_v5':
@@ -218,18 +278,33 @@ def main(argv=None):
         context_frames=model.config.context_frames,
         stride=model.config.clip_frames, policy=TierPolicy(model.config.count_levels, model.config.tier_boundaries),
         seed=settings['seed'], voxel_m=settings['voxel_m'], preload=args.preload_data)
-    if (dataset.index['normalization'] != norm or dataset.index.get('physics') != checkpoint.get('physics')
-            or dataset.index.get('geometry') != checkpoint.get('geometry')
-            or dataset.index.get('feature_version') != checkpoint.get('feature_version')):
-        raise ValueError('evaluation cache normalization/geometry/physics differs from checkpoint')
-    report = evaluate_clips(model, dataset, cohort_indices(dataset, args.max_clips, args.seed), device,
-        steps=args.sample_steps, repeats=args.repeats, seed=args.seed, decision=args.decision, export_dir=args.export_dir)
-    report['checkpoint'] = dict(path=str(Path(args.checkpoint).resolve()), step=checkpoint.get('step'),
-                               weights='ema' if checkpoint.get('ema_state_dict') is not None else 'online')
+    validate_checkpoint_cache(model, checkpoint, norm, dataset.index)
+    v4_model, v4_metadata = None, None
+    if args.v4_checkpoint:
+        v4_model, v4_checkpoint, v4_norm = load_model_checkpoint(args.v4_checkpoint, device)
+        if v4_model.config.architecture != 'radar_visibility_v4':
+            raise ValueError('--v4-checkpoint requires a V4 checkpoint')
+        validate_checkpoint_cache(v4_model, v4_checkpoint, v4_norm, dataset.index)
+        v4_metadata = checkpoint_metadata(args.v4_checkpoint, v4_checkpoint)
+        del v4_checkpoint
+    indices = cohort_indices(dataset, args.max_clips, args.seed)
+    with tqdm(indices, desc='Evaluate clips', unit='clip', disable=None) as progress:
+        report = evaluate_clips(model, dataset, progress, device, steps=args.sample_steps,
+            repeats=args.repeats, seed=args.seed, decision=args.decision, export_dir=args.export_dir,
+            v4_model=v4_model)
+    report['checkpoint'] = checkpoint_metadata(args.checkpoint, checkpoint)
+    report['split'] = args.split
+    if v4_metadata is not None:
+        report['v4_checkpoint'] = v4_metadata
     path = Path(args.output)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)+'\n', encoding='utf-8')
-    print(json.dumps(dict(output=str(path), allocation=report['allocation']), ensure_ascii=False))
+    summary = dict(output=str(path), allocation=report['allocation'])
+    if v4_metadata is not None:
+        summary['paired_centroid_step_error_m'] = {
+            version: report['paired_temporal'][version]['sequence_macro']['mean_step_error_m']['mean']
+            for version in ('v4', 'v5')}
+    print(json.dumps(summary, ensure_ascii=False))
     return 0
 
 

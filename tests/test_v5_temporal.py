@@ -156,10 +156,12 @@ def write_frame_cache(root):
 
 
 def test_clips_never_cross_missing_frames_padding_source_rows_and_empty(tmp_path):
+    from radar_diffusion.evaluate_v5 import cohort_indices
     root = tmp_path/'cache'
     write_frame_cache(root)
     ds = RadarClipDataset(root, frames=3, policy=TierPolicy((2, 4, 8)), include_velocity=True, preload=True)
     assert len(ds) == 2
+    assert cohort_indices(ds, 0, 123) == [0, 1]
     assert ds[0]['frame_index'].tolist() == [1, 2, 3]
     assert ds[1]['frame_index'].tolist() == [5, 6, 7]
     item = ds[0]
@@ -191,6 +193,7 @@ from test_physics_training_cache import fixture
 
 @pytest.mark.parametrize('context_frames', [0, 6])
 def test_v5_train_resume_evaluate_and_smpl_only_sample(fixture, tmp_path, context_frames):
+    from radar_diffusion.model_v4 import ModelConfigV4
     from radar_diffusion.physics_condition import prepare_training_cache
     from radar_diffusion.train_v5 import main as train
     from radar_diffusion.evaluate_v5 import main as evaluate
@@ -231,6 +234,30 @@ def test_v5_train_resume_evaluate_and_smpl_only_sample(fixture, tmp_path, contex
     assert data['canonicalization']['condition_union_frames'] == (context_frames or 5)
     assert 'generated_vs_raw' in data['temporal']
     assert 'count_mae' not in report.read_text()
+    assert 'paired_temporal' not in data
+
+    v4_config = {key: cp['model_config'][key] for key in ModelConfigV4.__dataclass_fields__}
+    v4_config['architecture'] = 'radar_visibility_v4'
+    v4_checkpoint = tmp_path/'v4.pt'
+    torch.save(dict(model_config=v4_config, model_state_dict=create_model(v4_config).state_dict(),
+        step=17, **{key: cp[key] for key in ('normalization', 'physics', 'geometry', 'feature_version',
+                                           'radar_position_m')}), v4_checkpoint)
+    comparison = tmp_path/'comparison.json'
+    evaluate(['--cache', str(combined), '--checkpoint', str(run/'last.pt'), '--output', str(comparison),
+        '--v4-checkpoint', str(v4_checkpoint), '--device', 'cpu', '--max-clips', '1',
+        '--sample-steps', '2', '--repeats', '1'])
+    compared = json.loads(comparison.read_text())
+    assert compared['conditions'] == data['conditions']
+    assert compared['v4_checkpoint']['step'] == 17
+    assert 'v4_generated_vs_raw' in compared['spatial']
+    assert 'v4_generated_vs_raw' in compared['temporal']
+    assert compared['temporal']['generated_vs_raw'] == data['temporal']['generated_vs_raw']
+    paired = compared['paired_temporal']
+    v4_steps = paired['v4']['overall']['mean_step_error_m']
+    v5_steps = paired['v5']['overall']['mean_step_error_m']
+    assert v4_steps['samples'] == v5_steps['samples']
+    assert v4_steps['samples'] + v4_steps['skipped_samples'] == 2
+
     source = json.loads((geo/'index.json').read_text())
     name = source['splits']['train'][0]
     conditions = []

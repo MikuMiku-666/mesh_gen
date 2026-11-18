@@ -117,6 +117,22 @@ python -m radar_diffusion.evaluate_v5 \
 
 选档准确只说明符合预算协议，**不单独证明空间分配合理**。重点检查 `canonical_vs_raw`：标准化是否先改变了 GT 中心、时间增量和密度。步长小不自动更好，中心要匹配真实运动。局部数量似然仍作为训练监督，局部诊断改为归一化质量 TV，不把原始 N 的 MAE 换个名字。冻结 V6 的骨盆误差还需另做相同条件下游实测。
 
+### 与 V4 逐帧生成对比
+
+给同一个评测命令加 `--v4-checkpoint`，即可在同一批目标帧和原始 GT 上对比两个模型。V4 每帧使用自己的局部 SMPL、几何和可见性条件，独立采样点数和 DDIM 初始噪声。`--max-clips 0` 会评测指定 split 内全部满足上下文要求的非重叠片段。
+
+```bash
+python -m radar_diffusion.evaluate_v5 \
+  --cache data_cache/single_person_v4_visibility_training \
+  --checkpoint runs/v5_temporal_tiers_f6_c30_b16/best_generated.pt \
+  --v4-checkpoint runs/single_person_v4_visibility/best_generated.pt \
+  --split val --max-clips 0 --sample-steps 50 --repeats 2 \
+  --seed 20261116 --device cuda:1 --preload-data \
+  --output runs/validation/v4_v5_best_paired/val.json
+```
+
+`spatial.v4_generated_vs_raw` 和 `temporal.v4_generated_vs_raw` 是 V4 的独立摘要。比较质心位移时看 `paired_temporal.v4` 和 `paired_temporal.v5` 的 `sequence_macro.mean_step_error_m`。这两个数使用同一批片段内部的有效转移及采样重复，要求两模型和 GT 在参与的帧都有点。各项指标的 `overall` 会给出有效和跳过的样本数。
+
 ## 只用 SMPL 条件生成
 
 用现有 `python -m radar_diffusion.prepare condition ...` 为连续 F 帧分别导出条件；每个文件保留自己的 W 帧窗。使用同一 SMPL 文件、FPS、资产、雷达参数、`--surface-velocity`、`--physics-training-cache`，参见 [V4 条件导出](PHYSICS_VISIBILITY_TRAINING.md)。
