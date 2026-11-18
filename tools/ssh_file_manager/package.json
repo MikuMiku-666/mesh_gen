@@ -1,0 +1,1 @@
+{"name":"amber-files","version":"1.0.0","private":true,"type":"module","description":"Local browser SSH/SFTP file manager","engines":{"node":">=22"},"scripts":{"start":"node server.mjs","check":"node --check server.mjs && node --check ssh-auth.mjs && node --check public/app.js","test":"node --test tests/*.test.mjs"},"dependencies":{"ssh2":"1.17.0"}}
