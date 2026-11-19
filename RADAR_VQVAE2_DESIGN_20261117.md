@@ -1,12 +1,12 @@
 # 雷达点云 VQ-VAE-2 实现方案
 
-日期：2026-11-17。状态：方案已收敛到 VQ-VAE-2；本文不代表模型、训练入口或实验结果已经实现。用户已经了解分层码本原理，后续直接围绕本方案实现与验证。
+初稿于 2026-11-17，2026-11-19 落地阶段 A 的训练、恢复和重建评测。阶段 B 的 latent flow / DDPM 属于后续工作。
 
 ## 1. 架构决定
 
 采用 VQ-VAE-2 的两级量化结构：上层先量化，下层编码依赖量化后的上层，最终解码器同时读取两级码字。联合训练重建模型，冻结后训练两级连续潜变量的联合条件生成器。阶段 B 优先验证 latent flow matching，并保留 latent DDPM 对照；原论文的自回归先验仅作为备选。
 
-原论文面向图像，其二维卷积和像素重建头需替换为集合编码器与点集解码器。保留两级条件关系与 EMA 码本更新；不将下层定义为对上层向量逐项相减的残差量化。
+单帧编码使用原生 PyTorch 实现的三级 Point Transformer V2（PTv2），包含分组向量注意力、相对位置编码和网格池化。从头训练。Top 查询读取第三级编码后的逐点特征，bottom 查询默认读取第一级。用 `--bottom-stage 2` 比较第二级。每级读出均位于该级降采样和局部注意力之后。量化后的 top 默认参与 bottom 编码，`--no-top-context` 提供并行量化对照。
 
 第一版上下两级均逐帧编码、跨帧共享权重和码本。6 帧保留各自码字；跨帧生成关系由后续时序先验建模。暂不把整个片段压成单个上层码字，以便分别检查逐帧重建和时序生成。
 
@@ -30,7 +30,10 @@
 | 项目 | 初始值 |
 |---|---:|
 | 共享条件长度 / 目标帧数 | 30 / 6 |
-| 集合网络宽度 / 注意力头数 | 192 / 6 |
+| 查询读出及解码器宽度 / 注意力头数 | 192 / 6 |
+| PTv2 宽度 / 分组 / 每级深度 / 邻居 | 96 / 6 / 2-2-2 / 16 |
+| PTv2 网格边长，按米制坐标 | 6 / 8 / 10 cm，沿用 V6 起始设置 |
+| Top / bottom 读取层 | 第 3 级 / 第 1 级（第 2 级对照） |
 | 每帧上层 token 数 | 4 |
 | 每帧下层 token 数 | 16 |
 | 上层码本项数 / 维度 | 256 / 64 |
@@ -38,27 +41,19 @@
 | EMA decay | 0.99 |
 | 两级 commitment 系数 | 各 0.25，按实际特征尺度验证 |
 | 解码器输出预算 | 32 / 64 / 128 / 256 |
+| Folding 粗点数 | 32 |
 
 每个非空帧存储 4 个上层索引和 16 个下层索引；六帧共 120 个索引。索引存储压缩不等于网络计算加速；先验、条件编码和解码的整体时间与显存需实测。
 
 ## 4. 编码和解码计算图
 
 ```text
-X, mask, C
-   │
-   └─ E_bottom：集合编码 + 16 个共享可学习查询
-          │
-          ├─ H_bottom                    [B,F,16,192]
-          │       │
-          │       └─ E_top：4 查询读取底层特征 + 64 维投影
-          │                 │
-          │                 └─ Q_top → z_top    [B,F,4,64]
-          │                               │
-          │                               └─ D_top → top_context
-          │                                           [B,F,16,192]
-          └─ fusion(H_bottom, top_context) + 64 维投影
-                            │
-                            └─ Q_bottom → z_bottom    [B,F,16,64]
+X, mask → 单帧 PTv2 → S1 → S2 → S3
+
+S3 → 4 个 top 查询 + 64 维投影 → Q_top → z_top         [B,F,4,64]
+z_top, C → D_top → top_context                        [B,F,16,192]
+S1（对照 S2）→ 16 个 bottom 查询 → H_bottom            [B,F,16,192]
+fusion(H_bottom, top_context) + 64 维投影 → Q_bottom → z_bottom [B,F,16,64]
 
 z_top, z_bottom, C, K, presence
    └─ 条件点集解码器 → X_hat, mask         [B,F,K,3], [B,F,K]
@@ -68,9 +63,9 @@ z_top, z_bottom, C, K, presence
 
 为说明接口，以下省略 batch 与帧轴，使用 128 个有效点：
 
-1. 对 `X[128,3]` 逐点应用共享 MLP 得到 `[128,192]`，再用集合注意力交换点间信息。16 个可学习查询对所有有效点做注意力池化，输出 `H_bottom[16,192]`。查询是模型参数，不是从输入中挑出的 16 个点；不对原始点行增加顺序编码，调整点行顺序不改变这些池化槽位的结果。
-2. 4 个上层查询读取 `H_bottom`，投影得到 `h_top[4,64]`。对每个 64 维向量在上层码本 `B_top[256,64]` 中寻找最近邻，产生 `i_top[4]`，查表得到 `z_top[4,64]`。
-3. 上层条件解码器用 16 个槽位查询读取 `z_top` 和可用条件，生成 `top_context[16,192]`。与 `H_bottom` 按相同槽位融合并投影，得到 `h_bottom[16,64]`。
+1. PTv2 对 `X[128,3]` 逐帧提取特征。每次网格池化后执行该级局部注意力，得到 `S1`、`S2`、`S3`。每级保留池化后的坐标、特征和有效掩码，点数随帧和层级变化。网格边长按实际米制尺度计算，若在归一化坐标中池化，按同一 `xyz_scale` 换算。
+2. 4 个上层查询直接读取 `S3` 的有效点特征，通过同级坐标位置编码保留空间信息，投影得到 `h_top[4,64]`。在上层码本 `B_top[256,64]` 中逐向量查最近邻，产生 `i_top[4]` 和 `z_top[4,64]`。
+3. 16 个下层查询读取 `S1` 的有效点特征和同级坐标位置编码，得到 `H_bottom[16,192]`。对照组将这一读出来源改为 `S2`。上层条件解码器使用下层的 16 个槽位身份构造查询，读取 `z_top` 和可用条件，生成 `top_context[16,192]`。两路特征按槽位融合并投影，得到 `h_bottom[16,64]`。上下层查询均为模型参数，点特征按有效掩码读取，空间位置来自坐标。
 4. 每个下层向量独立在下层码本 `B_bottom[512,64]` 中寻找最近邻，得到 `i_bottom[16]` 和 `z_bottom[16,64]`。这里的“独立”仅指逐向量查表，编码特征本身已包含集合和上层条件信息。
 
 两级使用同一种量化规则，但各自在自己的码本中查找：
@@ -88,9 +83,9 @@ z_bottom    = B_bottom[i_bottom]
 
 ### 4.2 从索引到点坐标
 
-解码开始时查表还原 `[4,64]` 和 `[16,64]` 的两组码字特征，分别投影至网络宽度，加入层级与槽位标识。128 个可学习的输出点查询通过交叉注意力读取这 20 个码字以及人体/雷达条件，经过特征更新与共享 XYZ 输出头，得到 `[128,3]`。
+解码开始时查表还原 `[4,64]` 和 `[16,64]` 的两组码字特征，分别投影至网络宽度并加入槽位标识。32 个带预算嵌入的查询通过交叉注意力读取两级码字和已编码的人体、雷达条件。每个查询生成一个粗坐标和一组局部特征。
 
-输出查询数量由预算决定，查询本身不是均匀人体表面坐标。每个输出点可同时读取多个上下层码字；不规定一个码字对应一个点或固定数量的点。槽位标识使同一码字出现在不同槽位时仍能被区分，但不自动赋予其身体部位或物理散射身份。
+32、64、128、256 点档分别从每个粗点展开 1、2、4、8 个细点。最低档每个粗点对应一个输出，使用 `(0, 0)` 种子预测一次 XYZ 偏移。更高档通过二维网格种子区分同组的细点。共享 MLP 读取局部特征、粗坐标和种子，预测相对粗坐标的 XYZ 偏移。粗点位置可移动、重叠或跨越人体区域，因此固定每组的展开数量仍允许某个真实空间区域内聚集更多点。
 
 码本存储的是学习到的特征原型，查表得到特征而非完整训练点云。点云由学习到的解码器重建；相同索引在不同可用条件下可以得到不同结果。重建属于有损表示，不保证恢复原始测量的逐点精度。
 
@@ -98,33 +93,32 @@ z_bottom    = B_bottom[i_bottom]
 
 `C` 只包含推理时可获得的人体和雷达条件。集合编码对有效点的行排列不敏感，不对输入点行添加顺序位置编码。槽位身份是网络接口，不解释为固定身体部位或电磁散射点。
 
-点集解码器为每个预算使用相应的点查询集合，共享解码权重，通过交叉注意力读取两级码字和条件后输出 XYZ。不强制每个 token 生成相同数量的点，不将输出投影到人体表面。
+`RadarFoldingDecoder` 接收码本查表后的两级特征、V5 的 `budget[B]` 和 `presence[B,F]`，返回归一化 XYZ 和有效点掩码。可选条件使用 `[B,F,G,C]` 的已编码张量及有效掩码。训练时传入 `output_size=batch['points'].shape[-2]`，与 V5 批次补齐后的形状对齐。所有档位共享同一套解码权重。
 
-最终解码器不能读取未量化的 `H_bottom`、真实点坐标或输入点查询。允许条件分支直达解码器，同时必须通过消融检查码字是否被绕过。
+最终解码器的点云信息来自 `z_top` 和 `z_bottom`。`S1`、`S2`、`S3` 和 `H_bottom` 均在编码端使用。允许条件分支直达解码器，同时必须通过消融检查码字的贡献。
 
 空帧使用固定 PAD 索引和全 false mask，不参与码本 EMA、commitment 或几何损失。需要正确处理全空 batch；验证模式下码本不更新。
 
 ## 5. 阶段 A：直接训练两级 VQ-VAE-2
 
-联合训练两级编码、量化、上层条件解码、最终点集解码与模型自身的条件编码。梯度通过 straight-through 估计器传播，两级码本分别通过 EMA 更新。
+联合训练两级编码、量化、上层条件解码、最终点集解码与模型自身的条件编码。梯度通过 straight-through 估计器传播，两级码本在优化器更新后分别通过 EMA 更新。多卡先合并各卡的命中数和特征向量和。首个有效批次和持续 100 次更新未使用的码字从有效向量重置，各卡同步重置结果。
 
 不要求先训练一个独立连续 AE。若发生不稳定，可在同一任务初期采用有限长度的连续到量化输入 warmup；最终验收必须完整使用两级离散码字，并记录 warmup 配置。
 
-重建目标建议为：
+第一版的训练目标如下。
 
 ```text
-L = λ_ot * L_empirical_OT
-  + λ_cd * L_Chamfer
-  + λ_mass * L_local_mass
-  + λ_center * L_centroid
+L = L_Chamfer
+  + 0.10 * L_local_mass
+  + 0.05 * L_centroid
   + β_top * L_commit_top
   + β_bottom * L_commit_bottom
 ```
 
-- OT/Sinkhorn 在预测与目标的经验质量之间匹配；每个真实点等权意味着保留其形成的非均匀质量，不意味着空间均匀。人工重采样的影响单独审计。
-- Chamfer 提供双向几何接近监督，不单独用于约束局部点数分配。
-- `L_local_mass` 可复用现有 `soft_local_counts`，对预测和 GT 使用同一组几何锚点及 unmatched 通道，比较归一化局部质量。损失尺度需归一化并记录。
-- 质心损失对照原始坐标系中的目标，不用于独立居中对齐。
+- Chamfer 沿用现有带掩码的双向平方距离。只有非空帧参与重建和 commitment，V5 的档位和非空标签直接提供给 Decoder。
+- `L_local_mass` 沿用 V5 的 `soft_local_counts`、`log1p` 和 Smooth L1。用同一组 SMPL 表面锚点及 unmatched 通道比较预测和 GT 的局部点数。半径为 15 cm、带宽为 8 cm，按 `xyz_scale` 换算。Decoder 直接输出 XYZ，这项损失权重与扩散时间无关。
+- 质心损失沿用 V5 的有效点质心 MSE。验证时恢复到世界坐标。
+- Sinkhorn 可在基线之后作为点集质量匹配对照。
 - EMA 替代梯度形式的码本损失，避免同时用两种更新重复修改码本。多卡时先全局聚合命中数与向量和，再一致更新；死亡码重置也需各 rank 一致。
 
 不得默认增加均匀性、排斥、去团块、孤立点删除或无监督位置抖动。第一版解码器保持确定性，以隔离编码与量化误差；生成多样性首先来自后续两级先验的码字采样。
@@ -136,6 +130,7 @@ L = λ_ot * L_empirical_OT
 - 按序列宏统计世界坐标位置、F1、Chamfer 与尾部误差，以及 5/10/20cm 质量 TV 和邻域分布差异。
 - 同时报告相对标准化 GT 的重建误差、标准化 GT 相对原始 GT 的预处理误差。不得将两者合并归因于码本。
 - 分层报告动作、距离、预算与稀疏/密集条件，检查少量回波和边缘覆盖是否被压掉。
+- 对比 bottom 读取 `S1` 和 `S2`，固定 top 读取 `S3`、骨干配置、码本容量、解码器和训练协议。逐预算报告各级池化后的有效点数，联合比较重建的局部质量 TV、邻域比例 W1 和双向尾部误差，判断 `S2` 增加的上下文能否补偿更粗的空间汇总。
 - 两级分别报告量化误差、有效码字数、使用率、困惑度和死亡码。有效利用不要求码字等频。
 - 固定条件，在兼容预算/近似条件的样本间交换或替换上层、下层码字，观察重建与描述子的变化；同时比较仅条件解码和正常两级解码。不能只用极端分布外随机码字判断利用率。
 - 在有序片段上比较质心、覆盖和质量描述子的帧间变化，对照 GT 的变化统计；码字切换次数本身不作为质量标准，不默认增加平滑惩罚。
@@ -159,7 +154,7 @@ q_bottom  = Q_bottom(h_bottom)
 X_recon   = D(q_top, q_bottom, C, K, presence)
 ```
 
-`h_bottom` 不是未压缩的 192 维 `H_bottom`。应在第一阶段提供明确的 `encode_prequant` 和 `decode_prequant` 接口，后者先分别量化两个输入再调用最终解码器；生成时不需要真实 X 或重新计算真实点集特征。
+`h_bottom` 是下层查询读出与量化 top 条件融合后得到的 64 维向量。应在第一阶段提供明确的 `encode_prequant` 和 `decode_prequant` 接口。后者先分别量化两个输入，再调用最终解码器。由先验生成两级连续向量后，可以直接调用这一接口。
 
 原始 LDM 对 VQ-regularized autoencoder 同样在量化前特征上训练连续生成模型，把量化吸收到解码器中；此处将这一接口适配到两级条件 VQ-VAE-2。这是项目方案，不是原论文已经完成的雷达实验。
 
@@ -230,24 +225,50 @@ epsilon [B,120,64]
 - 若采用离散扩散，状态应是类别/PAD/MASK，使用类别转移与相应目标；这是第三种先验，不与本节 Gaussian DDPM 或连续 flow 的目标混用。
 - 如后续采用先生成 top、再条件生成 bottom 的两段模型，应分别训练并评估完整链路；bottom 在 GT top 下训练、在生成 top 下采样的差异需显式检查。联合生成是第一版建议，不是已验证最优结论。
 
-## 8. 代码落地边界
+## 8. 启动阶段 A
 
-建议独立模块名与入口，避免改变 V4/V5 现有训练路径：
+训练入口为 `radar_diffusion.train_vqvae2`，使用现有 V5 兼容的 geometry/visibility cache。第一次用新的输出目录，从服务器项目根目录启动单卡短测。
 
-- `radar_diffusion/vqvae2.py`：配置、EMA 量化器、两级编码和点集解码。
-- `radar_diffusion/train_vqvae2.py`：阶段 A 训练、恢复和分布式 EMA。
-- `radar_diffusion/evaluate_vqvae2.py`：重建评测与码本利用诊断。
-- `radar_diffusion/latent_prior.py`：阶段 B 的层级/时序 token 网络及 flow / DDPM 目标。
-- 连续 latent 导出和先验训练入口属于阶段 B，阶段 A 结果明确后实现；不能只导出码字编号。
+```bash
+python -m radar_diffusion.train_vqvae2 \
+  --cache data_cache/single_person_v4_visibility_training \
+  --output runs/vqvae2_f6_c30_smoke --device cuda:0 \
+  --steps 20 --batch-size 1 --validation-clips 8 --preload-data
+```
 
-上述文件当前仅为拟议接口。checkpoint 需保存两级 EMA 统计、优化器、随机状态、数据消费位置、结构和协议配置。首次切换架构使用新输出根，不作为旧扩散任务 resume。
+正式训练使用新的输出目录和 `--epochs`。以下 20 个 epoch 是启动预算，实际训练长度根据验证结果调整。
+
+```bash
+python -m radar_diffusion.train_vqvae2 \
+  --cache data_cache/single_person_v4_visibility_training \
+  --output runs/vqvae2_f6_c30 --device cuda:0 \
+  --epochs 20 --batch-size 2 --preload-data
+```
+
+双卡可用 `torchrun --standalone --nproc_per_node=2 -m radar_diffusion.train_vqvae2`，指定 `--device cuda`，每卡各自 preload。双卡实验使用独立输出目录。恢复时在原输出目录指定 `--resume <输出目录>/last.pt`，`--epochs` 或 `--steps` 表示累计训练长度。检查点保存两级 EMA 状态、优化器、随机状态和数据消费位置，校验缓存指纹、模型、数据设置和卡数。
+
+`best_reconstruction.pt` 按固定验证批的重建损失保存。`best_f1.pt` 是标准化 GT 上序列宏 F1@10cm 的候选。通过 `validation.jsonl` 联合查看局部质量、尾部误差和码本使用情况。离线评测可直接指定留出划分。
+
+```bash
+python -m radar_diffusion.evaluate_vqvae2 \
+  --cache data_cache/single_person_v4_visibility_training \
+  --checkpoint runs/vqvae2_f6_c30/best_reconstruction.pt \
+  --split val --max-clips 128 --device cuda:0 \
+  --output runs/vqvae2_f6_c30/reconstruction_val.json
+```
+
+工程检查覆盖四档 Folding、空帧、码本更新、量化前接口，以及微型缓存上的训练、恢复和评测。
+
+```bash
+python -m pytest -q tests/test_folding_decoder.py tests/test_vqvae2.py
+```
 
 服务器数据、权重和训练进程保持只读，由用户同步本地实现。capacity 队列运行时遵守现有 code hash 同步约束。需要测试时提供服务器命令；未经用户明确要求，不在本地训练或生成验证产物。权重、码字缓存、图册和日志放在 `.gitignore` 管理的位置。
 
 ## 9. 依据
 
 - Razavi et al., [Generating Diverse High-Fidelity Images with VQ-VAE-2](https://arxiv.org/html/1906.00446v1)，尤其是 §2.1、§3.1、§3.2：分层 codec、EMA 更新和两级条件先验。
-- Lee et al., [Set Transformer](https://proceedings.mlr.press/v97/lee19d.html)：集合注意力、inducing bottleneck 和可学习查询池化；本文槽位数量与点集解码器为项目适配设计。
+- Wu et al., [Point Transformer V2](https://arxiv.org/abs/2210.05666)：局部注意力与网格池化。Lee et al., [Set Transformer](https://proceedings.mlr.press/v97/lee19d.html)：可学习查询池化。本方案的层级读出和槽位数量是项目适配设计。
 - Rombach et al., [High-Resolution Image Synthesis with Latent Diffusion Models](https://arxiv.org/html/2112.10752v2)，§3.1、§3.2、Appendix G：VQ 正则自编码器的量化前连续潜空间与末端量化接口。
 - Lipman et al., [Flow Matching for Generative Modeling](https://arxiv.org/html/2210.02747v2)；Liu et al., [Flow Straight and Fast: Learning to Generate and Transfer Data with Rectified Flow](https://arxiv.org/html/2209.03003v1)：连续概率路径与速度场回归。
 - 项目 [评测标准](EVALUATION_STANDARD.md)、[V5 使用说明](TEMPORAL_V5_QUICKSTART.md) 和 [项目约定](AGENTS.md)。本文所有点云结构尺寸、损失组合和适配方案均为项目设计建议，不是原论文实验结论。
