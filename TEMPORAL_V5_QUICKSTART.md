@@ -63,19 +63,23 @@
 
 ### 重建 233 条录制的训练缓存
 
-Git 同步包含嵌套路径支持的代码和新清单后，在服务器的 `PT` 环境执行。缓存构建在 CPU 上完成，并按 184 条训练录制重新拟合归一化。
+先通过 Git 同步同一个提交里的新清单和嵌套路径读取代码。服务器在 `main` 时可执行 `git pull --ff-only origin main`。若 V4 capacity 队列仍在运行，等队列结束后再同步。缓存构建在 CPU 上完成，并按 184 条训练录制重新拟合归一化。
 
 ```bash
 (
 set -e
 cd /mnt/data/lzy/workspace/mesh_gen
 export CUDA_VISIBLE_DEVICES=""
-python -m pytest -q tests/test_prepare_physics_cache.py tests/test_v6_synthetic_tools.py
 HOLDOUT_CACHE=data_cache/single_person_smpl_holdout_20261116
 HOLDOUT_SPLIT=splits/single_person_smpl_holdout_20261116.json
+if [[ ! -r "$HOLDOUT_SPLIT" ]]; then
+  printf 'Missing split manifest: %s. Sync the holdout commit first.\n' "$HOLDOUT_SPLIT" >&2
+  exit 1
+fi
 GEOMETRY=(--base-cache "$HOLDOUT_CACHE/base" --root dataset_compact \
   --smpl-model assets/smpl/SMPL_NEUTRAL.pkl --surface-points 48)
 
+python -m pytest -q tests/test_prepare_physics_cache.py tests/test_v6_synthetic_tools.py
 python -u -m radar_diffusion.prepare cache --root dataset_compact \
   --split "$HOLDOUT_SPLIT" --output "$HOLDOUT_CACHE/base"
 python -u -m radar_diffusion.prepare_v2 "${GEOMETRY[@]}" \
@@ -93,7 +97,7 @@ python -u tools/prepare_physics_training_cache.py \
 
 ### 仅用卡 0 从头训练 V5
 
-在服务器的 `PT` 环境中执行。进程只看到物理卡 0，训练和训练内验证都使用进程内的 `cuda:0`。沿用旧 V5 的 20 轮、30 帧条件和 6 帧生成设置，首次将 batch 从 16 调为 8，给共享显存多留余量。
+在服务器的 `PT` 环境中执行。进程只看到物理卡 0，训练和训练内验证都使用进程内的 `cuda:0`。沿用旧 V5 的 batch size 16、20 轮、30 帧条件和 6 帧生成设置。
 
 ```bash
 (
@@ -109,14 +113,14 @@ print("Visible cuda:0:", torch.cuda.get_device_name(0))
 PY
 python -u -m radar_diffusion.train_v5 \
   --cache data_cache/single_person_smpl_holdout_20261116/training \
-  --output runs/v5_temporal_smpl_holdout_20261116_gpu0_b8 \
-  --epochs 20 --batch-size 8 --device cuda:0 \
+  --output runs/v5_temporal_smpl_holdout_20261116_gpu0_b16 \
+  --epochs 20 --batch-size 16 --device cuda:0 \
   --clip-frames 6 --context-frames 30 --count-levels 32 64 128 256 \
   --noise-schedule cosine --seed 1234 --preload-data --num-workers 0
 )
 ```
 
-卡 0 有计算负载也可启动。若因显存不足出现 OOM，可用 `--batch-size 4` 和新的 `_gpu0_b4` 输出目录从头开始。恢复本次中断的训练时，保持原 batch 和输出目录，并追加 `--resume runs/v5_temporal_smpl_holdout_20261116_gpu0_b8/last.pt`。
+卡 0 有计算负载也可启动。恢复本次中断的训练时，保持 batch size 16 和输出目录，并追加 `--resume runs/v5_temporal_smpl_holdout_20261116_gpu0_b16/last.pt`。
 
 后续点云生成 V6 直接读同一份组合缓存；若输入特征需要重做缓存，基础准备仍显式传入同一份 split 清单。用 `lzh` 选模，`sjy` 和 `ljz` 用于最终测试。比较生成版本时固定共同有效的录制与帧、采样步数、seed、重复次数和评分协议。若把 V4 纳入正式对照，V4 也按这份清单从头训练。
 
@@ -125,10 +129,10 @@ python -u -m radar_diffusion.train_v5 \
 ```bash
 CUDA_VISIBLE_DEVICES=0 python -m radar_diffusion.evaluate_v5 \
   --cache data_cache/single_person_smpl_holdout_20261116/training \
-  --checkpoint runs/v5_temporal_smpl_holdout_20261116_gpu0_b8/best_generated.pt \
+  --checkpoint runs/v5_temporal_smpl_holdout_20261116_gpu0_b16/best_generated.pt \
   --split test --max-clips 0 --sample-steps 50 --repeats 2 --seed 20261116 \
   --device cuda:0 --preload-data \
-  --output runs/validation/v5_temporal_smpl_holdout_20261116_gpu0_b8/test.json
+  --output runs/validation/v5_temporal_smpl_holdout_20261116_gpu0_b16/test.json
 ```
 
 若以 MM-SMPL 做下游评测，使用同一受试人协议训练的骨架权重，并在共同帧上评测实测与合成点云。V5 合成点云提供 XYZ，实测与合成的配对骨架评测使用 XYZ 输入版本。结果按序列汇总，并分别报告两位测试人的表现及等权平均。
@@ -263,6 +267,40 @@ OUT=runs/validation/v6_xyz_v4_v5_full
 ```
 
 两条命令都支持在参数和输入一致时加 `--resume`。`evaluation/{real,v4,v5}` 保留 V6 完整单组报告，`comparison/comparison.md` 汇总公共帧的 MPJPE、根对齐 MPJPE、MPVPE、根对齐 MPVPE、PA-MPJPE、骨盆位置和根旋转误差。逐帧骨盆位移见 `comparison/pelvis_steps.csv`，使用原始帧号，只有连续且三组共同有效的端点才参与。
+
+### 旧测试集实测与 V5 的 V6-XYZ 双栏静帧
+
+用旧 V5 缓存的 test 和旧 V6-XYZ 权重对应的 test 清单取交集（当前 7 条录制）。每条先导出中段 156 个连续帧，包含 V6 的 51 帧输入窗所需的历史；再从两侧都有预测的原始帧中等间距挑选最多 6 帧。两侧都从相同的冻结 V6-XYZ 权重分别推理，沿用权重的输入预处理。左侧显示原始实测雷达 XYZ，右侧显示 V5 生成 XYZ，橙色网格是各侧各自的 V6 SMPL 预测。每条序列的左右栏及各张快照共用世界坐标范围、相机与米制比例。点数标在各栏标题。
+
+同步两个工具后，在服务器 Bash 执行：
+
+```bash
+(
+set -e
+cd /mnt/data/lzy/workspace/mesh_gen
+export CUDA_VISIBLE_DEVICES=0
+PT_PYTHON=/root/miniconda3/envs/PT/bin/python
+SMPL_ROOT=/mnt/data/lzy/workspace/mm-smpl
+PAIR_RUN=runs/validation/v5_old_test_v6_xyz
+V5_WEIGHTS=runs/v5_temporal_tiers_f6_c30_b16/best_generated.pt
+V6_XYZ_WEIGHTS="$SMPL_ROOT/checkpoints/smplv6/v6_xyz_ptv2_official_g6_8_10_w51_b32/best.pt"
+
+"$PT_PYTHON" -m tools.export_v6_xyz_pair \
+  --cache data_cache/single_person_v4_visibility_training \
+  --v5-checkpoint "$V5_WEIGHTS" \
+  --source-data-root "$SMPL_ROOT/dataset" \
+  --source-split-manifest "$SMPL_ROOT/checkpoints/smpl/dataset_split.json" \
+  --output-root "$PAIR_RUN/export" --frames-per-sequence 156 \
+  --sample-steps 50 --seed 20261116 --device cuda:0
+
+"$PT_PYTHON" -m tools.render_v6_xyz_v5_frames \
+  --export-root "$PAIR_RUN/export" --mm-smpl-root "$SMPL_ROOT" \
+  --checkpoint "$V6_XYZ_WEIGHTS" --output "$PAIR_RUN/frames" \
+  --images-per-sequence 6 --batch-size 6 --device cuda
+)
+```
+
+浏览 `runs/validation/v5_old_test_v6_xyz/frames/index.html`，其中 PNG 文件名使用原始帧号。`frames/manifest.json` 记录时间戳、点数、共同有效帧数、取景范围和权重哈希。导出中断后可用原参数加 `--resume`。重新渲染时可保留已有导出，给渲染命令一个新的 `--output`。
 
 ## 只用 SMPL 条件生成
 
