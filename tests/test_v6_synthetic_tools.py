@@ -85,6 +85,24 @@ def test_manifest_refuses_changed_sequences(tmp_path):
         write_manifest(args, ['b'])
 
 
+def test_subject_manifest_exports_only_test_recordings(tmp_path):
+    source = tmp_path / 'source.json'
+    test_key = '1radar/dataset/normal_ljz_people1_fast_move_sit_001'
+    train_key = 'normal_qm_people1_fast_move_walking_001'
+    source.write_text(json.dumps(dict(format='smpl_subject_split_v1',
+        groups=dict(train=[train_key], val=[], test=[test_key]),
+        subjects=dict(train=['qm'], val=[], test=['ljz']),
+        actions={train_key: 'walk', test_key: 'sit'})), encoding='utf-8')
+    args = SimpleNamespace(source_split_manifest=source, output_root=tmp_path / 'out')
+    result = json.loads(write_manifest(args, [test_key]).read_text(encoding='utf-8'))
+    assert result['format'] == 'smpl_sequence_split_v2'
+    assert result['groups'] == dict(train=[], val=[], test=[test_key])
+    assert result['actions'] == {test_key: 'sit'}
+    assert 'subjects' not in result
+    with pytest.raises(ValueError, match='requires test recordings'):
+        write_manifest(args, [train_key])
+
+
 def test_csv_blank_rows_do_not_silently_shift_frames(tmp_path):
     path = tmp_path / 'cloud.csv'
     path.write_text('1.000\n\n2.000\n')

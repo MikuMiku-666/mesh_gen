@@ -49,7 +49,91 @@
 - `source_rows` 追踪人工重复；原本坐标相同的真实回波不去重。数据集启用 XYZV 时两者用同一行索引。
 - seed、序列名和原帧号保证重采样复现，**不保证中心不会抖动**。跨片段选择不同 K 时也可能改变采样子集，需评测验证。
 
-## 训练与恢复
+## 与 MM-SMPL 对齐的受试人留出实验
+
+新 V5 和后续点云生成 V6 共用 [single_person_smpl_holdout_20261116.json](splits/single_person_smpl_holdout_20261116.json)，完整采用 MM-SMPL 的 `option/splits/subject_holdout_20261116/subject_split.json` 中的录制键和集合归属。服务器上的 `dataset_compact` 已包含全部 233 条的主雷达 CSV 和 SMPL 标签。主目录与 `1radar/dataset/` 下的同名录制保留各自的完整键，读入与缓存均按完整路径区分。
+
+| 集合 | 受试人 | 旧 mesh_gen | 对齐后两项目 | 其中 `1radar/dataset/` |
+|---|---|---:|---:|---:|
+| train | fzz, jcq, lzy, qm, qqx, wjz, yhl, yzh, zjr, zxs | 132 | 184 | 42 |
+| val | lzh | 31 | 15 | 0 |
+| test | sjy, ljz | 27 | 34 | 13 |
+
+旧 `mesh_gen` 缓存根据早期的平铺目录清单构建。新协议补入全部 55 条嵌套录制，并按 MM-SMPL 的正式清单排除旧版多出的 12 条录制。测试集覆盖 22 类动作，其中 `sjy` 18 条、`ljz` 16 条。实际可用帧数和片段数由各模型的窗口及有效性筛选决定。旧 V4/V5 的训练集含有新 test 的 3 条录制，旧 val 含有另 18 条，因此新实验从随机初始化起步。
+
+### 重建 233 条录制的训练缓存
+
+Git 同步包含嵌套路径支持的代码和新清单后，在服务器的 `PT` 环境执行。缓存构建在 CPU 上完成，并按 184 条训练录制重新拟合归一化。
+
+```bash
+(
+set -e
+cd /mnt/data/lzy/workspace/mesh_gen
+export CUDA_VISIBLE_DEVICES=""
+python -m pytest -q tests/test_prepare_physics_cache.py tests/test_v6_synthetic_tools.py
+HOLDOUT_CACHE=data_cache/single_person_smpl_holdout_20261116
+HOLDOUT_SPLIT=splits/single_person_smpl_holdout_20261116.json
+GEOMETRY=(--base-cache "$HOLDOUT_CACHE/base" --root dataset_compact \
+  --smpl-model assets/smpl/SMPL_NEUTRAL.pkl --surface-points 48)
+
+python -u -m radar_diffusion.prepare cache --root dataset_compact \
+  --split "$HOLDOUT_SPLIT" --output "$HOLDOUT_CACHE/base"
+python -u -m radar_diffusion.prepare_v2 "${GEOMETRY[@]}" \
+  --surface-velocity --output "$HOLDOUT_CACHE/surface_velocity"
+python -u tools/prepare_physics_cache_parallel.py "${GEOMETRY[@]}" \
+  --geometry-cache "$HOLDOUT_CACHE/surface_velocity" --grid-profile training-audit --supersample 8 \
+  --workers "${VISIBILITY_WORKERS:-16}" --raster-backend native --output "$HOLDOUT_CACHE/visibility"
+python -u tools/validate_physics_cache.py --cache "$HOLDOUT_CACHE/visibility" \
+  --require-complete --verify-source
+python -u tools/prepare_physics_training_cache.py \
+  --cache "$HOLDOUT_CACHE/surface_velocity" --physics-cache "$HOLDOUT_CACHE/visibility" \
+  --output "$HOLDOUT_CACHE/training"
+)
+```
+
+### 仅用卡 0 从头训练 V5
+
+在服务器的 `PT` 环境中执行。进程只看到物理卡 0，训练和训练内验证都使用进程内的 `cuda:0`。沿用旧 V5 的 20 轮、30 帧条件和 6 帧生成设置，首次将 batch 从 16 调为 8，给共享显存多留余量。
+
+```bash
+(
+set -e
+cd /mnt/data/lzy/workspace/mesh_gen
+export CUDA_VISIBLE_DEVICES=0
+python - <<'PY'
+import torch
+
+if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
+    raise SystemExit("Expected exactly one visible CUDA device")
+print("Visible cuda:0:", torch.cuda.get_device_name(0))
+PY
+python -u -m radar_diffusion.train_v5 \
+  --cache data_cache/single_person_smpl_holdout_20261116/training \
+  --output runs/v5_temporal_smpl_holdout_20261116_gpu0_b8 \
+  --epochs 20 --batch-size 8 --device cuda:0 \
+  --clip-frames 6 --context-frames 30 --count-levels 32 64 128 256 \
+  --noise-schedule cosine --seed 1234 --preload-data --num-workers 0
+)
+```
+
+卡 0 有计算负载也可启动。若因显存不足出现 OOM，可用 `--batch-size 4` 和新的 `_gpu0_b4` 输出目录从头开始。恢复本次中断的训练时，保持原 batch 和输出目录，并追加 `--resume runs/v5_temporal_smpl_holdout_20261116_gpu0_b8/last.pt`。
+
+后续点云生成 V6 直接读同一份组合缓存；若输入特征需要重做缓存，基础准备仍显式传入同一份 split 清单。用 `lzh` 选模，`sjy` 和 `ljz` 用于最终测试。比较生成版本时固定共同有效的录制与帧、采样步数、seed、重复次数和评分协议。若把 V4 纳入正式对照，V4 也按这份清单从头训练。
+
+选定 V5 检查点后，在项目根目录评测新 test 的全部合格非重叠片段：
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python -m radar_diffusion.evaluate_v5 \
+  --cache data_cache/single_person_smpl_holdout_20261116/training \
+  --checkpoint runs/v5_temporal_smpl_holdout_20261116_gpu0_b8/best_generated.pt \
+  --split test --max-clips 0 --sample-steps 50 --repeats 2 --seed 20261116 \
+  --device cuda:0 --preload-data \
+  --output runs/validation/v5_temporal_smpl_holdout_20261116_gpu0_b8/test.json
+```
+
+若以 MM-SMPL 做下游评测，使用同一受试人协议训练的骨架权重，并在共同帧上评测实测与合成点云。V5 合成点云提供 XYZ，实测与合成的配对骨架评测使用 XYZ 输入版本。结果按序列汇总，并分别报告两位测试人的表现及等权平均。
+
+## 既有 V5 的训练与恢复
 
 本次只改本地代码；服务器数据、权重和训练进程未修改。**capacity 队列运行时不要同步其 code hash 覆盖的代码**，包括本次 `radar_diffusion/*.py`，按 [AGENTS.md](AGENTS.md) 和 [capacity 说明](tools/V4_CAPACITY_EXPERIMENTS.md) 安排同步。
 

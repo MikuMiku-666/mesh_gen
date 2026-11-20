@@ -3,6 +3,7 @@ import json
 import numpy as np
 import pytest
 
+from radar_diffusion.prepare import prepare_cache
 from tools import prepare_physics_cache as tool
 
 
@@ -92,6 +93,47 @@ def test_sequence_map_uses_same_sequence_contract(cache_case):
     assert seen == [('train', 'seq')]
     with np.load(output / 'visibility' / 'seq.npz', allow_pickle=False) as z:
         assert z['region_features'].shape == (1, 2, 13)
+
+
+def test_flat_and_one_radar_recordings_with_same_name_have_separate_cache_files(cache_case):
+    args, output, base = cache_case
+    root = base.parent / 'root'
+    basename = 'normal_ljz_people1_fast_move_sit_001'
+    names = [basename, f'1radar/dataset/{basename}']
+    for i, name in enumerate(names):
+        labels = root / name / 'smpl/smpl.json'
+        labels.parent.mkdir(parents=True)
+        labels.write_text(json.dumps(dict(frames=[valid_frame()])), encoding='utf-8')
+        cloud = root / name / 'pointcloud/pcdata_aligned.csv'
+        cloud.parent.mkdir()
+        cloud.write_text(f'0,{i + 1},0,0,0\n', encoding='utf-8')
+    split = base.parent / 'split.json'
+    split.write_text(json.dumps(dict(window=1, radar_file='pointcloud/pcdata_aligned.csv',
+                                    splits=dict(train=names))), encoding='utf-8')
+    aligned_base = base.parent / 'aligned_base'
+    index = prepare_cache(root, split, aligned_base)
+    assert index['splits']['train'] == names
+    for i, name in enumerate(names):
+        assert index['sequences'][name]['file'] == f'sequences/{name}.npz'
+        with np.load(aligned_base / index['sequences'][name]['file']) as data:
+            assert data['attributes'][0, 0] == i + 1
+    args[1] = str(aligned_base)
+    assert tool.main(args) == 0
+    visibility = json.loads((output / 'index.json').read_text(encoding='utf-8'))
+    assert visibility['splits']['train'] == names
+    for name in names:
+        assert visibility['sequences'][name]['file'] == f'visibility/{name}.npz'
+        assert (output / visibility['sequences'][name]['file']).is_file()
+
+
+@pytest.mark.parametrize('prefix', ['../', '/', 'other/', '1radar/dataset/../',
+                                    '1radar//dataset/', '1radar\\dataset\\', 'C:'])
+def test_cache_rejects_unsafe_or_unrecognized_recording_paths(tmp_path, prefix):
+    split = tmp_path / 'split.json'
+    split.write_text(json.dumps(dict(window=1, radar_file='pc.csv', splits=dict(
+        train=[prefix + 'normal_ljz_people1_fast_move_sit_001']))), encoding='utf-8')
+    with pytest.raises(ValueError, match='Unsafe/non-single-person sequence'):
+        prepare_cache(tmp_path / 'source', split, tmp_path / 'cache')
 
 
 def test_output_lock_prevents_two_builders(tmp_path):

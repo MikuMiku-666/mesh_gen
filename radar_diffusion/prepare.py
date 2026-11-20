@@ -5,7 +5,7 @@ import argparse
 import hashlib
 import json
 import math
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import numpy as np
 
@@ -44,7 +44,9 @@ def prepare_cache(root, split_path, output, limit_per_split=None, max_gap=.25,
     if len(names) != len(set(names)):
         raise ValueError('A sequence occurs in multiple splits')
     for name in names:
-        if Path(name).name != name or '_people1_' not in name:
+        path = PurePosixPath(name)
+        if (path.as_posix() != name or path.parts[:-1] not in ((), ('1radar', 'dataset'))
+                or '\\' in name or ':' in name or '_people1_' not in path.name):
             raise ValueError(f'Unsafe/non-single-person sequence: {name}')
     radar_file = Path(manifest['radar_file'])
     if radar_file.is_absolute() or '..' in radar_file.parts:
