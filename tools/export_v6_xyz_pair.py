@@ -46,17 +46,60 @@ def select_clip_rows(starts, clip_frames, budget, sequence_midpoint):
     return [start+offset for offset in offsets]
 
 
-def select_clips(dataset, name, budget):
+def sequence_clip_lookup(dataset, name):
     sequence = dataset.base.names.index(name)
     first = dataset.cumulative[sequence-1] if sequence else 0
     last = dataset.cumulative[sequence]
     base_first = dataset.base.cumulative[sequence-1] if sequence else 0
+    return sequence, base_first, {dataset.starts[i]: i for i in range(first, last)}
+
+
+def select_clips(dataset, name, budget):
+    sequence, base_first, lookup = sequence_clip_lookup(dataset, name)
     midpoint = (base_first + dataset.base.cumulative[sequence] - 1) / 2
-    lookup = {dataset.starts[i]: i for i in range(first, last)}
     selected = select_clip_rows(lookup, dataset.frames, budget, midpoint)
     if not selected:
         raise ValueError(f'{name}: no eligible V5 clips')
     return [lookup[i] for i in selected]
+
+
+def select_video_clips(dataset, name, seconds, history):
+    _, base_first, lookup = sequence_clip_lookup(dataset, name)
+    with np.load(dataset.root / dataset.index['sequences'][name]['file'], allow_pickle=False) as arrays:
+        centers, times = arrays['centers'], arrays['timestamps']
+        features, translations = arrays['features'], arrays['translations']
+    available = {int(centers[row - base_first]): index for row, index in lookup.items()}
+    if not available:
+        return None
+    delta = np.diff(times)
+    breaks = ~np.isfinite(delta) | (delta <= 0) | (delta > dataset.index.get('max_gap_seconds', .25))
+    segment_ends = np.r_[np.flatnonzero(breaks) + 1, len(times)]
+    # Cache pose features start with 24 joint rotations and the root rotation, all in 6D.
+    motion = np.linalg.norm(np.diff(features[:, :150], axis=0), axis=1)
+    motion += np.linalg.norm(np.diff(translations, axis=0), axis=1)
+    motion[breaks | ~np.isfinite(motion)] = 0
+    activity = np.r_[0., np.cumsum(motion, dtype=np.float64)]
+    midpoint = (min(available) + max(available) + dataset.frames - 1) / 2
+    midpoint_time = times[int(midpoint)]
+    if not np.isfinite(midpoint_time):
+        midpoint_time = (times[min(available)] + times[max(available)]) / 2
+    best_score, selected = None, None
+    for start in available:
+        first_display = start + history
+        end = segment_ends[np.searchsorted(segment_ends, start, side='right')]
+        if (first_display >= end or not np.isfinite(times[first_display])
+                or times[end - 1] < times[first_display] + seconds):
+            continue
+        last_needed = first_display + np.searchsorted(times[first_display:end], times[first_display] + seconds)
+        clip_starts = range(start, last_needed + 1, dataset.frames)
+        if clip_starts[-1] + dataset.frames > end or any(row not in available for row in clip_starts):
+            continue
+        # Select by GT activity within the displayed span, with a midpoint tie-break.
+        score = (activity[last_needed - 1] - activity[first_display],
+                 -abs(times[first_display] + seconds / 2 - midpoint_time), -start)
+        if best_score is None or score > best_score:
+            best_score, selected = score, clip_starts
+    return [available[row] for row in selected] if selected is not None else None
 
 
 def v4_clouds(model, items, batch, *, steps, seed, scale):
@@ -95,7 +138,7 @@ def verified_inputs(root, name, record, versions=INPUTS):
             raise ValueError(f'{name}: {version} input changed after export')
 
 
-def export_sequence(args, name, dataset, models, device, original_hashes):
+def export_sequence(args, name, dataset, models, device, original_hashes, video_indices=None):
     source = args.source_data_root/name
     csv_path, labels_path = source_files(source)
     csv_lines = csv_path.read_text(encoding='utf-8-sig').splitlines()
@@ -107,7 +150,7 @@ def export_sequence(args, name, dataset, models, device, original_hashes):
             or any(frame['frame_index'] != i for i, frame in enumerate(frames))
             or not np.array_equal(arrays['frame_indices'], np.arange(len(frames)))):
         raise ValueError(f'{name}: source CSV, SMPL labels and cache frames do not align')
-    indices = select_clips(dataset, name, args.frames_per_sequence)
+    indices = video_indices if video_indices is not None else select_clips(dataset, name, args.frames_per_sequence)
     generated = {version: {} for version in models}
     scale = dataset.index['normalization']['xyz_scale']
     for first in tqdm(range(0, len(indices), args.v4_batch_clips), desc=name, unit='batch', mininterval=12):
@@ -126,9 +169,9 @@ def export_sequence(args, name, dataset, models, device, original_hashes):
     if 'v4' in generated and generated_frames != sorted(generated['v4']):
         raise ValueError(f'{name}: V4 and V5 frame coverage differs')
     start, stop = 0, len(frames)
-    if args.frames_per_sequence:
+    if args.frames_per_sequence or video_indices is not None:
         start = generated_frames[0]
-        stop = start + args.frames_per_sequence
+        stop = start + len(indices) * dataset.frames
         if generated_frames != list(range(start, stop)):
             raise ValueError(f'{name}: selected preview crosses a source-frame gap')
     cropped = [dict(frame, frame_index=i) for i, frame in enumerate(frames[start:stop])]
@@ -151,11 +194,14 @@ def export_sequence(args, name, dataset, models, device, original_hashes):
         if (source/'calibration').is_dir():
             shutil.copytree(source/'calibration', target/'calibration', dirs_exist_ok=True)
         hashes[version] = [file_digest(path) for path in (points_path, smpl_path)]
-    return dict(original_start=start, original_end=stop-1, source_frames=len(frames),
-                exported_frames=stop-start, generated_frames=len(generated_frames),
-                empty_predictions={key:sum(len(cloud)==0 for cloud in value.values())
-                                   for key, value in generated.items()},
-                source_hashes=original_hashes, input_hashes=hashes)
+    record = dict(original_start=start, original_end=stop-1, source_frames=len(frames),
+                  exported_frames=stop-start, generated_frames=len(generated_frames),
+                  empty_predictions={key:sum(len(cloud)==0 for cloud in value.values())
+                                     for key, value in generated.items()},
+                  source_hashes=original_hashes, input_hashes=hashes)
+    if video_indices is not None:
+        record['preview'] = dict(seconds=args.preview_seconds, first_frame=args.preview_history_frames)
+    return record
 
 
 @torch.inference_mode()
@@ -165,8 +211,13 @@ def main(argv=None):
                 'source-split-manifest', 'output-root'):
         parser.add_argument('--'+key, type=Path, required=True)
     parser.add_argument('--v4-checkpoint', type=Path, help='Include V4 alongside the real and V5 inputs')
-    parser.add_argument('--frames-per-sequence', type=int, default=156,
+    length = parser.add_mutually_exclusive_group()
+    length.add_argument('--frames-per-sequence', type=int, default=156,
                         help='A contiguous midpoint span, or 0 for all eligible nonoverlapping clips')
+    length.add_argument('--preview-seconds', type=int,
+                        help='Export one contiguous timed segment per sequence, plus V6 pre-roll')
+    parser.add_argument('--preview-history-frames', type=int, default=50,
+                        help='V6 history frames to generate before the displayed segment')
     parser.add_argument('--v4-batch-clips', type=int, default=2)
     parser.add_argument('--sample-steps', type=int, default=50)
     parser.add_argument('--seed', type=int, default=20261116)
@@ -174,6 +225,10 @@ def main(argv=None):
     parser.add_argument('--cuda-memory-fraction', type=float)
     parser.add_argument('--resume', action='store_true', help='Verify and reuse finished sequences')
     args = parser.parse_args(argv)
+    if args.preview_seconds is not None:
+        if args.preview_seconds < 1 or args.preview_history_frames < 0:
+            parser.error('preview duration must be positive and history must be nonnegative')
+        args.frames_per_sequence = 0
     if args.frames_per_sequence < 0 or min(args.v4_batch_clips, args.sample_steps) < 1:
         parser.error('invalid frame, batch or sampling size')
     device = resolve_device(args.device)
@@ -205,11 +260,26 @@ def main(argv=None):
     names = sorted(set(dataset.base.names) & set(source_split['groups']['test']))
     if not names:
         raise ValueError('generator and V6 test splits have no sequences in common')
+    preview_indices = {}
+    skipped = []
+    if args.preview_seconds is not None:
+        for name in names:
+            indices = select_video_clips(dataset, name, args.preview_seconds, args.preview_history_frames)
+            if indices is None:
+                skipped.append(name)
+                print(f'{name}: no contiguous {args.preview_seconds}s clip with the requested history', flush=True)
+            else:
+                preview_indices[name] = indices
+        names = list(preview_indices)
+        if not names:
+            raise ValueError('No common test sequence has a usable video clip')
     options = dict(format=FORMAT if 'v4' in loaded else V5_PAIR_FORMAT,
         names=names, cache=file_digest(args.cache/'index.json'),
         split=file_digest(args.source_split_manifest), **checkpoint_hashes,
         seed=args.seed, steps=args.sample_steps, device=str(device),
         frames_per_sequence=args.frames_per_sequence, v4_batch_clips=args.v4_batch_clips)
+    if args.preview_seconds is not None:
+        options.update(preview_seconds=args.preview_seconds, preview_history_frames=args.preview_history_frames)
     manifest_path = args.output_root/'generation.json'
     if manifest_path.exists():
         manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
@@ -222,6 +292,8 @@ def main(argv=None):
                               for name, path in checkpoints.items()}
         manifest = dict(identity=options, checkpoints=checkpoint_records,
                         clip_frames=config.clip_frames, sequences={})
+        if args.preview_seconds is not None:
+            manifest['preview_skipped'] = skipped
         atomic_json(manifest_path, manifest)
     models = {name: checkpoint[0] for name, checkpoint in loaded.items()}
     del loaded, checkpoint
@@ -234,7 +306,7 @@ def main(argv=None):
                 raise ValueError(f'{name}: source files changed after export')
             verified_inputs(args.output_root, name, record, ('real', *models))
             continue
-        record = export_sequence(args, name, dataset, models, device, hashes)
+        record = export_sequence(args, name, dataset, models, device, hashes, preview_indices.get(name))
         manifest['sequences'][name] = record
         atomic_json(manifest_path, manifest)
         print(name, record['exported_frames'], record['generated_frames'], flush=True)
