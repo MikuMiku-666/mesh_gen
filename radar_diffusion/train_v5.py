@@ -61,6 +61,9 @@ def main(argv=None):
     p.add_argument('--resume-source-cuda-index', type=int,
                    help='restore the saved global RNG for this source GPU on the current device')
     p.add_argument('--init-v4', help='warm start spatial weights only; independent optimizer and schedule')
+    p.add_argument('--init-v5', help='warm start full V5 weights into a new run; independent optimizer, sampler and LR')
+    p.add_argument('--init-v5-weights', choices=('ema', 'online'), default='ema',
+                   help='warm start source weights; ema falls back to online when the checkpoint has none')
     p.add_argument('--device', default='auto')
     p.add_argument('--batch-size', type=int, default=2, help='clips per device, each containing F physical frames')
     p.add_argument('--lr', type=float, default=2e-4)
@@ -115,8 +118,8 @@ def train(args, resources):
             or args.num_workers < 0 or args.generation_clips < 0
             or not np.isfinite(args.lr) or args.lr <= 0 or not 0 <= args.ema_decay < 1):
         raise ValueError('invalid duration, worker count, learning rate or EMA decay')
-    if args.resume and args.init_v4:
-        raise ValueError('resume and init-v4 are mutually exclusive')
+    if sum(bool(value) for value in (args.resume, args.init_v4, args.init_v5)) > 1:
+        raise ValueError('resume, init-v4 and init-v5 are mutually exclusive')
     if args.resume_source_cuda_index is not None and not args.resume:
         raise ValueError('--resume-source-cuda-index requires --resume')
     if args.adaptive_prefetch and (not args.mmap_data or args.num_workers < 1
@@ -146,12 +149,19 @@ def train(args, resources):
     if 'tier_boundaries' in overrides:
         overrides['tier_boundaries'] = tuple(overrides['tier_boundaries'])
     saved = load_checkpoint_file(args.resume) if args.resume else None
+    warm = load_checkpoint_file(args.init_v5) if args.init_v5 else None
     if saved:
         if saved.get('protocol') != PROTOCOL:
             raise ValueError('resume requires a V5 checkpoint with the same protocol')
         config = ModelConfigV5(**saved['model_config'])
         if any(getattr(config, k) != v for k, v in overrides.items()):
             raise ValueError('resume model configuration changed; use a new output root')
+    elif warm:
+        if warm.get('protocol') != PROTOCOL:
+            raise ValueError('init-v5 requires a V5 checkpoint with the same protocol')
+        config = ModelConfigV5(**warm['model_config'])
+        if any(getattr(config, k) != v for k, v in overrides.items()):
+            raise ValueError('init-v5 model configuration changed; drop the overrides or start a fresh run')
     else:
         overrides.setdefault('context_frames', 30)
         config = ModelConfigV5(feature_dim=index['feature_dim'], window=index['window'],
@@ -233,6 +243,17 @@ def train(args, resources):
             raise ValueError('V4 initialization requires identical normalization/geometry/physics provenance')
         initialization = model.initialize_spatial(source)
         del source
+    if args.init_v5:
+        if (warm['normalization'] != index['normalization'] or warm.get('physics') != index['physics']
+                or warm.get('geometry') != index['geometry']):
+            raise ValueError('V5 warm start requires identical normalization/geometry/physics provenance')
+        weights = warm.get('ema_state_dict') if args.init_v5_weights == 'ema' else None
+        # best_generated is scored on EMA weights, so continuing from them starts at the smoothed optimum.
+        model.load_state_dict(weights if weights is not None else warm['model_state_dict'])
+        initialization = dict(kind='v5_warm_start', weights='ema' if weights is not None else 'online',
+            source=str(args.init_v5), source_step=warm['step'], source_lr=warm['identity']['lr'],
+            source_cache_fingerprint=warm['identity']['cache_fingerprint'])
+        del warm
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
     step, best_loss, best_generated = 0, float('inf'), -float('inf')
     if saved:

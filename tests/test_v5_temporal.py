@@ -359,3 +359,46 @@ def test_original_v5_checkpoint_structure_still_loads_without_context_field():
     assert not any('context_' in key for key in original.state_dict())
     with pytest.raises(ValueError, match='cover the union'):
         replace(config, context_frames=4)
+
+
+def test_v5_warm_start_lowers_lr_with_fresh_optimizer_and_inherited_architecture(fixture, tmp_path):
+    from radar_diffusion.physics_condition import prepare_training_cache
+    from radar_diffusion.train import load_checkpoint_file
+    from radar_diffusion.train_v5 import main as train
+    geo, physical, combined = fixture
+    prepare_training_cache(geo, physical, combined)
+    run = tmp_path/'v5'
+    common = ['--cache', str(combined), '--device', 'cpu', '--context-frames', '6',
+        '--batch-size', '2', '--eval-every', '1', '--save-every', '1', '--validation-clips', '1',
+        '--generation-clips', '1', '--generation-steps', '2', '--generation-repeats', '1']
+    architecture = ['--clip-frames', '3', '--count-levels', '2', '4', '8', '--width', '16',
+        '--heads', '4', '--blocks', '1', '--inducing', '3', '--diffusion-steps', '8']
+    train([*common, *architecture, '--output', str(run), '--steps', '1'])
+    source = load_checkpoint_file(run/'best_generated.pt')
+
+    warm = tmp_path/'v5_lr5e5'
+    # No architecture flags: the source supplies them, so only the LR differs.
+    train([*common, '--output', str(warm), '--steps', '1', '--lr', '5e-5',
+        '--init-v5', str(run/'best_generated.pt')])
+    cp = load_checkpoint_file(warm/'last.pt')
+    assert cp['step'] == 1 and cp['identity']['lr'] == 5e-5
+    assert cp['model_config']['clip_frames'] == 3 and cp['model_config']['context_frames'] == 6
+    assert cp['initialization'] == dict(kind='v5_warm_start', weights='ema',
+        source=str(run/'best_generated.pt'), source_step=1, source_lr=2e-4,
+        source_cache_fingerprint=source['identity']['cache_fingerprint'])
+    assert cp['optimizer_state_dict']['state']
+    assert all(int(state['step']) == 1 for state in cp['optimizer_state_dict']['state'].values())
+
+    online = tmp_path/'v5_online'
+    train([*common, '--output', str(online), '--steps', '1', '--lr', '5e-5',
+        '--init-v5', str(run/'best_generated.pt'), '--init-v5-weights', 'online'])
+    other = load_checkpoint_file(online/'last.pt')
+    assert other['initialization']['weights'] == 'online'
+    assert any(not torch.equal(cp['model_state_dict'][name], other['model_state_dict'][name])
+               for name in cp['model_state_dict'])
+
+    with pytest.raises(ValueError, match='mutually exclusive'):
+        train([*common, '--output', str(tmp_path/'bad'), '--steps', '1',
+            '--resume', str(run/'last.pt'), '--init-v5', str(run/'last.pt')])
+    with pytest.raises(ValueError, match='empty output root'):
+        train([*common, '--output', str(run), '--steps', '1', '--init-v5', str(run/'last.pt')])

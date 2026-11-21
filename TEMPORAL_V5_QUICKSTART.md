@@ -82,13 +82,26 @@ python -m radar_diffusion.train_v5 \
 
 可选 `--init-v4 runs/single_person_v4_visibility/best_generated.pt` 仅复用兼容空间权重，要求归一化、几何、可见性来源一致；不复制旧自由点数头、扩散 schedule 或优化器。结构尺寸不兼容会报错。
 
+`--lr` 属于续训 identity，`--resume` 不能改学习率。要在已有权重上换 LR 继续训练，用 `--init-v5 <源 checkpoint>` 开新输出根：架构从源 `model_config` 继承（无需重复结构参数，显式传入且不一致会报错），优化器、消费游标、step、best 记录和 RNG 全部重置，因此新 LR 独立生效。默认加载源的 **EMA 权重**（`--init-v5-weights online` 改用在线权重；源无 EMA 时自动回退），因为 `best_generated` 就是按 EMA 评分的，从平滑后的最优点起步比从抖动的在线迭代起步更合适。归一化、几何、可见性来源必须与当前缓存一致。来源 step、LR、权重种类和缓存指纹记入 `config.json` 与检查点的 `initialization`，便于对照。
+
+```bash
+python -u -m radar_diffusion.train_v5 \
+  --cache data_cache/single_person_smpl_holdout_20261116/training \
+  --output runs/v5_holdout_lr5e5_warm110k_20261121 \
+  --init-v5 runs/v5_temporal_smpl_holdout_20261116_gpu0_b16/best_generated.pt \
+  --device cuda:0 --steps 30000 --batch-size 16 --lr 5e-5 \
+  --seed 1234 --preload-data --num-workers 0
+```
+
+新输出根必须为空，**重定向日志要放在输出根之外**，否则 shell 先建日志文件会让空目录检查失败。其余选择与验证设置沿用默认值即与源run一致（`ema-decay .999`、`validation-clips 128`、`generation-clips 8`、`generation-steps 50`、`generation-repeats 2`、`validation-seed 20261116`）。探针跑完后若确认有效，可在同输出根用 `--resume last.pt` 延长，此时 LR 不变、identity 一致。
+
 双卡将入口换成 `torchrun --standalone --nproc_per_node=2 -m radar_diffusion.train_v5`，使用新输出根并指定服务器可用后端，例如 `--device cuda --dist-backend gloo`。`batch-size` 是**每卡片段数**，F=6、batch=2 即每卡 12 帧。本地已通过两进程 CPU/Gloo 的微型训练与恢复，未验证厂商双卡性能。Preload 默认开启，每 rank 独占一份 CPU 数据。
 
 续训保持原模型、数据指纹、采样设置、批大小、验证和优化器设置，增加 `--resume <同任务 last.pt>`，延长总 epochs/steps。V5 允许在续训时调整数据加载方式、worker 数、LRU 和预取量。消费游标在每次优化器更新后前进。检查点：
 
 - `last.pt`：完整恢复点，含模型、EMA、优化器、消费游标和各 rank RNG。
 - `best_loss.pt`：固定验证条件的最低损失。
-- `best_generated.pt`：独立 V5 协议的序列宏 F1@10cm 候选，不代表全部质量最优。
+- `best_generated.pt`：按 `generated_vs_raw` 的序列宏 F1@10cm 选出的候选（不是 `generated_vs_canonical`），不代表全部质量最优。
 
 ### Windows 单卡低内存续训
 
