@@ -10,6 +10,7 @@ import torch
 from tools.compare_v6_synthetic_eval import main, summarize
 from tools.export_v6_synthetic import export_sequence, read_timestamps, write_manifest
 from tools.evaluate_v6_xyz_pair import pelvis_comparison
+from tools import export_v6_xyz_pair as paired_export
 from tools.export_v6_xyz_pair import select_clip_rows
 
 
@@ -19,6 +20,38 @@ def test_paired_full_export_keeps_gaps_and_preview_is_contiguous():
     assert select_clip_rows(starts, 3, 6, 20) == [18, 21]
     with pytest.raises(ValueError, match='continuous'):
         select_clip_rows(starts, 3, 9, 20)
+
+
+def test_paired_export_can_generate_only_v5(tmp_path, monkeypatch):
+    source, output = tmp_path/'source', tmp_path/'output'
+    radar, smpl = paired_export.source_files(source/'seq')
+    radar.parent.mkdir(parents=True)
+    smpl.parent.mkdir()
+    radar.write_text('1,0,0,1,0\n2,0,1,1,0\n', encoding='utf-8')
+    smpl.write_text(json.dumps({'frames': [{'frame_index': 0}, {'frame_index': 1}]}),
+                    encoding='utf-8')
+    args = SimpleNamespace(source_data_root=source, output_root=output,
+                           frames_per_sequence=2, v4_batch_clips=1, sample_steps=1, seed=0)
+    arrays = dict(timestamps=np.array([1., 2.]), frame_indices=np.arange(2))
+    class Dataset(list):
+        base = SimpleNamespace(_load=lambda name: arrays)
+        index = {'normalization': {'xyz_scale': 1.}}
+
+    dataset = Dataset([dict(sequence='seq', frame_index=torch.arange(2))])
+    monkeypatch.setattr(paired_export, 'select_clips', lambda *args: [0])
+    monkeypatch.setattr(paired_export, 'collate_clips', lambda items: {'features': torch.zeros(1, 2, 1)})
+    monkeypatch.setattr(paired_export, 'clip_kwargs', lambda batch: {})
+    monkeypatch.setattr(paired_export, 'v5_clouds',
+                        lambda *args, **kwargs: [np.ones((1, 3)), np.empty((0, 3))])
+
+    record = paired_export.export_sequence(args, 'seq', dataset, {'v5': object()},
+                                           torch.device('cpu'), [])
+
+    assert set(record['input_hashes']) == {'real', 'v5'}
+    assert record['empty_predictions'] == {'v5': 1}
+    assert not (output/'v4').exists()
+    assert read_timestamps(paired_export.source_files(output/'v5/seq')[0]) == ['1', '2']
+    paired_export.verified_inputs(output, 'seq', record, ('real', 'v5'))
 
 
 def test_pelvis_comparison_uses_only_consecutive_shared_endpoints(tmp_path):
@@ -83,6 +116,24 @@ def test_manifest_refuses_changed_sequences(tmp_path):
     write_manifest(args, ['a'])
     with pytest.raises(ValueError, match='split differs'):
         write_manifest(args, ['b'])
+
+
+def test_subject_manifest_exports_only_test_recordings(tmp_path):
+    source = tmp_path / 'source.json'
+    test_key = '1radar/dataset/normal_ljz_people1_fast_move_sit_001'
+    train_key = 'normal_qm_people1_fast_move_walking_001'
+    source.write_text(json.dumps(dict(format='smpl_subject_split_v1',
+        groups=dict(train=[train_key], val=[], test=[test_key]),
+        subjects=dict(train=['qm'], val=[], test=['ljz']),
+        actions={train_key: 'walk', test_key: 'sit'})), encoding='utf-8')
+    args = SimpleNamespace(source_split_manifest=source, output_root=tmp_path / 'out')
+    result = json.loads(write_manifest(args, [test_key]).read_text(encoding='utf-8'))
+    assert result['format'] == 'smpl_sequence_split_v2'
+    assert result['groups'] == dict(train=[], val=[], test=[test_key])
+    assert result['actions'] == {test_key: 'sit'}
+    assert 'subjects' not in result
+    with pytest.raises(ValueError, match='requires test recordings'):
+        write_manifest(args, [train_key])
 
 
 def test_csv_blank_rows_do_not_silently_shift_frames(tmp_path):

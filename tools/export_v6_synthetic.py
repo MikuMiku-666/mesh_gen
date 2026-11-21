@@ -183,7 +183,8 @@ def atomic_json(path: Path, value) -> None:
 
 def write_manifest(args: argparse.Namespace, sequences: list[str]) -> Path:
     state = json.loads(Path(args.source_split_manifest).read_text(encoding="utf-8-sig"))
-    if state.get("format") != "smpl_sequence_split_v2":
+    source_format = state.get("format")
+    if source_format not in ("smpl_sequence_split_v2", "smpl_subject_split_v1"):
         raise ValueError("Unsupported source split manifest")
     actions = state.get("actions")
     if not isinstance(actions, dict):
@@ -192,6 +193,12 @@ def write_manifest(args: argparse.Namespace, sequences: list[str]) -> Path:
     if missing:
         raise ValueError(f"Source manifest lacks actions for: {missing[:5]}")
     manifest = dict(state)
+    if source_format == "smpl_subject_split_v1":
+        if not set(sequences).issubset(state["groups"]["test"]):
+            raise ValueError("Subject holdout export requires test recordings")
+        # The pose evaluator reads a test-only sequence manifest for these exported inputs.
+        manifest["format"] = "smpl_sequence_split_v2"
+        manifest.pop("subjects")
     manifest["groups"] = {"train": [], "val": [], "test": list(sequences)}
     manifest["actions"] = {name: actions[name] for name in sequences}
     for key in ("reserved_train", "posttrain_protocol", "posttrain_replay"):
