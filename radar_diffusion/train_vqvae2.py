@@ -39,7 +39,9 @@ def _arguments(argv):
     parser.add_argument('--preload-data', dest='preload', action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument('--clip-stride', dest='stride', type=int)
     parser.add_argument('--resample-voxel-m', dest='voxel_m', type=float)
-    for setting in ('seed', 'memory_sequences', 'num_workers', 'batch_size', 'lr', 'validation_clips',
+    parser.add_argument('--batch-size', type=int,
+                        help='Per-rank batch size (new runs: 2 by default, 8 with limb region queries)')
+    for setting in ('seed', 'memory_sequences', 'num_workers', 'lr', 'validation_clips',
                     'validation_seed'):
         parser.add_argument('--' + setting.replace('_', '-'), type=type(RUN_DEFAULTS[setting]))
     for name in ('clip_frames', 'context_frames', 'width', 'heads', 'point_width', 'point_groups',
@@ -78,6 +80,8 @@ def _configuration(args, index, previous):
                     xyz_scale=index['normalization']['xyz_scale'])
         options = RUN_DEFAULTS
     config = RadarVQVAEConfig(**(base | overrides))
+    if previous is None and config.limb_region_queries:
+        options = options | {'batch_size': 8}
     settings = options | {name: value for name in RUN_DEFAULTS if (value := getattr(args, name)) is not None}
     if (min(settings['stride'], settings['memory_sequences'], settings['batch_size'],
             settings['validation_clips']) < 1 or settings['num_workers'] < 0
