@@ -10,6 +10,7 @@ import torch
 import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel
 from torch.utils.data import DataLoader
+from tqdm import tqdm
 
 from .data_v5 import collate_clips
 from .evaluate_v5 import cohort_indices, to_device
@@ -61,7 +62,8 @@ def _arguments(argv):
         parser.add_argument('--' + name.replace('_', '-'), type=float)
     parser.add_argument('--eval-every', type=int, default=1000)
     parser.add_argument('--save-every', type=int, default=1000)
-    parser.add_argument('--log-every', type=int, default=50)
+    parser.add_argument('--log-every', type=int, default=50,
+                        help='Update the progress metrics and train.jsonl every N steps')
     args = parser.parse_args(argv)
     if min(args.epochs or args.steps or 0, args.eval_every, args.save_every, args.log_every,
            args.dist_timeout_minutes) < 1 or args.epochs == 0 or args.steps == 0:
@@ -176,75 +178,82 @@ def train(args, distributed):
         print(f'VQ-VAE 2 | train clips {len(dataset)} | val clips {len(indices)} | steps {step} -> {target}',
               flush=True)
 
-    while step < target:
-        for raw_batch in loader:
-            batch = to_device(raw_batch, device)
-            present = int(raw_batch['mask'].any(-1).sum())
-            total_present = torch.tensor(present, device=device)
-            if distributed:
-                dist.all_reduce(total_present)
-            total_present = int(total_present.item())
-            losses = None
-            if total_present:
-                optimizer.zero_grad(set_to_none=True)
-                output = train_model(batch)
-                losses = output['losses']
-                # DDP averages gradients across ranks. Weight each active frame equally.
-                (losses['loss'] * (present * world / total_present)).backward()
-                torch.nn.utils.clip_grad_norm_(codec.parameters(), 1., error_if_nonfinite=True)
-                optimizer.step()
-                codec.update_codebooks(output)
-                optimizer_steps += 1
-            sampler.advance()
-            step += 1
-            if step == 1 or step % args.log_every == 0 or step == target:
-                logged = {}
-                if losses is not None:
-                    totals = torch.stack([value.detach() for value in losses.values()]) * present
-                    if distributed:
-                        dist.reduce(totals, dst=0)
+    with tqdm(total=target, initial=step, desc='VQ-VAE 2 train', unit='step',
+              dynamic_ncols=True, mininterval=1., disable=None if rank == 0 else True) as progress:
+        while step < target:
+            for raw_batch in loader:
+                batch = to_device(raw_batch, device)
+                present = int(raw_batch['mask'].any(-1).sum())
+                total_present = torch.tensor(present, device=device)
+                if distributed:
+                    dist.all_reduce(total_present)
+                total_present = int(total_present.item())
+                losses = None
+                if total_present:
+                    optimizer.zero_grad(set_to_none=True)
+                    output = train_model(batch)
+                    losses = output['losses']
+                    # DDP averages gradients across ranks. Weight each active frame equally.
+                    (losses['loss'] * (present * world / total_present)).backward()
+                    torch.nn.utils.clip_grad_norm_(codec.parameters(), 1., error_if_nonfinite=True)
+                    optimizer.step()
+                    codec.update_codebooks(output)
+                    optimizer_steps += 1
+                sampler.advance()
+                step += 1
+                if step == 1 or step % args.log_every == 0 or step == target:
+                    logged = {}
+                    if losses is not None:
+                        totals = torch.stack([value.detach() for value in losses.values()]) * present
+                        if distributed:
+                            dist.reduce(totals, dst=0)
+                        if rank == 0:
+                            logged = dict(zip(losses, (totals / total_present).tolist(), strict=True))
                     if rank == 0:
-                        logged = dict(zip(losses, (totals / total_present).tolist(), strict=True))
-                if rank == 0:
-                    with (args.output / 'train.jsonl').open('a', encoding='utf-8') as stream:
-                        _write_json_line(stream, dict(step=step, optimizer_steps=optimizer_steps,
-                            epoch=sampler.epoch, nonempty_frames=total_present, **logged))
-                    print(f'step {step}/{target}  reconstruction {logged.get("reconstruction")}', flush=True)
-            evaluate = step % args.eval_every == 0 or step == target
-            save = evaluate or step % args.save_every == 0
-            names = ['last.pt']
-            if evaluate and rank == 0:
-                report = evaluate_reconstruction(codec, validation, indices, device, data['batch_size'])
-                codec.train()
-                report.update(step=step, split='val', cohort_indices=indices, cohort_seed=data['validation_seed'])
-                with (args.output / 'validation.jsonl').open('a', encoding='utf-8') as stream:
-                    _write_json_line(stream, report)
-                reconstruction = report['losses']['reconstruction']
-                spatial = report['spatial']['reconstruction_vs_canonical']['sequence_macro']
-                f1 = spatial.get('f1_10cm', {}).get('mean')
-                if reconstruction is not None and (best_reconstruction is None or reconstruction < best_reconstruction):
-                    best_reconstruction = reconstruction
-                    names.append('best_reconstruction.pt')
-                if f1 is not None and (best_f1 is None or f1 > best_f1):
-                    best_f1 = f1
-                    names.append('best_f1.pt')
-            if save:
-                states = [_rng_snapshot()]
-                if distributed:
-                    state = states[0]
-                    states = [None] * world if rank == 0 else None
-                    dist.gather_object(state, states, dst=0)
-                if rank == 0:
-                    payload = dict(protocol=PROTOCOL, identity=identity, step=step, optimizer_steps=optimizer_steps,
-                        best_reconstruction=best_reconstruction, best_f1=best_f1,
-                        model_state_dict=codec.state_dict(), optimizer_state_dict=optimizer.state_dict(),
-                        sampler=sampler.state_dict(), rank_rng_states=states)
-                    for name in reversed(names):
-                        _atomic_torch_save(payload, args.output / name)
-                if distributed:
-                    dist.barrier()
-            if step == target:
-                break
+                        with (args.output / 'train.jsonl').open('a', encoding='utf-8') as stream:
+                            _write_json_line(stream, dict(step=step, optimizer_steps=optimizer_steps,
+                                epoch=sampler.epoch, nonempty_frames=total_present, **logged))
+                        reconstruction = logged.get('reconstruction')
+                        progress.set_postfix(recon=f'{reconstruction:.4f}' if reconstruction is not None else '-',
+                                             refresh=False)
+                progress.update(1)
+                evaluate = step % args.eval_every == 0 or step == target
+                save = evaluate or step % args.save_every == 0
+                names = ['last.pt']
+                if evaluate and rank == 0:
+                    progress.set_description_str('VQ-VAE 2 validate')
+                    report = evaluate_reconstruction(codec, validation, indices, device, data['batch_size'])
+                    progress.set_description_str('VQ-VAE 2 train', refresh=False)
+                    codec.train()
+                    report.update(step=step, split='val', cohort_indices=indices, cohort_seed=data['validation_seed'])
+                    with (args.output / 'validation.jsonl').open('a', encoding='utf-8') as stream:
+                        _write_json_line(stream, report)
+                    reconstruction = report['losses']['reconstruction']
+                    spatial = report['spatial']['reconstruction_vs_canonical']['sequence_macro']
+                    f1 = spatial.get('f1_10cm', {}).get('mean')
+                    if reconstruction is not None and (best_reconstruction is None or reconstruction < best_reconstruction):
+                        best_reconstruction = reconstruction
+                        names.append('best_reconstruction.pt')
+                    if f1 is not None and (best_f1 is None or f1 > best_f1):
+                        best_f1 = f1
+                        names.append('best_f1.pt')
+                if save:
+                    states = [_rng_snapshot()]
+                    if distributed:
+                        state = states[0]
+                        states = [None] * world if rank == 0 else None
+                        dist.gather_object(state, states, dst=0)
+                    if rank == 0:
+                        payload = dict(protocol=PROTOCOL, identity=identity, step=step, optimizer_steps=optimizer_steps,
+                            best_reconstruction=best_reconstruction, best_f1=best_f1,
+                            model_state_dict=codec.state_dict(), optimizer_state_dict=optimizer.state_dict(),
+                            sampler=sampler.state_dict(), rank_rng_states=states)
+                        for name in reversed(names):
+                            _atomic_torch_save(payload, args.output / name)
+                    if distributed:
+                        dist.barrier()
+                if step == target:
+                    break
     return 0
 
 
