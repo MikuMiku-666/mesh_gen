@@ -233,7 +233,8 @@ epsilon [B,120,64]
 python -m radar_diffusion.train_vqvae2 \
   --cache data_cache/single_person_v4_visibility_training \
   --output runs/vqvae2_f6_c30_smoke --device cuda:0 \
-  --steps 20 --batch-size 1 --validation-clips 8 --preload-data
+  --steps 20 --batch-size 1 --validation-clips 8 --preload-data \
+  --lr-schedule constant --warmup-steps 0
 ```
 
 正式训练使用新的输出目录和 `--epochs`。以下 20 个 epoch 是启动预算，实际训练长度根据验证结果调整。
@@ -298,6 +299,36 @@ OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m pytest -q tests/test_folding_decod
 
 ```bash
 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m pytest -q tests/test_folding_decoder.py tests/test_vqvae2.py tests/test_vqvae2_coarse_diagnostics.py
+```
+
+### 8.3 学习率 warmup、cosine 与验证停滞降率（2026-11-24）
+
+新实验默认 `--lr-schedule cosine --warmup-steps 1000 --min-lr 0.00002`，`--lr` 是峰值学习率，默认 0.0002。前 1000 次有效优化器更新线性升至峰值，然后按固定训练总时长做不重启的余弦衰减。学习率只随 `optimizer_steps` 前进，全空 batch 不推进；余弦时长取计划训练批次数，因此出现跳过更新时，最后一个数据批次不一定已经到达衰减终点。短 smoke 应显式关闭 warmup，或使用 constant 模式；cosine 要求总时长大于 warmup。
+
+`--lr-plateau` 默认关闭，可独立或叠加启用。监控固定验证片段的 `losses.reconstruction`，不使用 test，也不把多个分布指标混成总分。warmup 结束后，连续 `--lr-plateau-patience 10` 次有效验证都没有达到相对改善阈值 `--lr-plateau-threshold 0.0001`（0.01%），就把学习率曲线乘以 `--lr-plateau-factor 0.5`。明显改善会重置等待计数；缺失和非有限指标不推进计数。patience 的单位是验证次数，不是 epoch；默认每 1000 批验证一次，10 次约对应 10000 批。
+
+叠加模式由同一个策略计算 `max(min_lr, cosine_lr * plateau_scale)`，不会被下一步 cosine 更新覆盖。warmup 期间允许低于最终学习率下限，且不触发 plateau。三个选项示例：
+
+```bash
+# Warmup + cosine（新实验默认）
+--lr 0.0002 --lr-schedule cosine --warmup-steps 1000 --min-lr 0.00002
+
+# Warmup + cosine + 验证停滞降率
+--lr 0.0002 --lr-schedule cosine --warmup-steps 1000 --min-lr 0.00002 \
+  --lr-plateau --lr-plateau-patience 10 --lr-plateau-factor 0.5
+
+# 只根据验证停滞降率
+--lr 0.0002 --lr-schedule constant --warmup-steps 0 --min-lr 0.00002 --lr-plateau
+```
+
+这些参数需接在 `python -m radar_diffusion.train_vqvae2 ...` 后使用，不是独立 shell 命令。全部数值是初始实验设置，不代表已验证最优。进度条及 `train.jsonl` 记录实际使用的 `lr`；`validation.jsonl` 同时记录最近使用的 `lr`、下次更新的 `lr_next`、`lr_plateau_scale` 和 `lr_reduced_on_plateau`。
+
+调度配置属于 manifest identity；检查点另保存曲线总时长、plateau 最佳值、等待次数和累计缩放，DDP 在验证后广播 rank 0 的调度状态。恢复不会重新 warmup 或重置 plateau。cosine 恢复要求保持原总训练时长，plateau 恢复还要求验证间隔一致；不允许在同一输出目录中静默修改策略。旧检查点没有调度字段时继续保持原固定学习率，要切换新策略应另开实验目录。同步代码不会让已经运行的进程自动采用新策略。
+
+本地回归覆盖 warmup/余弦端点、plateau 阈值与等待次数、下限、组合模式、历史固定学习率兼容，以及中断后恢复与连续训练的权重和逐步学习率完全一致。
+
+```bash
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m pytest -q tests/test_vqvae2_lr.py tests/test_vqvae2.py tests/test_folding_decoder.py tests/test_vqvae2_coarse_diagnostics.py
 ```
 
 ## 9. 依据

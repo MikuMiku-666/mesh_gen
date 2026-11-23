@@ -19,10 +19,11 @@ from .sampling import FullEpochBatchSampler
 from .train import (_atomic_torch_save, _init_distributed, _restore_rng, _rng_snapshot,
                     _write_json_line, cache_manifest, load_checkpoint_file, resolve_device, seed_everything)
 from .vqvae2 import LIMB_REGION_LAYOUTS, RadarVQVAE2, RadarVQVAEConfig
+from .vqvae2_lr import CodecLRScheduler, LEGACY_LR_DEFAULTS, LR_DEFAULTS, validate_lr_settings
 
 
 RUN_DEFAULTS = dict(seed=1234, voxel_m=.1, stride=1, preload=True, memory_sequences=8,
-                    num_workers=0, batch_size=2, lr=2e-4, validation_clips=128, validation_seed=20261116)
+                    num_workers=0, batch_size=2, lr=2e-4, validation_clips=128, validation_seed=20261116) | LR_DEFAULTS
 
 
 def _arguments(argv):
@@ -43,8 +44,13 @@ def _arguments(argv):
     parser.add_argument('--batch-size', type=int,
                         help='Per-rank batch size (new runs: 2 by default, 8 with regional queries)')
     for setting in ('seed', 'memory_sequences', 'num_workers', 'lr', 'validation_clips',
-                    'validation_seed'):
+                    'validation_seed', 'warmup_steps', 'min_lr', 'lr_plateau_patience',
+                    'lr_plateau_factor', 'lr_plateau_threshold'):
         parser.add_argument('--' + setting.replace('_', '-'), type=type(RUN_DEFAULTS[setting]))
+    parser.add_argument('--lr-schedule', choices=('constant', 'cosine'),
+                        help='New runs: cosine; resume keeps the saved policy')
+    parser.add_argument('--lr-plateau', action=argparse.BooleanOptionalAction, default=None,
+                        help='Also reduce LR on validation reconstruction plateaus (new runs: off)')
     for name in ('clip_frames', 'context_frames', 'width', 'heads', 'point_width', 'point_groups',
                  'neighbours', 'top_slots', 'bottom_slots', 'coarse_points', 'latent_dim', 'top_codes',
                  'bottom_codes', 'dead_code_steps'):
@@ -80,7 +86,7 @@ def _configuration(args, index, previous):
                  if (value := getattr(args, name, None)) is not None}
     if previous:
         base = asdict(RadarVQVAEConfig.from_checkpoint(previous['identity']['model']))
-        options = previous['identity']['data']
+        options = LEGACY_LR_DEFAULTS | previous['identity']['data']
     else:
         base = dict(feature_dim=index['feature_dim'], window=index['window'],
                     xyz_scale=index['normalization']['xyz_scale'])
@@ -93,6 +99,7 @@ def _configuration(args, index, previous):
             settings['validation_clips']) < 1 or settings['num_workers'] < 0
             or not isfinite(settings['lr']) or settings['lr'] <= 0):
         raise ValueError('invalid loader, validation or optimizer settings')
+    validate_lr_settings(settings)
     return config, settings
 
 
@@ -132,8 +139,11 @@ def train(args, distributed):
         saved_identity = previous['identity']
         # Resolve old regional checkpoints to their original split-bone layout.
         saved_model = asdict(RadarVQVAEConfig.from_checkpoint(saved_identity['model']))
-        if (saved_identity | {'model': saved_model}) != identity:
+        saved_data = LEGACY_LR_DEFAULTS | saved_identity['data']
+        if (saved_identity | {'model': saved_model, 'data': saved_data}) != identity:
             raise ValueError('resume requires the same codec, cache, data settings and world size')
+        if data['lr_plateau'] and previous.get('lr_validation_interval') != args.eval_every:
+            raise ValueError('plateau resume requires the original validation interval')
     _check_output(args.output, args.resume, rank)
     dataset_options = {key: data[key] for key in ('seed', 'voxel_m', 'preload', 'memory_sequences')}
     dataset = codec_dataset(args.cache, 'train', config, stride=data['stride'], **dataset_options)
@@ -146,6 +156,8 @@ def train(args, distributed):
     seed_everything(data['seed'] + rank)
     codec = RadarVQVAE2(config).to(device)
     optimizer = torch.optim.AdamW(codec.parameters(), lr=data['lr'])
+    target = args.steps if args.steps is not None else args.epochs * sampler.batches_per_epoch
+    lr_scheduler = CodecLRScheduler(data, target)
     step, optimizer_steps = 0, 0
     best_reconstruction, best_f1 = None, None
     if previous:
@@ -155,14 +167,15 @@ def train(args, distributed):
         step, optimizer_steps = previous['step'], previous['optimizer_steps']
         best_reconstruction, best_f1 = previous['best_reconstruction'], previous['best_f1']
         _restore_rng(previous['rank_rng_states'][rank])
+        lr_scheduler.load_state_dict(previous.get('lr_scheduler_state_dict'))
         del previous
     train_model = codec
     if distributed:
         device_ids = [device.index] if device.type == 'cuda' else None
         train_model = DistributedDataParallel(codec, device_ids=device_ids)
-    target = args.steps if args.steps is not None else args.epochs * sampler.batches_per_epoch
     if target <= step:
         raise ValueError('the requested total duration must exceed the checkpoint step')
+    lr_scheduler.apply(optimizer, optimizer_steps)
 
     validation, indices = None, None
     if rank == 0:
@@ -177,7 +190,8 @@ def train(args, distributed):
         raise ValueError('no continuous validation clips')
     if rank == 0:
         info = dict(protocol=PROTOCOL, identity=identity, validation_indices=indices,
-                    training_clips=len(dataset), preloaded_bytes_per_rank=dataset.preloaded_bytes)
+                    training_clips=len(dataset), preloaded_bytes_per_rank=dataset.preloaded_bytes,
+                    lr_schedule_steps=target, lr_validation_interval=args.eval_every)
         (args.output / 'config.json').write_text(json.dumps(info, indent=2), encoding='utf-8')
         print(f'VQ-VAE 2 | train clips {len(dataset)} | val clips {len(indices)} | steps {step} -> {target}',
               flush=True)
@@ -194,6 +208,7 @@ def train(args, distributed):
                 total_present = int(total_present.item())
                 losses = None
                 if total_present:
+                    lr_scheduler.apply(optimizer, optimizer_steps)
                     optimizer.zero_grad(set_to_none=True)
                     output = train_model(batch)
                     losses = output['losses']
@@ -216,10 +231,11 @@ def train(args, distributed):
                     if rank == 0:
                         with (args.output / 'train.jsonl').open('a', encoding='utf-8') as stream:
                             _write_json_line(stream, dict(step=step, optimizer_steps=optimizer_steps,
-                                epoch=sampler.epoch, nonempty_frames=total_present, **logged))
+                                epoch=sampler.epoch, nonempty_frames=total_present,
+                                lr=optimizer.param_groups[0]['lr'], **logged))
                         reconstruction = logged.get('reconstruction')
                         progress.set_postfix(recon=f'{reconstruction:.4f}' if reconstruction is not None else '-',
-                                             refresh=False)
+                                             lr=f"{optimizer.param_groups[0]['lr']:.2e}", refresh=False)
                 progress.update(1)
                 evaluate = step % args.eval_every == 0 or step == target
                 save = evaluate or step % args.save_every == 0
@@ -230,6 +246,11 @@ def train(args, distributed):
                     progress.set_description_str('VQ-VAE 2 train', refresh=False)
                     codec.train()
                     report.update(step=step, split='val', cohort_indices=indices, cohort_seed=data['validation_seed'])
+                    reduced = lr_scheduler.observe(report['losses']['reconstruction'], optimizer_steps)
+                    report.update(lr=optimizer.param_groups[0]['lr'], lr_next=lr_scheduler.rate(optimizer_steps),
+                                  lr_plateau_scale=lr_scheduler.scale, lr_reduced_on_plateau=reduced)
+                    if reduced:
+                        progress.write(f'Validation plateau: next LR {report["lr_next"]:.3e}')
                     with (args.output / 'validation.jsonl').open('a', encoding='utf-8') as stream:
                         _write_json_line(stream, report)
                     reconstruction = report['losses']['reconstruction']
@@ -241,6 +262,11 @@ def train(args, distributed):
                     if f1 is not None and (best_f1 is None or f1 > best_f1):
                         best_f1 = f1
                         names.append('best_f1.pt')
+                if evaluate and distributed and data['lr_plateau']:
+                    state = [lr_scheduler.state_dict() if rank == 0 else None]
+                    dist.broadcast_object_list(state, src=0)
+                    if rank != 0:
+                        lr_scheduler.load_state_dict(state[0])
                 if save:
                     states = [_rng_snapshot()]
                     if distributed:
@@ -252,6 +278,8 @@ def train(args, distributed):
                             best_reconstruction=best_reconstruction, best_f1=best_f1,
                             model_state_dict=codec.state_dict(), optimizer_state_dict=optimizer.state_dict(),
                             sampler=sampler.state_dict(), rank_rng_states=states)
+                        payload.update(lr_scheduler_state_dict=lr_scheduler.state_dict(),
+                                       lr_validation_interval=args.eval_every)
                         for name in reversed(names):
                             _atomic_torch_save(payload, args.output / name)
                     if distributed:

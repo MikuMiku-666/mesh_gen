@@ -108,7 +108,8 @@ def test_train_vqvae2_resume_and_report(fixture, tmp_path, coarse_weight):
                 '--width', '12', '--heads', '3', '--point-width', '12', '--point-groups', '3',
                 '--point-depths', '1', '1', '1', '--top-slots', '2', '--bottom-slots', '4',
                 '--latent-dim', '8', '--top-codes', '8', '--bottom-codes', '16',
-                '--coarse-weight', str(coarse_weight)]
+                '--coarse-weight', str(coarse_weight), '--lr-schedule', 'constant',
+                '--warmup-steps', '0', '--min-lr', '0']
     train([*common, *settings, '--steps', '1'])
     last = output / 'last.pt'
     checkpoint = load_checkpoint_file(last)
@@ -121,6 +122,10 @@ def test_train_vqvae2_resume_and_report(fixture, tmp_path, coarse_weight):
     if coarse_weight == 0:
         # Pre-supervision checkpoints must not silently enable a different objective.
         del checkpoint['identity']['model']['coarse_weight']
+        from radar_diffusion.vqvae2_lr import LR_DEFAULTS
+        for field in LR_DEFAULTS:
+            del checkpoint['identity']['data'][field]
+        del checkpoint['lr_scheduler_state_dict']
     torch.save(checkpoint, last)
     with pytest.raises(ValueError, match='same codec'):
         train([*common, '--steps', '2', '--resume', str(last), '--coarse-weight', '.3'])
@@ -160,6 +165,7 @@ def test_region_layout_defaults_and_legacy_checkpoint_identity():
     assert config.limb_region_layout == 'whole9_v2'
     assert data['batch_size'] == 8
     assert config.coarse_weight == .1
+    assert data['lr_schedule'] == 'cosine' and data['warmup_steps'] == 1000
     _, explicit = _configuration(_arguments([*cli, '--batch-size', '2']), index, None)
     assert explicit['batch_size'] == 2
 
@@ -167,10 +173,14 @@ def test_region_layout_defaults_and_legacy_checkpoint_identity():
     del old_model['limb_region_layout']
     del old_model['coarse_weight']
     previous = dict(identity=dict(model=old_model, data=dict(data, batch_size=8)))
+    from radar_diffusion.vqvae2_lr import LR_DEFAULTS
+    for field in LR_DEFAULTS:
+        del previous['identity']['data'][field]
     restored, saved_data = _configuration(_arguments(cli), index, previous)
     assert restored.limb_region_layout == 'split12_v1'
     assert restored.coarse_weight == 0
     assert saved_data['batch_size'] == 8
+    assert saved_data['lr_schedule'] == 'constant' and saved_data['warmup_steps'] == 0
     assert RadarVQVAEConfig.from_checkpoint(old_model) == restored
     # Explicit migration changes the manifest identity, even though parameter shapes match.
     migrated, _ = _configuration(_arguments([*cli, '--limb-region-layout', 'whole9_v2']), index, previous)
