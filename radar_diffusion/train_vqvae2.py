@@ -59,6 +59,8 @@ def _arguments(argv):
                         help='Use SMPL region queries (default: 8 whole limb bones, 1 head region, 23 free queries)')
     parser.add_argument('--limb-region-layout', choices=LIMB_REGION_LAYOUTS,
                         help='New runs: whole9_v2; resume preserves the saved layout')
+    parser.add_argument('--coarse-weight', type=float,
+                        help='Squared Chamfer weight for contributing coarse centers vs all valid GT points; new runs: 0.1, 0 disables')
     for name in ('code_decay', 'commitment_weight', 'centroid_weight', 'density_weight', 'local_radius_m',
                  'density_bandwidth_m', 'limb_region_radius_m', 'limb_region_weight'):
         parser.add_argument('--' + name.replace('_', '-'), type=float)

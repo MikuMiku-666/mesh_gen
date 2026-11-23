@@ -62,6 +62,7 @@ class RadarVQVAEConfig:
     commitment_weight: float = .25
     centroid_weight: float = .05
     density_weight: float = .1
+    coarse_weight: float = .1
     local_radius_m: float = .15
     density_bandwidth_m: float = .08
     limb_region_queries: bool = False
@@ -94,7 +95,7 @@ class RadarVQVAEConfig:
         if self.context_frames < 0 or 0 < self.context_frames < self.window + self.clip_frames - 1:
             raise ValueError('context_frames must be zero or cover all local condition windows')
         if not 0 <= self.code_decay < 1 or any(not isfinite(value) or value < 0 for value in (
-                self.commitment_weight, self.centroid_weight, self.density_weight)):
+                self.commitment_weight, self.centroid_weight, self.density_weight, self.coarse_weight)):
             raise ValueError('invalid codebook decay or loss weights')
         if self.limb_region_layout not in LIMB_REGION_LAYOUTS:
             raise ValueError('unknown limb region layout')
@@ -106,6 +107,8 @@ class RadarVQVAEConfig:
     @classmethod
     def from_checkpoint(cls, model):
         model = dict(model)
+        # Missing fields must retain the original objective on resume/evaluation.
+        model.setdefault('coarse_weight', 0.)
         if model.get('limb_region_queries') and 'limb_region_layout' not in model:
             model['limb_region_layout'] = 'split12_v1'
         return cls(**model)
@@ -331,8 +334,11 @@ class RadarVQVAE2(nn.Module):
         h_top, h_bottom, z_top, i_top = self._encode(points, mask, presence, conditions)
         z_bottom, i_bottom = self.bottom_book(h_bottom, presence)
         regions, region_bias = self._limb_regions(batch, conditions)
-        reconstructed, output_mask, region_details = self.decoder(z_top, z_bottom, batch['budget'], presence,
-            condition=conditions, output_size=points.shape[-2], region_bias=region_bias, return_region_details=True)
+        reconstructed, output_mask, region_details, coarse_details = self.decoder(
+            z_top, z_bottom, batch['budget'], presence, condition=conditions,
+            output_size=points.shape[-2], region_bias=region_bias,
+            return_region_details=True, return_coarse_details=True)
+        coarse_points, coarse_mask = coarse_details
         if not torch.equal(output_mask.sum(-1), counts):
             raise ValueError('each nonempty input frame must match its V5 clip budget')
         losses = self._reconstruction_losses(reconstructed, output_mask, points, mask, presence,
@@ -345,8 +351,15 @@ class RadarVQVAE2(nn.Module):
                                     + c.density_weight * losses['density'])
         losses['loss'] = losses['reconstruction'] + c.commitment_weight * (
             losses['commit_top'] + losses['commit_bottom'])
+        losses['coarse_chamfer'] = coarse_points.sum() * 0
+        if c.coarse_weight and bool(presence.any()):
+            losses['coarse_chamfer'] = batched_squared_chamfer(
+                coarse_points[presence].float(), points[presence].detach().float().masked_fill(~mask[presence][..., None], 0),
+                coarse_mask[presence], mask[presence]).mean()
+        losses['loss'] = losses['loss'] + c.coarse_weight * losses['coarse_chamfer']
         result = dict(points=reconstructed, mask=output_mask, h_top=h_top, h_bottom=h_bottom,
-                      i_top=i_top, i_bottom=i_bottom, losses=losses)
+                      i_top=i_top, i_bottom=i_bottom, losses=losses,
+                      coarse_points=coarse_points, coarse_mask=coarse_mask)
         if region_details is not None:
             regional = self._limb_losses(region_details, regions, points, mask, presence)
             losses.update(regional)

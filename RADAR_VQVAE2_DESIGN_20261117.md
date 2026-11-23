@@ -284,6 +284,22 @@ OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m pytest -q tests/test_folding_decod
 
 回归覆盖整骨和头部端点、两种布局的梯度和空帧、旧检查点配置还原、默认及显式 batch，以及 32/64/128/256 档全部由自由 Query 补足的情形。本次修改仅在本地准备代码，不启动或停止服务器训练。
 
+### 8.2 GT 粗点集合监督（2026-11-23）
+
+新增 `--coarse-weight`，新实验默认 0.1，设为 0 可关闭。训练总损失额外加入 `coarse_weight * coarse_chamfer`。`coarse_chamfer` 是参与有效输出的粗中心与当前预算化 GT 全部有效点之间的双向平均平方最近邻距离之和，在现有 scaled、Th 相对坐标下计算，再对非空帧取均值。它直接约束 folding 之前的位置，不经过细点偏移；不做 FPS、不额外下采样或去重，不设置均匀性或排斥目标。
+
+普通版只纳入至少有一个有效细点的粗中心。区域版纳入预测输出正数点的区域中心，以及实际参与输出的自由中心；不为预测零点的区域强制生成位置。原有 GT 区域中心/几何监督保留，因此数量头漏检的 GT 区域仍有局部训练信号。空帧与 padding 均不参与粗点集合损失。
+
+训练和验证日志单列 `coarse_chamfer`（设权重 0 时跳过计算、日志记 0，应结合配置解读），`reconstruction` 和两项原有 best 选择规则保持不变。配置权重属于 manifest identity；缺少该字段的历史检查点恢复和评测按 0 处理，避免静默改变原目标。修改权重需新实验目录，不能在原目录直接 resume 偷换目标。0.1 是初始实验权重，并非论文已验证参数；最终仍比较完整输出的 GT 分布、覆盖和尾部误差。
+
+当前继续保留 `whole9_v2` 的 9 区域＋23 自由、区域版 batch=8；未增加此前讨论的额外 8 个躯干锚点。粗点集合监督不提供槽位身份或跨帧对应，也不能单独保证时序稳定。
+
+工具 `tools/analyze_vqvae2_coarse.py` 可对纯自由粗点权重执行只读 CPU 诊断。它通过 hook 读取粗坐标，兼容未同步新增模型代码的服务器版本；单线程、4 序列 LRU，JSON 输出到 stdout。报告包含固定验证片段的粗点/GT 距离、15cm GT 质量、细点偏移和分组质心偏移，以及片段内连续帧的同槽位位移、Hungarian 几何重匹配和可信部位切换。部位由最近 SMPL 骨段粗分（25cm 内，最邻近与次近部位距离差至少 2cm）；5cm 以上匹配收益另列，避免把近重合槽位的小幅排序差异当交换。它们仅为诊断，不是真实散射点身份标签，不进入选模。
+
+```bash
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m pytest -q tests/test_folding_decoder.py tests/test_vqvae2.py tests/test_vqvae2_coarse_diagnostics.py
+```
+
 ## 9. 依据
 
 - Razavi et al., [Generating Diverse High-Fidelity Images with VQ-VAE-2](https://arxiv.org/html/1906.00446v1)，尤其是 §2.1、§3.1、§3.2：分层 codec、EMA 更新和两级条件先验。

@@ -48,6 +48,21 @@ def test_codec_prequant_roundtrip_and_empty_frames(top_context, regional, layout
     output = model(batch)
     assert (output['i_top'][0, 0] >= 0).all() and (output['i_top'][0, 1] == -1).all()
     assert (output['i_bottom'][0, 1] == -1).all()
+    assert output['coarse_points'].shape == (1, 2, coarse_points, 3)
+    assert not output['coarse_mask'][0, 1].any()
+    assert (output['coarse_points'][~output['coarse_mask']] == 0).all()
+    assert output['losses']['coarse_chamfer'] > 0
+    # The auxiliary loss reaches the coarse coordinate head without passing through folding.
+    coarse_grad, = torch.autograd.grad(output['losses']['coarse_chamfer'],
+                                      model.decoder.coarse_xyz.weight, retain_graph=True)
+    assert torch.isfinite(coarse_grad).all() and torch.count_nonzero(coarse_grad) > 0
+    base_loss = output['losses']['reconstruction'] + model.config.commitment_weight * (
+        output['losses']['commit_top'] + output['losses']['commit_bottom'])
+    if regional:
+        base_loss = base_loss + model.config.limb_region_weight * sum(
+            output['losses'][key] for key in ('region_count', 'region_geometry', 'region_center'))
+    torch.testing.assert_close(output['losses']['loss'],
+                               base_loss + model.config.coarse_weight * output['losses']['coarse_chamfer'])
     output['losses']['loss'].backward()
     for layer in (model.encoder.stem, model.top_projection, model.bottom_projection, model.decoder.coarse_xyz):
         assert torch.count_nonzero(layer.weight.grad) > 0
@@ -77,10 +92,12 @@ def test_codec_prequant_roundtrip_and_empty_frames(top_context, regional, layout
     empty['losses']['loss'].backward()
     model.update_codebooks(empty)
     assert empty['losses']['loss'] == 0 and not empty['mask'].any()
+    assert empty['losses']['coarse_chamfer'] == 0 and not empty['coarse_mask'].any()
     assert model.top_book.updates == 1 and model.bottom_book.updates == 1
 
 
-def test_train_vqvae2_resume_and_report(fixture, tmp_path):
+@pytest.mark.parametrize('coarse_weight', [0., .1])
+def test_train_vqvae2_resume_and_report(fixture, tmp_path, coarse_weight):
     geometry, physics, cache = fixture
     prepare_training_cache(geometry, physics, cache)
     output = tmp_path / 'vqvae2'
@@ -90,7 +107,8 @@ def test_train_vqvae2_resume_and_report(fixture, tmp_path):
                 '--context-frames', '6', '--count-levels', '2', '4', '8', '--coarse-points', '4',
                 '--width', '12', '--heads', '3', '--point-width', '12', '--point-groups', '3',
                 '--point-depths', '1', '1', '1', '--top-slots', '2', '--bottom-slots', '4',
-                '--latent-dim', '8', '--top-codes', '8', '--bottom-codes', '16']
+                '--latent-dim', '8', '--top-codes', '8', '--bottom-codes', '16',
+                '--coarse-weight', str(coarse_weight)]
     train([*common, *settings, '--steps', '1'])
     last = output / 'last.pt'
     checkpoint = load_checkpoint_file(last)
@@ -100,12 +118,18 @@ def test_train_vqvae2_resume_and_report(fixture, tmp_path):
     # A checkpoint saved before the opt-in feature must still resume baseline training.
     for field in ('limb_region_queries', 'limb_region_layout', 'limb_region_radius_m', 'limb_region_weight'):
         del checkpoint['identity']['model'][field]
+    if coarse_weight == 0:
+        # Pre-supervision checkpoints must not silently enable a different objective.
+        del checkpoint['identity']['model']['coarse_weight']
     torch.save(checkpoint, last)
+    with pytest.raises(ValueError, match='same codec'):
+        train([*common, '--steps', '2', '--resume', str(last), '--coarse-weight', '.3'])
     train([*common, '--steps', '2', '--resume', str(last)])
     checkpoint = load_checkpoint_file(last)
     assert checkpoint['step'] == checkpoint['optimizer_steps'] == 2
     assert checkpoint['model_state_dict']['top_book.updates'] == 2
     assert checkpoint['model_state_dict']['bottom_book.updates'] == 2
+    assert checkpoint['identity']['model']['coarse_weight'] == coarse_weight
 
     comparison = tmp_path / 'uninterrupted'
     train(['--cache', str(cache), '--output', str(comparison), '--device', 'cpu',
@@ -124,6 +148,9 @@ def test_train_vqvae2_resume_and_report(fixture, tmp_path):
     assert rows['f1_10cm']['mean'] is not None
     assert rows['voxel_mass_tv_10cm']['mean'] is not None
     assert report['reconstruction_by_budget']
+    assert report['losses']['coarse_chamfer'] >= 0
+    if coarse_weight:
+        assert report['losses']['coarse_chamfer'] > 0
 
 
 def test_region_layout_defaults_and_legacy_checkpoint_identity():
@@ -132,14 +159,17 @@ def test_region_layout_defaults_and_legacy_checkpoint_identity():
     config, data = _configuration(_arguments(cli), index, None)
     assert config.limb_region_layout == 'whole9_v2'
     assert data['batch_size'] == 8
+    assert config.coarse_weight == .1
     _, explicit = _configuration(_arguments([*cli, '--batch-size', '2']), index, None)
     assert explicit['batch_size'] == 2
 
     old_model = asdict(config)
     del old_model['limb_region_layout']
+    del old_model['coarse_weight']
     previous = dict(identity=dict(model=old_model, data=dict(data, batch_size=8)))
     restored, saved_data = _configuration(_arguments(cli), index, previous)
     assert restored.limb_region_layout == 'split12_v1'
+    assert restored.coarse_weight == 0
     assert saved_data['batch_size'] == 8
     assert RadarVQVAEConfig.from_checkpoint(old_model) == restored
     # Explicit migration changes the manifest identity, even though parameter shapes match.
@@ -147,3 +177,30 @@ def test_region_layout_defaults_and_legacy_checkpoint_identity():
     assert asdict(migrated) != asdict(restored)
     with pytest.raises(ValueError, match='unknown limb region layout'):
         RadarVQVAEConfig(**(old_model | {'limb_region_layout': 'invalid'}))
+    for weight in (-1., float('nan'), float('inf')):
+        with pytest.raises(ValueError, match='loss weights'):
+            RadarVQVAEConfig(**(old_model | {'coarse_weight': weight}))
+
+
+def test_coarse_loss_uses_all_gt_returns_independently_of_folding():
+    model = RadarVQVAE2(RadarVQVAEConfig(feature_dim=2, window=3, xyz_scale=1., clip_frames=1,
+        context_frames=0, count_levels=(8,), width=12, heads=3, point_width=12, point_groups=3,
+        point_depths=(1, 1, 1), neighbours=4, top_slots=2, bottom_slots=4, coarse_points=4,
+        latent_dim=8, top_codes=8, bottom_codes=16)).eval()
+    points = torch.zeros(1, 1, 8, 3)
+    points[0, 0, -1, 0] = 2.
+    batch = dict(points=points, mask=torch.ones(1, 1, 8, dtype=torch.bool), budget=torch.tensor([8]),
+        features=torch.zeros(1, 1, 3, 2), joint_features=torch.zeros(1, 1, 3, 24, 17),
+        surface_features=torch.zeros(1, 1, 4, 22), physics_region_features=torch.zeros(1, 1, 4, 13),
+        physics_global_features=torch.zeros(1, 1, 8))
+    model.decoder.coarse_xyz.register_forward_hook(lambda _, inputs, out: out * 0)
+    # Deliberately move final points away: coarse supervision must act before folding.
+    model.decoder.fold[-1].register_forward_hook(lambda _, inputs, out: out * 0 + 50)
+    with torch.no_grad():
+        result = model(batch)
+        # Forward distances are zero; reverse distances are seven zeros and one 2^2.
+        torch.testing.assert_close(result['losses']['coarse_chamfer'], torch.tensor(.5))
+        assert result['losses']['chamfer'] > 100
+        permutation = torch.tensor([7, 3, 0, 6, 4, 1, 5, 2])
+        reordered = model(dict(batch, points=points[:, :, permutation]))
+        torch.testing.assert_close(reordered['losses']['coarse_chamfer'], result['losses']['coarse_chamfer'])

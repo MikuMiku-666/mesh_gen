@@ -107,6 +107,7 @@ class RadarFoldingDecoder(nn.Module):
         output_size: int | None = None,
         region_bias: Tensor | None = None,
         return_region_details: bool = False,
+        return_coarse_details: bool = False,
     ):
         """Read [B,F,T,D] latents and optional encoded [B,F,G,C] conditions.
 
@@ -115,6 +116,8 @@ class RadarFoldingDecoder(nn.Module):
         for single-frame inputs (F=1). In regional mode ``region_bias`` supplies
         additive attention scores [B,F,R,G] for the first R queries.
         ``return_region_details`` also returns candidates and logits for supervision.
+        ``return_coarse_details`` appends (centers [B,F,Q,3], valid [B,F,Q]);
+        only centers contributing at least one valid output point are marked valid.
         """
         if z_top.ndim != 4 or z_top.shape[-2:] != (self.top_slots, self.latent_dim):
             raise ValueError('z_top must have shape [B,F,top_slots,latent_dim]')
@@ -184,7 +187,7 @@ class RadarFoldingDecoder(nn.Module):
         coarse_features = self.coarse_norm(queries + update)
         coarse_xyz = self.coarse_xyz(coarse_features)
         if self.region_queries:
-            points, details = self._fold_regions(coarse_features, coarse_xyz,
+            points, details, coarse_mask = self._fold_regions(coarse_features, coarse_xyz,
                 frame_tier, budget.repeat_interleave(frames), output_size)
         else:
             patch_index = self.patch_index[:output_size]
@@ -193,10 +196,18 @@ class RadarFoldingDecoder(nn.Module):
             centers = coarse_xyz[:, patch_index]
             points = centers + self._offset(coarse_features[:, patch_index], centers, seeds)
             details = None
+            coarse_mask = (torch.arange(coarse_xyz.shape[1], device=device)[None]
+                           < budget.repeat_interleave(frames)[:, None])
         points = points.reshape(batch, frames, output_size, 3)
         mask = presence[..., None] & (torch.arange(output_size, device=device) < budget[:, None, None])
         result = (points.masked_fill(~mask[..., None], 0), mask)
-        return (*result, details) if return_region_details else result
+        if return_region_details:
+            result = (*result, details)
+        if return_coarse_details:
+            coarse_mask = coarse_mask.reshape(batch, frames, -1) & presence[..., None]
+            centers = coarse_xyz.reshape(batch, frames, -1, 3).masked_fill(~coarse_mask[..., None], 0)
+            result = (*result, (centers, coarse_mask))
+        return result
 
     def _offset(self, features, centers, seeds):
         return self.fold(torch.cat((features, centers.to(features.dtype), seeds.to(features.dtype)), dim=-1))
@@ -227,4 +238,9 @@ class RadarFoldingDecoder(nn.Module):
         priority = -position - (~keep).float() * len(position)
         indices = priority.topk(output_size, dim=1).indices
         points = candidates.gather(1, indices[..., None].expand(-1, -1, 3))
-        return points, (logits, regional_points, regional_centers, limit)
+        # Output starts with active regional slots, followed by a round-robin
+        # prefix of free slots. Ignore candidates that only occupy batch padding.
+        free_count = features.shape[1] - self.region_queries
+        free_used = torch.arange(free_count, device=budget.device)[None] < (budget - count.sum(-1))[:, None]
+        coarse_mask = torch.cat((count > 0, free_used), dim=1)
+        return points, (logits, regional_points, regional_centers, limit), coarse_mask

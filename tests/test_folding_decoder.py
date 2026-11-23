@@ -69,8 +69,11 @@ def test_custom_tier_and_all_empty_clip():
     bottom = torch.randn(2, 1, 16, 64)
     budget = torch.tensor([1, 9])
     presence = torch.tensor([[True], [True]])
-    points, mask = decoder(top, bottom, budget, presence)
+    points, mask, (coarse, coarse_mask) = decoder(top, bottom, budget, presence, return_coarse_details=True)
     assert points.shape == (2, 1, 9, 3)
+    assert coarse.shape == (2, 1, 4, 3)
+    assert torch.equal(coarse_mask.sum(-1).flatten(), torch.tensor([1, 4]))
+    assert (coarse[~coarse_mask] == 0).all()
     assert torch.equal(mask.sum(-1).squeeze(-1), budget)
 
     points, mask = decoder(top, bottom, budget, torch.zeros_like(presence))
@@ -102,8 +105,12 @@ def test_regional_folding_reserves_only_predicted_points_and_splits_remainder():
         decoder.fold[-1].weight.zero_()
         decoder.fold[-1].bias.zero_()
         handle = decoder.region_count_head.register_forward_hook(preferred_count)
-        points, mask = decoder(top, bottom, budget, presence, condition=conditions, region_bias=bias)
-        torch.testing.assert_close(points[0, 0], centers[[0, 2, 3, 2]])
+        points, mask, (coarse, coarse_mask) = decoder(top, bottom, budget, presence,
+            condition=conditions, region_bias=bias, return_coarse_details=True)
+        assert torch.equal(coarse_mask, torch.tensor([[[True, False, True, True], [True, False, True, True]],
+                                                    [[True, False, True, True], [False, False, False, False]]]))
+        torch.testing.assert_close(coarse[0, 0, coarse_mask[0, 0]], centers[[0, 2, 3]])
+        torch.testing.assert_close(points[0, 0, mask[0, 0]], centers[[0, 2, 3, 2]])
         torch.testing.assert_close(points[1, 0], centers[[0, 0, 2, 3, 2, 3, 2, 3]])
         assert torch.equal(mask.sum(-1), torch.tensor([[4, 4], [8, 0]]))
         assert (points[~mask] == 0).all()
@@ -113,7 +120,7 @@ def test_regional_folding_reserves_only_predicted_points_and_splits_remainder():
         decoder.region_count_head.bias.copy_(-torch.arange(3))
         points, free_mask = decoder(top, bottom, budget, presence, condition=conditions, region_bias=bias)
         assert torch.equal(mask, free_mask)
-        torch.testing.assert_close(points[0, 0], centers[[2, 3, 2, 3]])
+        torch.testing.assert_close(points[0, 0, free_mask[0, 0]], centers[[2, 3, 2, 3]])
         torch.testing.assert_close(points[1, 0], centers[[2, 3, 2, 3, 2, 3, 2, 3]])
 
 
