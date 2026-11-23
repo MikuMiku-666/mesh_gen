@@ -52,8 +52,10 @@ def _arguments(argv):
     parser.add_argument('--tier-boundaries', type=float, nargs='+')
     parser.add_argument('--bottom-stage', type=int, choices=(1, 2))
     parser.add_argument('--top-context', action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument('--limb-region-queries', action=argparse.BooleanOptionalAction, default=None,
+                        help='Use 24 SMPL limb region queries and 8 free queries in the folding decoder')
     for name in ('code_decay', 'commitment_weight', 'centroid_weight', 'density_weight', 'local_radius_m',
-                 'density_bandwidth_m'):
+                 'density_bandwidth_m', 'limb_region_radius_m', 'limb_region_weight'):
         parser.add_argument('--' + name.replace('_', '-'), type=float)
     parser.add_argument('--eval-every', type=int, default=1000)
     parser.add_argument('--save-every', type=int, default=1000)
@@ -116,8 +118,12 @@ def train(args, distributed):
         raise ValueError('long globally shuffled training requires preload or at least 4 workers and a larger LRU')
     identity = dict(model=asdict(config), data=data, world_size=world,
                     cache_fingerprint=cache_manifest(args.cache, index)['fingerprint'])
-    if previous and previous['identity'] != identity:
-        raise ValueError('resume requires the same codec, cache, data settings and world size')
+    if previous:
+        saved_identity = previous['identity']
+        # Older folding checkpoints use the default of disabled limb region queries.
+        saved_model = asdict(RadarVQVAEConfig(**saved_identity['model']))
+        if (saved_identity | {'model': saved_model}) != identity:
+            raise ValueError('resume requires the same codec, cache, data settings and world size')
     _check_output(args.output, args.resume, rank)
     dataset_options = {key: data[key] for key in ('seed', 'voxel_m', 'preload', 'memory_sequences')}
     dataset = codec_dataset(args.cache, 'train', config, stride=data['stride'], **dataset_options)

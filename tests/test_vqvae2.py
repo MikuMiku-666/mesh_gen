@@ -11,17 +11,29 @@ from radar_diffusion.vqvae2 import RadarVQVAE2, RadarVQVAEConfig
 from test_physics_training_cache import fixture
 
 
-@pytest.mark.parametrize('top_context', [True, False])
-def test_codec_prequant_roundtrip_and_empty_frames(top_context):
+@pytest.mark.parametrize(('top_context', 'regional'), [(True, False), (False, False), (True, True)])
+def test_codec_prequant_roundtrip_and_empty_frames(top_context, regional):
+    budget, coarse_points = (32, 32) if regional else (8, 4)
     model = RadarVQVAE2(RadarVQVAEConfig(feature_dim=2, window=3, xyz_scale=1., clip_frames=2,
-        context_frames=0, count_levels=(8,), width=12, heads=3, point_width=12, point_groups=3,
-        point_depths=(1, 1, 1), neighbours=4, top_slots=2, bottom_slots=4, coarse_points=4,
-        latent_dim=8, top_codes=8, bottom_codes=16, top_context=top_context))
-    points = torch.randn(1, 2, 8, 3)
-    mask = torch.tensor([True, False]).reshape(1, 2, 1).expand(1, 2, 8).clone()
-    batch = dict(points=points, mask=mask, budget=torch.tensor([8]), features=torch.zeros(1, 2, 3, 2),
+        context_frames=0, count_levels=(budget,), width=12, heads=3, point_width=12, point_groups=3,
+        point_depths=(1, 1, 1), neighbours=4, top_slots=2, bottom_slots=4, coarse_points=coarse_points,
+        latent_dim=8, top_codes=8, bottom_codes=16, top_context=top_context,
+        limb_region_queries=regional))
+    points = torch.randn(1, 2, budget, 3)
+    mask = torch.tensor([True, False]).reshape(1, 2, 1).expand(1, 2, budget).clone()
+    batch = dict(points=points, mask=mask, budget=torch.tensor([budget]), features=torch.zeros(1, 2, 3, 2),
         joint_features=torch.zeros(1, 2, 3, 24, 17), surface_features=torch.zeros(1, 2, 4, 22),
         physics_region_features=torch.zeros(1, 2, 4, 13), physics_global_features=torch.zeros(1, 2, 8))
+    if regional:
+        # Move the left upper arm with a known return near its proximal half.
+        batch['joint_features'][0, 0, 1, 16, :3] = points[0, 0, 0] + torch.tensor([.05, 0., 0.])
+        batch['joint_features'][0, 0, 1, 18, :3] = points[0, 0, 0] + torch.tensor([.55, 0., 0.])
+        with torch.no_grad():
+            conditions = model.condition(batch)
+            segments, bias = model._limb_regions(batch, conditions)
+        assert segments.shape == (1, 2, 24, 2, 3)
+        assert bias[0, 0, 0, 3 + 16] > bias[0, 0, 1, 3 + 16]
+        assert (bias[..., :3] == 0).all() and (bias[..., -1] == 0).all()
     output = model(batch)
     assert (output['i_top'][0, 0] >= 0).all() and (output['i_top'][0, 1] == -1).all()
     assert (output['i_bottom'][0, 1] == -1).all()
@@ -29,13 +41,21 @@ def test_codec_prequant_roundtrip_and_empty_frames(top_context):
     for layer in (model.encoder.stem, model.top_projection, model.bottom_projection, model.decoder.coarse_xyz):
         assert torch.count_nonzero(layer.weight.grad) > 0
         assert torch.isfinite(layer.weight.grad).all()
+    if regional:
+        assert output['losses']['region_geometry'] > 0
+        assert output['losses']['region_center'] > 0
+        assert torch.isfinite(output['losses']['region_count'])
+        assert torch.count_nonzero(model.decoder.region_count_head.weight.grad) > 0
+        assert output['region_counts'].shape == (1, 2, 24)
+        assert (output['region_counts'][~mask.any(-1)] == 0).all()
     model.update_codebooks(output)
     assert model.top_book.updates == 1 and model.bottom_book.updates == 1
 
     model.eval()
     with torch.no_grad():
         top, bottom = model.encode_prequant(batch)
-        reconstructed, valid = model.decode_prequant(top, bottom, batch, mask.any(-1))
+        conditions_only = {key: value for key, value in batch.items() if key not in ('points', 'mask')}
+        reconstructed, valid = model.decode_prequant(top, bottom, conditions_only, mask.any(-1))
         expected = model(batch)
     torch.testing.assert_close(reconstructed, expected['points'])
     assert torch.equal(valid, mask)
@@ -66,6 +86,10 @@ def test_train_vqvae2_resume_and_report(fixture, tmp_path):
     assert checkpoint['step'] == checkpoint['optimizer_steps'] == 1
     assert checkpoint['model_state_dict']['top_book.updates'] == 1
     assert (output / 'best_reconstruction.pt').is_file()
+    # A checkpoint saved before the opt-in feature must still resume baseline training.
+    for field in ('limb_region_queries', 'limb_region_radius_m', 'limb_region_weight'):
+        del checkpoint['identity']['model'][field]
+    torch.save(checkpoint, last)
     train([*common, '--steps', '2', '--resume', str(last)])
     checkpoint = load_checkpoint_file(last)
     assert checkpoint['step'] == checkpoint['optimizer_steps'] == 2

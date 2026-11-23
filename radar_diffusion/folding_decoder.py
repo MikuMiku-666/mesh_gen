@@ -8,6 +8,19 @@ from torch import Tensor, nn
 from .count_tiers import TierPolicy
 
 
+def _fold_grids(count_levels, coarse_points):
+    max_seeds = (count_levels[-1] + coarse_points - 1) // coarse_points
+    grids = torch.zeros(len(count_levels), max_seeds, 2)
+    for tier, count in enumerate(count_levels):
+        seeds = (count + coarse_points - 1) // coarse_points
+        rows = isqrt(seeds)
+        columns = (seeds + rows - 1) // rows
+        y = torch.linspace(-1, 1, rows) if rows > 1 else torch.zeros(1)
+        x = torch.linspace(-1, 1, columns) if columns > 1 else torch.zeros(1)
+        grids[tier, :seeds] = torch.cartesian_prod(y, x).flip(-1)[:seeds]
+    return grids
+
+
 class RadarFoldingDecoder(nn.Module):
     """Map per-frame latent embeddings to padded, normalized XYZ and a point mask.
 
@@ -27,6 +40,7 @@ class RadarFoldingDecoder(nn.Module):
         width: int = 192,
         heads: int = 6,
         coarse_points: int = 32,
+        region_queries: int = 0,
     ):
         super().__init__()
         sizes = (latent_dim, top_slots, bottom_slots, width, heads, coarse_points)
@@ -36,6 +50,11 @@ class RadarFoldingDecoder(nn.Module):
             raise ValueError('condition_dim must be a positive integer when configured')
 
         self.count_levels = TierPolicy(count_levels).levels
+        if type(region_queries) is not int or not 0 <= region_queries < coarse_points:
+            raise ValueError('regional allocation must leave at least one free coarse point')
+        if region_queries and (condition_dim is None or self.count_levels[0] < coarse_points):
+            raise ValueError('regional allocation requires conditions and at least one slot per patch in every tier')
+        self.region_queries = region_queries
         self.latent_dim = latent_dim
         self.top_slots = top_slots
         self.bottom_slots = bottom_slots
@@ -66,16 +85,15 @@ class RadarFoldingDecoder(nn.Module):
         self.register_buffer('budget_values', torch.tensor(self.count_levels), persistent=False)
         self.register_buffer('patch_index', output_slots % coarse_points, persistent=False)
         self.register_buffer('seed_index', output_slots // coarse_points, persistent=False)
-        max_seeds = (self.max_points + coarse_points - 1) // coarse_points
-        grids = torch.zeros(len(self.count_levels), max_seeds, 2)
-        for tier, count in enumerate(self.count_levels):
-            seeds = (count + coarse_points - 1) // coarse_points
-            rows = isqrt(seeds)
-            columns = (seeds + rows - 1) // rows
-            y = torch.linspace(-1, 1, rows) if rows > 1 else torch.zeros(1)
-            x = torch.linspace(-1, 1, columns) if columns > 1 else torch.zeros(1)
-            grids[tier, :seeds] = torch.cartesian_prod(y, x).flip(-1)[:seeds]
-        self.register_buffer('fold_grids', grids, persistent=False)
+        self.register_buffer('fold_grids', _fold_grids(self.count_levels, coarse_points), persistent=False)
+        if self.region_queries:
+            free_points = coarse_points - self.region_queries
+            max_region_slots = self.max_points // coarse_points
+            self.region_count_head = nn.Linear(width, max_region_slots + 1)
+            self.register_buffer('region_slots', torch.arange(max_region_slots), persistent=False)
+            self.register_buffer('free_patch', output_slots % free_points, persistent=False)
+            self.register_buffer('free_seed', output_slots // free_points, persistent=False)
+            self.register_buffer('free_grids', _fold_grids(self.count_levels, free_points), persistent=False)
 
     def forward(
         self,
@@ -87,12 +105,16 @@ class RadarFoldingDecoder(nn.Module):
         condition: Tensor | None = None,
         condition_mask: Tensor | None = None,
         output_size: int | None = None,
-    ) -> tuple[Tensor, Tensor]:
+        region_bias: Tensor | None = None,
+        return_region_details: bool = False,
+    ):
         """Read [B,F,T,D] latents and optional encoded [B,F,G,C] conditions.
 
         ``condition_mask`` marks valid condition tokens with True. Empty frames
         return zero XYZ padding and an all-False mask. The frame axis is retained
-        for single-frame inputs (F=1).
+        for single-frame inputs (F=1). In regional mode ``region_bias`` supplies
+        additive attention scores [B,F,R,G] for the first R queries.
+        ``return_region_details`` also returns candidates and logits for supervision.
         """
         if z_top.ndim != 4 or z_top.shape[-2:] != (self.top_slots, self.latent_dim):
             raise ValueError('z_top must have shape [B,F,top_slots,latent_dim]')
@@ -144,16 +166,65 @@ class RadarFoldingDecoder(nn.Module):
             raise ValueError('set condition_dim to supply encoded conditions')
 
         queries = self.coarse_queries + self.budget_embedding(frame_tier)[:, None]
+        attention_mask = None
+        if self.region_queries:
+            expected = (batch, frames, self.region_queries, condition.shape[-2])
+            if (region_bias is None or region_bias.shape != expected or region_bias.device != device
+                    or not region_bias.is_floating_point()):
+                raise ValueError('region_bias must provide attention scores for each regional query and condition')
+            # Latents and free queries receive no spatial bias. Fold padding into the same mask.
+            bias = region_bias.flatten(0, 1).to(queries.dtype)
+            bias = torch.nn.functional.pad(bias, (self.top_slots + self.bottom_slots, 0,
+                                                   0, queries.shape[1] - self.region_queries))
+            bias = bias.masked_fill(key_padding_mask[:, None], float('-inf'))
+            attention_mask = bias.repeat_interleave(self.readout.num_heads, dim=0)
+            key_padding_mask = None
         update, _ = self.readout(queries, memory, memory, key_padding_mask=key_padding_mask,
-                                 need_weights=False)
+                                 attn_mask=attention_mask, need_weights=False)
         coarse_features = self.coarse_norm(queries + update)
         coarse_xyz = self.coarse_xyz(coarse_features)
-        patch_index = self.patch_index[:output_size]
-        seed_index = self.seed_index[:output_size]
-        point_features = coarse_features[:, patch_index]
-        centers = coarse_xyz[:, patch_index]
-        seeds = self.fold_grids[frame_tier[:, None], seed_index].to(dtype=point_features.dtype)
-        offsets = self.fold(torch.cat((point_features, centers, seeds), dim=-1))
-        points = (centers + offsets).reshape(batch, frames, output_size, 3)
+        if self.region_queries:
+            points, details = self._fold_regions(coarse_features, coarse_xyz,
+                frame_tier, budget.repeat_interleave(frames), output_size)
+        else:
+            patch_index = self.patch_index[:output_size]
+            seed_index = self.seed_index[:output_size]
+            seeds = self.fold_grids[frame_tier[:, None], seed_index]
+            centers = coarse_xyz[:, patch_index]
+            points = centers + self._offset(coarse_features[:, patch_index], centers, seeds)
+            details = None
+        points = points.reshape(batch, frames, output_size, 3)
         mask = presence[..., None] & (torch.arange(output_size, device=device) < budget[:, None, None])
-        return points.masked_fill(~mask[..., None], 0), mask
+        result = (points.masked_fill(~mask[..., None], 0), mask)
+        return (*result, details) if return_region_details else result
+
+    def _offset(self, features, centers, seeds):
+        return self.fold(torch.cat((features, centers.to(features.dtype), seeds.to(features.dtype)), dim=-1))
+
+    def _fold_regions(self, features, coarse_xyz, tier, budget, output_size):
+        regional = features[:, :self.region_queries]
+        regional_centers = coarse_xyz[:, :self.region_queries]
+        logits = self.region_count_head(regional).float()
+        limit = budget // features.shape[1]
+        allowed = torch.arange(logits.shape[-1], device=logits.device) <= limit[:, None]
+        logits = logits.masked_fill(~allowed[:, None], float('-inf'))
+        count = logits.argmax(-1)
+        active = self.region_slots < count[..., None]
+
+        seeds = self.fold_grids[tier[:, None], self.region_slots][:, None]
+        shape = (*regional.shape[:2], len(self.region_slots))
+        centers_per_slot = regional_centers[:, :, None].expand(*shape, -1)
+        regional_points = centers_per_slot + self._offset(regional[:, :, None].expand(*shape, -1),
+                                                          centers_per_slot, seeds.expand(*shape, -1))
+
+        patch = self.free_patch[:output_size] + self.region_queries
+        centers = coarse_xyz[:, patch]
+        free_points = centers + self._offset(features[:, patch], centers, self.free_grids[tier[:, None], self.free_seed[:output_size]])
+        candidates = torch.cat((regional_points.flatten(1, 2), free_points), dim=1)
+        # Keep active regional slots first, then take a round-robin prefix from free queries.
+        keep = torch.cat((active.flatten(1), torch.ones_like(free_points[..., 0], dtype=torch.bool)), dim=1)
+        position = torch.arange(candidates.shape[1], device=candidates.device, dtype=torch.float32)
+        priority = -position - (~keep).float() * len(position)
+        indices = priority.topk(output_size, dim=1).indices
+        points = candidates.gather(1, indices[..., None].expand(-1, -1, 3))
+        return points, (logits, regional_points, regional_centers, limit)

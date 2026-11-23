@@ -15,6 +15,20 @@ from .metrics import batched_squared_chamfer
 from .ptv2_encoder import RadarPTv2Encoder
 
 
+# Standard SMPL joint order: upper arm, forearm, hand, thigh, shin and foot per side.
+LIMB_BONES = ((16, 18), (18, 20), (20, 22), (1, 4), (4, 7), (7, 10),
+              (17, 19), (19, 21), (21, 23), (2, 5), (5, 8), (8, 11))
+LIMB_REGION_QUERIES = 2 * len(LIMB_BONES)
+
+
+def _segment_distance_squared(points, segments):
+    start, end = segments.unbind(-2)
+    segment = (end - start).unsqueeze(-3)
+    delta = points.unsqueeze(-2) - start.unsqueeze(-3)
+    fraction = (delta * segment).sum(-1) / segment.square().sum(-1).clamp_min(1e-8)
+    return (delta - fraction.clamp(0, 1)[..., None] * segment).square().sum(-1)
+
+
 @dataclass(frozen=True)
 class RadarVQVAEConfig:
     feature_dim: int
@@ -46,6 +60,9 @@ class RadarVQVAEConfig:
     density_weight: float = .1
     local_radius_m: float = .15
     density_bandwidth_m: float = .08
+    limb_region_queries: bool = False
+    limb_region_radius_m: float = .15
+    limb_region_weight: float = .25
 
     def __post_init__(self):
         policy = TierPolicy(self.count_levels, self.tier_boundaries)
@@ -65,7 +82,8 @@ class RadarVQVAEConfig:
                 or tuple(sorted(set(self.grid_sizes_m))) != self.grid_sizes_m
                 or self.bottom_stage not in (1, 2)):
             raise ValueError('PTv2 needs three increasing grid sizes and bottom_stage 1 or 2')
-        physical = (*self.grid_sizes_m, self.xyz_scale, self.local_radius_m, self.density_bandwidth_m)
+        physical = (*self.grid_sizes_m, self.xyz_scale, self.local_radius_m, self.density_bandwidth_m,
+                    self.limb_region_radius_m)
         if any(not isfinite(value) or value <= 0 for value in physical):
             raise ValueError('point scales and radii must be finite and positive')
         if self.context_frames < 0 or 0 < self.context_frames < self.window + self.clip_frames - 1:
@@ -73,6 +91,10 @@ class RadarVQVAEConfig:
         if not 0 <= self.code_decay < 1 or any(not isfinite(value) or value < 0 for value in (
                 self.commitment_weight, self.centroid_weight, self.density_weight)):
             raise ValueError('invalid codebook decay or loss weights')
+        if self.limb_region_queries and self.coarse_points != 32:
+            raise ValueError('limb region queries require 32 coarse slots: 24 regional and 8 free')
+        if not isfinite(self.limb_region_weight) or self.limb_region_weight <= 0:
+            raise ValueError('limb region loss weight must be finite and positive')
 
 
 class EMACodebook(nn.Module):
@@ -221,7 +243,31 @@ class RadarVQVAE2(nn.Module):
             self.bottom_fusion = nn.Linear(2 * c.width, c.width)
         self.decoder = RadarFoldingDecoder(latent_dim=c.latent_dim, top_slots=c.top_slots,
             bottom_slots=c.bottom_slots, condition_dim=c.width, count_levels=c.count_levels,
-            width=c.width, heads=c.heads, coarse_points=c.coarse_points)
+            width=c.width, heads=c.heads, coarse_points=c.coarse_points,
+            region_queries=LIMB_REGION_QUERIES if c.limb_region_queries else 0)
+        if c.limb_region_queries:
+            self.register_buffer('limb_bones', torch.tensor(LIMB_BONES), persistent=False)
+
+    def _limb_regions(self, batch, conditions):
+        if not self.config.limb_region_queries:
+            return None, None
+        # Joint tokens contain a window but are located by its center frame.
+        joints = batch['joint_features'][:, :, self.config.window // 2, :, :3].float()
+        surface = batch['surface_features'][..., :3].float()
+        start = joints[:, :, self.limb_bones[:, 0]]
+        end = joints[:, :, self.limb_bones[:, 1]]
+        midpoint = (start + end) * .5
+        half_starts = torch.stack((start, midpoint), dim=-2).flatten(-3, -2)
+        half_ends = torch.stack((midpoint, end), dim=-2).flatten(-3, -2)
+        segments = torch.stack((half_starts, half_ends), dim=-2)
+
+        spatial = torch.cat((joints, surface), dim=-2)
+        distance_squared = _segment_distance_squared(spatial, segments)
+        radius = self.config.limb_region_radius_m / self.config.xyz_scale
+        # Apply the bonus only to positioned keys. Motion, global physics and latent keys stay available.
+        bias = (4. * (-distance_squared / (2 * radius**2)).exp()).transpose(-1, -2)
+        prefix = self.config.window
+        return segments, F.pad(bias, (prefix, conditions.shape[-2] - prefix - spatial.shape[-2]))
 
     def _encode(self, points, mask, presence, conditions):
         levels = self.encoder(points.flatten(0, 1), mask.flatten(0, 1))
@@ -252,8 +298,10 @@ class RadarVQVAE2(nn.Module):
         """Quantize externally generated latents and decode using available conditions."""
         z_top, _ = self.top_book(h_top, presence)
         z_bottom, _ = self.bottom_book(h_bottom, presence)
+        conditions = self.condition(batch)
+        _, region_bias = self._limb_regions(batch, conditions)
         return self.decoder(z_top, z_bottom, batch['budget'], presence,
-                            condition=self.condition(batch), output_size=output_size)
+                            condition=conditions, output_size=output_size, region_bias=region_bias)
 
     def forward(self, batch):
         points, mask = batch['points'], batch['mask']
@@ -262,8 +310,9 @@ class RadarVQVAE2(nn.Module):
         conditions = self.condition(batch)
         h_top, h_bottom, z_top, i_top = self._encode(points, mask, presence, conditions)
         z_bottom, i_bottom = self.bottom_book(h_bottom, presence)
-        reconstructed, output_mask = self.decoder(z_top, z_bottom, batch['budget'], presence,
-            condition=conditions, output_size=points.shape[-2])
+        regions, region_bias = self._limb_regions(batch, conditions)
+        reconstructed, output_mask, region_details = self.decoder(z_top, z_bottom, batch['budget'], presence,
+            condition=conditions, output_size=points.shape[-2], region_bias=region_bias, return_region_details=True)
         if not torch.equal(output_mask.sum(-1), counts):
             raise ValueError('each nonempty input frame must match its V5 clip budget')
         losses = self._reconstruction_losses(reconstructed, output_mask, points, mask, presence,
@@ -276,8 +325,46 @@ class RadarVQVAE2(nn.Module):
                                     + c.density_weight * losses['density'])
         losses['loss'] = losses['reconstruction'] + c.commitment_weight * (
             losses['commit_top'] + losses['commit_bottom'])
-        return dict(points=reconstructed, mask=output_mask, h_top=h_top, h_bottom=h_bottom,
-                    i_top=i_top, i_bottom=i_bottom, losses=losses)
+        result = dict(points=reconstructed, mask=output_mask, h_top=h_top, h_bottom=h_bottom,
+                      i_top=i_top, i_bottom=i_bottom, losses=losses)
+        if region_details is not None:
+            regional = self._limb_losses(region_details, regions, points, mask, presence)
+            losses.update(regional)
+            losses['loss'] = losses['loss'] + c.limb_region_weight * sum(regional.values())
+            logits, _, centers, _ = region_details
+            result['region_counts'] = logits.argmax(-1).unflatten(0, presence.shape).masked_fill(~presence[..., None], 0)
+            result['region_centers'] = centers.unflatten(0, presence.shape).masked_fill(~presence[..., None, None], 0)
+        return result
+
+    def _limb_losses(self, details, segments, points, mask, presence):
+        logits, candidates, centers, limit = details
+        zero = candidates.sum() * 0
+        losses = dict(region_count=logits[..., 0].sum() * 0, region_geometry=zero, region_center=zero)
+        if not bool(presence.any()):
+            return losses
+        valid_frames = presence.flatten()
+        targets = points[presence].detach().float()
+        distance_squared, nearest = _segment_distance_squared(targets, segments[presence].detach()).min(-1)
+        region_ids = torch.arange(LIMB_REGION_QUERIES, device=targets.device)
+        region = nearest[:, None] == region_ids[None, :, None]
+        radius = self.config.limb_region_radius_m / self.config.xyz_scale
+        region = region & (mask[presence] & (distance_squared <= radius**2))[:, None]
+        counts = torch.minimum(region.sum(-1), limit[valid_frames, None])
+        losses['region_count'] = F.cross_entropy(logits[valid_frames].flatten(0, 1), counts.flatten())
+
+        # Use the labeled slots for geometric supervision even when the count head misses a region.
+        frame, joint = (counts > 0).nonzero(as_tuple=True)
+        if frame.numel() == 0:
+            return losses
+        slots = self.decoder.region_slots < counts[frame, joint, None]
+        local_mask = region[frame, joint]
+        local_targets = targets[frame]
+        local_cd = batched_squared_chamfer(candidates[valid_frames][frame, joint].float(), local_targets,
+                                            slots, local_mask)
+        centroid = local_targets.masked_fill(~local_mask[..., None], 0).sum(1) / local_mask.sum(1, keepdim=True)
+        losses['region_geometry'] = local_cd.mean()
+        losses['region_center'] = (centers[valid_frames][frame, joint].float() - centroid).square().mean()
+        return losses
 
     def _reconstruction_losses(self, reconstructed, output_mask, target, target_mask, presence, anchors):
         if not bool(presence.any()):

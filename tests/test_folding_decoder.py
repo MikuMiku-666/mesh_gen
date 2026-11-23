@@ -80,3 +80,38 @@ def test_custom_tier_and_all_empty_clip():
 
     with pytest.raises(ValueError, match='fit output_size'):
         decoder(top, bottom, budget, presence, output_size=8)
+
+
+def test_regional_folding_reserves_only_predicted_points_and_splits_remainder():
+    decoder = RadarFoldingDecoder(width=12, heads=3, condition_dim=12, coarse_points=4,
+                                  count_levels=(4, 8), region_queries=2)
+    top = torch.zeros(2, 2, 4, 64)
+    bottom = torch.zeros(2, 2, 16, 64)
+    budget = torch.tensor([4, 8])
+    presence = torch.tensor([[True, True], [True, False]])
+    conditions = torch.zeros(2, 2, 2, 12)
+    bias = torch.zeros(2, 2, 2, 2)
+    centers = torch.tensor([[1., 0., 0.], [2., 0., 0.], [3., 0., 0.], [4., 0., 0.]])
+    decoder.coarse_xyz.register_forward_hook(lambda _, inputs, out: centers.expand_as(out))
+
+    def preferred_count(_, inputs, logits):
+        # First regional query asks for two slots and is capped to one at budget four.
+        return logits.new_tensor([[0, 1, 2], [2, 1, 0]]).expand_as(logits)
+
+    with torch.no_grad():
+        decoder.fold[-1].weight.zero_()
+        decoder.fold[-1].bias.zero_()
+        handle = decoder.region_count_head.register_forward_hook(preferred_count)
+        points, mask = decoder(top, bottom, budget, presence, condition=conditions, region_bias=bias)
+        torch.testing.assert_close(points[0, 0], centers[[0, 2, 3, 2]])
+        torch.testing.assert_close(points[1, 0], centers[[0, 0, 2, 3, 2, 3, 2, 3]])
+        assert torch.equal(mask.sum(-1), torch.tensor([[4, 4], [8, 0]]))
+        assert (points[~mask] == 0).all()
+
+        handle.remove()
+        decoder.region_count_head.weight.zero_()
+        decoder.region_count_head.bias.copy_(-torch.arange(3))
+        points, free_mask = decoder(top, bottom, budget, presence, condition=conditions, region_bias=bias)
+        assert torch.equal(mask, free_mask)
+        torch.testing.assert_close(points[0, 0], centers[[2, 3, 2, 3]])
+        torch.testing.assert_close(points[1, 0], centers[[2, 3, 2, 3, 2, 3, 2, 3]])
