@@ -108,7 +108,7 @@ def main(argv=None):
             or checkpoint['identity']['cache_fingerprint'] != cache_manifest(args.cache, index)['fingerprint']):
         raise ValueError('checkpoint must be a VQ-VAE 2 run from the same cache')
     device = resolve_device(args.device)
-    config = RadarVQVAEConfig(**checkpoint['identity']['model'])
+    config = RadarVQVAEConfig.from_checkpoint(checkpoint['identity']['model'])
     model = RadarVQVAE2(config).to(device)
     model.load_state_dict(checkpoint['model_state_dict'])
     data = checkpoint['identity']['data']

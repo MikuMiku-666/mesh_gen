@@ -265,6 +265,25 @@ python -m pytest -q tests/test_folding_decoder.py tests/test_vqvae2.py
 
 服务器数据、权重和训练进程保持只读，由用户同步本地实现。capacity 队列运行时遵守现有 code hash 同步约束。需要测试时提供服务器命令；未经用户明确要求，不在本地训练或生成验证产物。权重、码字缓存、图册和日志放在 `.gitignore` 管理的位置。
 
+### 8.1 整骨与头部区域 Query（whole9_v2，2026-11-23）
+
+新实验启用 `--limb-region-queries` 后，默认使用 `whole9_v2`：左右上臂、前臂、大腿、小腿各一个整骨区域，再增加一个头部区域，共 9 个区域 Query，加 23 个自由 Query，总数保持 32。头部采用 SMPL 颈关节 12 到头关节 15 的骨段。骨段不再分半，不给手和脚单独设置区域。区域半径仍为 15 cm，区域损失权重仍为 0.25；分配依据是最近骨段和半径内的 GT 回波，不要求人体各部位均匀分配点数。点到骨段的距离包含端点邻域，因此靠近腕部的手部回波、靠近踝部的脚部回波可由前臂或小腿区域顺带监督；超出邻域的回波继续由全局重建和自由 Query 表达。
+
+区域数量头继续预测各区域点数，单区域上限仍为 `budget // 32`，即各预算档 1/2/4/8 点。自由 Query 可补足整帧剩余点数，没有固定的输出点数比例。本版只调整骨段划分与 Query 数量，不同时调整点数上限或区域损失，以便区分实验效果。高密度区域的计数截断仍需单独检查。
+
+根据用户确认，新区域实验继续默认 `batch_size=8`，非区域原版默认仍为 2；显式 `--batch-size` 可覆盖。与原版比较时需显式匹配 batch、学习率、训练预算和验证条件，不能把 b8 区域版与 b2 原版当作单变量对照。联合查看 F1、Chamfer、尾部误差与 GT 参照的多尺度质量分布。Query 比例接近 GT 点数占比仅是设计动机，不能代替验证。
+
+`limb_region_layout` 写入配置和检查点 identity。旧的区域检查点没有该字段时，训练恢复和离线评测自动还原为 `split12_v1`（12 骨分半、24 区域＋8 自由），保留原骨段顺序、输出和 batch 设置。旧的非区域检查点继续按原版加载。布局变化不能通过 `--resume` 偷换；whole9_v2 实验必须使用新的输出目录，从头训练。未来命名建议包含 `whole9_free23`，避免与旧 `limb24_free8` 目录混淆。
+
+同步后可在服务器执行现有回归命令：
+
+```bash
+cd /mnt/data/lzy/workspace/mesh_gen
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m pytest -q tests/test_folding_decoder.py tests/test_vqvae2.py
+```
+
+回归覆盖整骨和头部端点、两种布局的梯度和空帧、旧检查点配置还原、默认及显式 batch，以及 32/64/128/256 档全部由自由 Query 补足的情形。本次修改仅在本地准备代码，不启动或停止服务器训练。
+
 ## 9. 依据
 
 - Razavi et al., [Generating Diverse High-Fidelity Images with VQ-VAE-2](https://arxiv.org/html/1906.00446v1)，尤其是 §2.1、§3.1、§3.2：分层 codec、EMA 更新和两级条件先验。

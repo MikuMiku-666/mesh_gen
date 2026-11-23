@@ -115,3 +115,22 @@ def test_regional_folding_reserves_only_predicted_points_and_splits_remainder():
         assert torch.equal(mask, free_mask)
         torch.testing.assert_close(points[0, 0], centers[[2, 3, 2, 3]])
         torch.testing.assert_close(points[1, 0], centers[[2, 3, 2, 3, 2, 3, 2, 3]])
+
+
+def test_nine_regions_can_leave_the_entire_budget_to_twenty_three_free_queries():
+    decoder = RadarFoldingDecoder(width=12, heads=3, condition_dim=12, region_queries=9)
+    budget = torch.tensor([32, 64, 128, 256])
+    presence = torch.ones(4, 1, dtype=torch.bool)
+    centers = torch.arange(32, dtype=torch.float32)[:, None].expand(32, 3)
+    decoder.coarse_xyz.register_forward_hook(lambda _, inputs, out: centers.expand_as(out))
+    with torch.no_grad():
+        decoder.fold[-1].weight.zero_()
+        decoder.fold[-1].bias.zero_()
+        decoder.region_count_head.weight.zero_()
+        decoder.region_count_head.bias.copy_(-torch.arange(9))
+        points, mask = decoder(torch.zeros(4, 1, 4, 64), torch.zeros(4, 1, 16, 64),
+            budget, presence, condition=torch.zeros(4, 1, 2, 12), region_bias=torch.zeros(4, 1, 9, 2))
+    assert torch.equal(mask.sum(-1).flatten(), budget)
+    for row, count in enumerate(budget.tolist()):
+        expected = centers[9 + torch.arange(count) % 23]
+        torch.testing.assert_close(points[row, 0, :count], expected)

@@ -15,10 +15,14 @@ from .metrics import batched_squared_chamfer
 from .ptv2_encoder import RadarPTv2Encoder
 
 
-# Standard SMPL joint order: upper arm, forearm, hand, thigh, shin and foot per side.
-LIMB_BONES = ((16, 18), (18, 20), (20, 22), (1, 4), (4, 7), (7, 10),
-              (17, 19), (19, 21), (21, 23), (2, 5), (5, 8), (8, 11))
-LIMB_REGION_QUERIES = 2 * len(LIMB_BONES)
+# Whole upper arms, forearms, thighs, shins, and neck-to-head in SMPL joint order.
+LIMB_BONES = ((16, 18), (18, 20), (1, 4), (4, 7),
+              (17, 19), (19, 21), (2, 5), (5, 8), (12, 15))
+LIMB_REGION_QUERIES = len(LIMB_BONES)
+# Preserve the geometry and ordering of checkpoints made before layout versioning.
+LEGACY_LIMB_BONES = ((16, 18), (18, 20), (20, 22), (1, 4), (4, 7), (7, 10),
+                     (17, 19), (19, 21), (21, 23), (2, 5), (5, 8), (8, 11))
+LIMB_REGION_LAYOUTS = ('whole9_v2', 'split12_v1')
 
 
 def _segment_distance_squared(points, segments):
@@ -61,6 +65,7 @@ class RadarVQVAEConfig:
     local_radius_m: float = .15
     density_bandwidth_m: float = .08
     limb_region_queries: bool = False
+    limb_region_layout: str = 'whole9_v2'
     limb_region_radius_m: float = .15
     limb_region_weight: float = .25
 
@@ -91,10 +96,19 @@ class RadarVQVAEConfig:
         if not 0 <= self.code_decay < 1 or any(not isfinite(value) or value < 0 for value in (
                 self.commitment_weight, self.centroid_weight, self.density_weight)):
             raise ValueError('invalid codebook decay or loss weights')
+        if self.limb_region_layout not in LIMB_REGION_LAYOUTS:
+            raise ValueError('unknown limb region layout')
         if self.limb_region_queries and self.coarse_points != 32:
-            raise ValueError('limb region queries require 32 coarse slots: 24 regional and 8 free')
+            raise ValueError('limb region queries require 32 coarse slots (whole9_v2: 9 regional and 23 free)')
         if not isfinite(self.limb_region_weight) or self.limb_region_weight <= 0:
             raise ValueError('limb region loss weight must be finite and positive')
+
+    @classmethod
+    def from_checkpoint(cls, model):
+        model = dict(model)
+        if model.get('limb_region_queries') and 'limb_region_layout' not in model:
+            model['limb_region_layout'] = 'split12_v1'
+        return cls(**model)
 
 
 class EMACodebook(nn.Module):
@@ -241,12 +255,15 @@ class RadarVQVAE2(nn.Module):
             self.top_context_slots = nn.Parameter(torch.randn(c.top_slots, c.width) * .02)
             self.top_context_readout = _QueryReadout(c.bottom_slots, c.width, c.heads)
             self.bottom_fusion = nn.Linear(2 * c.width, c.width)
+        legacy_regions = c.limb_region_layout == 'split12_v1'
+        bones = LEGACY_LIMB_BONES if legacy_regions else LIMB_BONES
+        region_queries = len(bones) * (2 if legacy_regions else 1)
         self.decoder = RadarFoldingDecoder(latent_dim=c.latent_dim, top_slots=c.top_slots,
             bottom_slots=c.bottom_slots, condition_dim=c.width, count_levels=c.count_levels,
             width=c.width, heads=c.heads, coarse_points=c.coarse_points,
-            region_queries=LIMB_REGION_QUERIES if c.limb_region_queries else 0)
+            region_queries=region_queries if c.limb_region_queries else 0)
         if c.limb_region_queries:
-            self.register_buffer('limb_bones', torch.tensor(LIMB_BONES), persistent=False)
+            self.register_buffer('limb_bones', torch.tensor(bones), persistent=False)
 
     def _limb_regions(self, batch, conditions):
         if not self.config.limb_region_queries:
@@ -256,10 +273,13 @@ class RadarVQVAE2(nn.Module):
         surface = batch['surface_features'][..., :3].float()
         start = joints[:, :, self.limb_bones[:, 0]]
         end = joints[:, :, self.limb_bones[:, 1]]
-        midpoint = (start + end) * .5
-        half_starts = torch.stack((start, midpoint), dim=-2).flatten(-3, -2)
-        half_ends = torch.stack((midpoint, end), dim=-2).flatten(-3, -2)
-        segments = torch.stack((half_starts, half_ends), dim=-2)
+        if self.config.limb_region_layout == 'split12_v1':
+            midpoint = (start + end) * .5
+            half_starts = torch.stack((start, midpoint), dim=-2).flatten(-3, -2)
+            half_ends = torch.stack((midpoint, end), dim=-2).flatten(-3, -2)
+            segments = torch.stack((half_starts, half_ends), dim=-2)
+        else:
+            segments = torch.stack((start, end), dim=-2)
 
         spatial = torch.cat((joints, surface), dim=-2)
         distance_squared = _segment_distance_squared(spatial, segments)
@@ -345,7 +365,7 @@ class RadarVQVAE2(nn.Module):
         valid_frames = presence.flatten()
         targets = points[presence].detach().float()
         distance_squared, nearest = _segment_distance_squared(targets, segments[presence].detach()).min(-1)
-        region_ids = torch.arange(LIMB_REGION_QUERIES, device=targets.device)
+        region_ids = torch.arange(self.decoder.region_queries, device=targets.device)
         region = nearest[:, None] == region_ids[None, :, None]
         radius = self.config.limb_region_radius_m / self.config.xyz_scale
         region = region & (mask[presence] & (distance_squared <= radius**2))[:, None]

@@ -18,7 +18,7 @@ from .evaluate_vqvae2 import PROTOCOL, codec_dataset, evaluate_reconstruction
 from .sampling import FullEpochBatchSampler
 from .train import (_atomic_torch_save, _init_distributed, _restore_rng, _rng_snapshot,
                     _write_json_line, cache_manifest, load_checkpoint_file, resolve_device, seed_everything)
-from .vqvae2 import RadarVQVAE2, RadarVQVAEConfig
+from .vqvae2 import LIMB_REGION_LAYOUTS, RadarVQVAE2, RadarVQVAEConfig
 
 
 RUN_DEFAULTS = dict(seed=1234, voxel_m=.1, stride=1, preload=True, memory_sequences=8,
@@ -41,7 +41,7 @@ def _arguments(argv):
     parser.add_argument('--clip-stride', dest='stride', type=int)
     parser.add_argument('--resample-voxel-m', dest='voxel_m', type=float)
     parser.add_argument('--batch-size', type=int,
-                        help='Per-rank batch size (new runs: 2 by default, 8 with limb region queries)')
+                        help='Per-rank batch size (new runs: 2 by default, 8 with regional queries)')
     for setting in ('seed', 'memory_sequences', 'num_workers', 'lr', 'validation_clips',
                     'validation_seed'):
         parser.add_argument('--' + setting.replace('_', '-'), type=type(RUN_DEFAULTS[setting]))
@@ -56,7 +56,9 @@ def _arguments(argv):
     parser.add_argument('--bottom-stage', type=int, choices=(1, 2))
     parser.add_argument('--top-context', action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument('--limb-region-queries', action=argparse.BooleanOptionalAction, default=None,
-                        help='Use 24 SMPL limb region queries and 8 free queries in the folding decoder')
+                        help='Use SMPL region queries (default: 8 whole limb bones, 1 head region, 23 free queries)')
+    parser.add_argument('--limb-region-layout', choices=LIMB_REGION_LAYOUTS,
+                        help='New runs: whole9_v2; resume preserves the saved layout')
     for name in ('code_decay', 'commitment_weight', 'centroid_weight', 'density_weight', 'local_radius_m',
                  'density_bandwidth_m', 'limb_region_radius_m', 'limb_region_weight'):
         parser.add_argument('--' + name.replace('_', '-'), type=float)
@@ -75,7 +77,7 @@ def _configuration(args, index, previous):
     overrides = {name: value for name in RadarVQVAEConfig.__dataclass_fields__
                  if (value := getattr(args, name, None)) is not None}
     if previous:
-        base = previous['identity']['model']
+        base = asdict(RadarVQVAEConfig.from_checkpoint(previous['identity']['model']))
         options = previous['identity']['data']
     else:
         base = dict(feature_dim=index['feature_dim'], window=index['window'],
@@ -126,8 +128,8 @@ def train(args, distributed):
                     cache_fingerprint=cache_manifest(args.cache, index)['fingerprint'])
     if previous:
         saved_identity = previous['identity']
-        # Older folding checkpoints use the default of disabled limb region queries.
-        saved_model = asdict(RadarVQVAEConfig(**saved_identity['model']))
+        # Resolve old regional checkpoints to their original split-bone layout.
+        saved_model = asdict(RadarVQVAEConfig.from_checkpoint(saved_identity['model']))
         if (saved_identity | {'model': saved_model}) != identity:
             raise ValueError('resume requires the same codec, cache, data settings and world size')
     _check_output(args.output, args.resume, rank)
