@@ -46,11 +46,13 @@ RF Sensing Prompts
 |---|---|---|
 | Path tracer | Fresnel/POI、材质参数、边缘自适应 | Mitsuba 3 **direct + diffuse + spot light**，光学强度代理；`pathtracer.py` 输出 `[distance, intensity, velocity]` + 首次交点 |
 | Signal generator | POI + Fresnel + FSPL + 天线增益 + MIMO | FSPL × intensity、理想 TX/RX 位置、简单 FMCW dechirp；无实测通道相位/TDM；`radar.py` / `signal_generator.py` |
-| Environment | Environment Diffusion + Path Diffusion | 公开代码中 Environment Diffusion 曾临时禁用（Jan 2024 注释） |
+| Environment | Environment Diffusion + Path Diffusion | 当前入口默认启用 Environment Diffusion，并提供跳过环境生成的参数 |
 | 人体 | Object Diffusion + 真实/重建 mesh | MDM + SMPLify；仅用于生成动作 |
 | 平台 | 77 GHz / 24 GHz 多平台 | 默认 TI1843 config；需要自备 `models/TI1843_config.json` |
 
 因此：**不要把公开 pathtracer 的光学强度当成真实 RCS，也不要把公开 signal generator 当成完整的 Calterah 传感器模型。** 论文的 POI/Fresnel 是更完整的方案；公开代码是简化版。
+
+公开人体 PIR 的生成端按 `[distance, intensity, velocity]` 堆叠，信号生成端却把前两列分别命名为 `intensity` 和 `depth`。借鉴模块接口时应明确每一路的含义和单位，chirp 时序和 TDM 排列沿用本项目的采集配置。 [PIR 输出](https://github.com/Asixa/RF-Genesis/blob/main/genesis/raytracing/pathtracer.py#L61-L74) · [PIR 读取](https://github.com/Asixa/RF-Genesis/blob/main/genesis/raytracing/signal_generator.py#L73-L89) · [公开运行入口](https://github.com/Asixa/RF-Genesis/blob/main/run.py#L60-L69)
 
 ## 4. 对照当前项目
 
@@ -66,9 +68,9 @@ RF Sensing Prompts
 | 层次 | RFGen | 当前项目 | 建议 |
 |---|---|---|---|
 | 动作/网格 | Object Diffusion | 已有 SMPL 标注 | 不需要动作扩散；直接用标注 |
-| 采样 | PIR 角网格 first hit + 边缘补射线 | 384 面积加权面 + 全网格遮挡 | **优先借鉴**：按雷达角分辨率每 cell 取 first hit，点数被 FOV/分辨率限制 |
-| 散射 | Fresnel/POI/材质/天线增益 + 阈值 | 平滑朗伯面积代理 | **借鉴**：镜面/漫反射 RCS、材质、天线方向图；强回波只出现在镜面/边缘 |
-| 环境 | Environment + Path Diffusion | 无环境/多径 | **借鉴**：简单房间 mesh 或 environment/path diffusion 生成杂波/多径 |
+| 采样 | PIR 角网格 first hit + 边缘补射线 | 384 面积加权面 + 全网格遮挡 | **优先借鉴**：用每个角度单元的首次交点构造路径 |
+| 散射 | Fresnel/POI/材质/天线增益 + 阈值 | 平滑朗伯面积代理 | **借鉴**：用镜面和漫反射、材质与方向图建模返回强度，再对照实测标定 |
+| 环境 | Environment + Path Diffusion | 无环境/多径 | **先做单平面消融**，分别验证静态地面回波和人体–地面的动态反射 |
 | 信号 | POI + FSPL + FMCW MIMO | 精确 ADC + 实测通道相位/TDM + CFAR/DBF | **保留我们的 ADC/DSP**，把 RFGen 的散射/路径模型接在前面 |
 | 扩散 | Object/Environment/Path | VQ-VAE-2 / flow 点云模型 | 用于环境/sim-to-real，不用于补密度 |
 | 评估 | SSIM/PSNR、Hausdorff、下游任务 | 点云/密度/RD 指标 | 增加信号级与 Hausdorff/Chamfer；定义 subject/environment split |
@@ -80,7 +82,7 @@ RF Sensing Prompts
 - 复用 `radar_diffusion/physics_visibility.py` 现有的 b/e 角网格 ray-triangle 可见性，扩展为 per-cell `[distance, energy, velocity]`；
 - 每个角度 cell 只保留 first hit；用 energy 阈值（Fresnel/POI/天线增益）筛选；
 - 把筛选后的点送入现有 `synthesize_adc`（替换或并列于 `SurfaceSampler`），继续走同一 CFAR/DBF；
-- 预期直接效果：点数从“每帧数百”降到与 GT 同量级，覆盖从均匀壳层变成稀疏强回波；同时保留边缘/镜面聚团。
+- 验证角度采样和散射权重能否减少过检，同时保住实测聚团位置和覆盖。单条路径可在处理后贡献多个 RD 检出格，射线数与最终点数的关系需通过对照测量。
 
 PIR 分辨率/FOV 必须匹配我们的 DBF 网格（±80°/1° 或更细），不能直接套论文公开代码的 128×128、60°。
 
@@ -99,10 +101,14 @@ PIR 分辨率/FOV 必须匹配我们的 DBF 网格（±80°/1° 或更细），�
 
 ### 5.4 环境/多径与 Path Diffusion
 
-- 当前合成没有房间杂波/多径，真实 CFAR 背景却包含它们；这是 sim-to-real 的主要缺口；
-- 简单方案：用房间 mesh + 同一 ray tracer 生成环境路径；
-- 完整方案：Environment Diffusion 生成环境 PIR，Path Diffusion 用 ControlNet 融合/修正；
-- 公开代码中 Environment Diffusion 被禁用，复现前需核对版本与 RF LoRA。
+当前环境较简单，**首轮将环境建模为一个水平地面 `Z = 0`**，人体继续用同帧 SMPL。单平面和常数复反射系数构成一个可独立开关的模型，可以测出地面反射对现有误差的贡献。 [平面反射示例](https://www.mathworks.com/help/radar/ug/radar-signal-simulation-and-processing-for-automated-driving.html)
+
+- **静态地面回波**沿 `TX → 地面 → RX` 返回。它可出现在 ADC 中。现有处理在 Doppler FFT 前减去每帧的慢时间均值，理想恒定地面回波会被大幅压低。 [当前 FFT 实现](radar_diffusion/fmcw.py)
+- **随人体运动变化的地面回波**包含 `TX → 地面 → 人体 → RX` 和 `TX → 人体 → 地面 → RX`。分别将 TX 或 RX 关于地面做镜像，用镜像阵元到人体散射点的距离替代对应一段，再加上另一段直达距离。镜像线与平面的交点给出反射位置，可以据此检查各段遮挡。按总路程计算时延和随 chirp 变化的相位，使用地面的复反射系数表示衰减和相移。与人体直达回波在 ADC 合成时相干相加，再走同一 FFT、CFAR、DBF。逐通道近场计算需要在同一坐标系标定物理 TX/RX 位置。 [RF Genesis §4](https://escholarship.org/content/qt3md56452/qt3md56452.pdf)
+
+**第一轮开关对照。** 使用 `normal_zjr_people1_fast_move_bend_001` 的 450–649 帧，雷达 1 有效原点 `(0, 0, 2.404) m`，导出采用已验证的 Z 轴 180° 旋转。固定人体散射、噪声种子、天线参数、原版首帧 CA-CFAR、后续 7 倍背景门槛和背景起始帧 389。先复现人体直达基线，再加入人体–地面路径。地面复反射系数若需拟合，使用独立片段，并在正式对照前固定。
+
+重点核对第 519 帧斜向外伸的点带，以及整段的 RD 峰位与幅值、检出格、实测覆盖和局部点数占比。历史门槛对照中，7 倍与 14 倍分别生成约 956 与 734 点/帧，实测约 86 点/帧，实测点覆盖率从 71.8% 降到 68.0%。地面路径可能通过相干干涉增强或减弱局部检出。全段普遍过密的部分仍需用人体散射幅度、天线方向增益和背景功率的独立对照来定位。若单平面解释不了稳定出现的额外回波，再考虑加入更多环境路径。 [项目评测标准](EVALUATION_STANDARD.md)
 
 ### 5.5 sim-to-real 扩散/流
 
@@ -115,7 +121,7 @@ PIR 分辨率/FOV 必须匹配我们的 DBF 网格（±80°/1° 或更细），�
 
 1. **PIR 前端（单序列验证）**：在一两帧/一个窗口上生成角网格 first-hit，阈值后送入 `synthesize_adc`，比较点数、10 cm 体素、正面覆盖率、F1。若壳层明显收敛到 GT 的稀疏水平，再扩展到全序列。
 2. **Fresnel/POI + 天线 + 边缘补射线**：替换朗伯代理，加入材质与天线方向图；比较 RD/点云指标。
-3. **环境/多径**：先用简单房间 mesh，或 environment/path diffusion；比较杂波/背景/低速点。
+3. **环境/多径**：先做 §5.4 的单地面开关对照，固定检测链，比较 RD、外伸点带和实测聚团覆盖。
 4. **sim-to-real 扩散/流**：在物理底座上训练条件翻译器；按 subject/environment/action 划分做 zero-shot。
 5. **评估**：信号级（RD/DRAI 的 SSIM/PSNR）、点云级（Hausdorff/Chamfer、覆盖/体素/F1）、下游任务；按帧匹配，不用跨帧最近邻；遵循 `EVALUATION_STANDARD.md`，不把真实非均匀性当错误。
 
