@@ -147,3 +147,52 @@ logit(p_i) = logit(p_physics_i) + delta_data_i
 - [4D Point Splatting](https://arxiv.org/html/2611.08342v1)：附录 C.3 区分 RF Genesis 论文与公开代码，记录其复现时的 chirp 时序和深度通道适配；相关发现应在使用的具体版本中独立核查。
 
 以上链接指向活动分支或论文版本。实施前固定所参考的源码提交，核对依赖、许可证、设备时序和强度定义。首版重点是借鉴人体几何与一次散射的建模方式，而非直接继承未经本项目实测验证的参数。
+
+## 8. CAL60S244-IB 实测回放与模拟入口（2026-11-24）
+
+`python -m radar_diffusion.fmcw_cli` 支持逐帧回放实数 ADC，也支持从同步 EasyMocap SMPL 标注合成实数 ADC。两种入口共用离线 Hamming 距离 FFT、慢时间均值扣除与 Doppler FFT、TDM 相位补偿、背景检测、耦合角 DBF 和 XYZV 导出。硬件配置使用本项目的 4 TX × 4 RX、60.5 GHz 起频、3 GHz 带宽与 80 μs chirp 周期。每帧为 512 × 4 × 256 个小端有符号 16 位样本。
+
+单次散射模拟使用固定三角面中心、面积和入射角权重、两人共同遮挡，以及由同一人的邻帧估计的径向运动。虚拟阵列相位、Doppler 与各路径相位在 ADC 中相干叠加。采用远场虚拟阵列近似、线性帧内运动、分块更新拍频和可设种子的加性噪声。人体散射幅度与噪声水平仍需用实测数据标定。缺失人物标注的帧只合成可用人物与噪声。对名义固定 15 FPS 的 SMPL 轨迹，用 `--motion-fps 15` 避免把主机收包时间的抖动当作动作速度变化。
+
+以下为 PowerShell 示例。变量 `$reference`、`$smpl` 和 `$model` 指向这条序列的上传点云、同步 SMPL JSON 和可信的 `SMPL_NEUTRAL.pkl`。这条序列的 CSV 有效原点为 `(0, 0, 2.275)` m，上传副本的水平边界是 ±1.8 m。换序列时显式传入对应原点与裁剪范围。有单独的安装位置标定时，用 `--sensor-origin` 指定模拟照射原点，`--origin` 仍用于 CSV 导出变换。
+
+```powershell
+$seq = 'references/normal_lzy-qm_people2_fast_move_walk-and-sit_004'
+$cfar = 'references/Debug/scripts/CFAR'
+
+python -m radar_diffusion.fmcw_cli --raw "$seq/rowdata.dat" --timestamps "$seq/pcdata.csv" `
+    --origin 0 0 2.275 --crop -1.8 1.8 -1.8 1.8 0 2.1 --frames 4493 `
+    --matlab-cfar $cfar --reference-csv $reference --output runs/fmcw_replay
+
+python -m radar_diffusion.fmcw_cli --smpl $smpl --model $model --timestamps "$seq/pcdata.csv" `
+    --origin 0 0 2.275 --crop -1.8 1.8 -1.8 1.8 0 2.1 --motion-fps 15 `
+    --start 40 --frames 32 --matlab-cfar $cfar --reference-csv $reference `
+    --save-adc --save-rd --output runs/fmcw_sim
+```
+
+实测回放与仿真共用检测链。首个处理帧用 CA-CFAR 检出，命中格以未命中格的平均功率填补，形成初始背景。后续帧以 `RD 功率 > 7 × 背景` 判决，仅用未检出格以 0.0001 的权重更新背景。正式对照的两条入口都传 `--matlab-cfar` 调用原版 `myCACFAR`。省略时使用近似的 Python CA-CFAR。在同一实测首帧上，原版与近似分别检出 142 和 61 格。输出配置记录初始化实现和后续背景判决参数。
+
+两种模式默认从帧 0 积累背景。`--start` 只改变开始导出的帧，`--background-start` 才改变初始化位置。输出包括 `points.csv`、逐帧 `frames.jsonl` 和配置。可选 RD 文件的轴为 `[Doppler, range]`。`--save-adc` 只保存选中的输出帧，并可用同目录 `points.csv` 的第一列作其时间戳。若需要重新跑出相同背景状态，保存 ADC 时应从背景起始帧一并导出。
+
+针对帧格式、遮挡、Doppler 符号、测角和背景状态更新的自检为 `python -m unittest discover -s tests -p test_fmcw.py -v`。真实回放检查时间戳、最终 RD 格交集和六位小数 XYZV 一致数。评估模拟质量仍需在匹配条件下按项目标准报告点数、覆盖、世界坐标位置和局部聚集分布。
+
+本地验证使用原版 MATLAB CFAR 初始化。实测 ADC 回放共 4,493 帧，相对原始上传点云的最终 RD 格召回为 99.68%，六位小数下的 XYZV 一致比例为 98.78%，平均每帧点数绝对误差为 0.95。双人 SMPL 合成验证取同一录制的帧 40–71，平均每帧模拟 1,156 点、实测 363 点，逐帧平均 F1@10cm 为 0.543、10 cm 体素质量 TV 为 0.816。该合成结果是未标定的单次散射基线。
+
+## 9. CAL60S244-IB 阵元位置和朝向
+
+从芯片天线面正视，板面方位轴向右，俯仰轴向上，主轴垂直于天线面朝外。按图中顺序和厂商典型间距，物理阵元的标称相对坐标如下。TX 用 TX0 作参考，RX 用 RX0 作参考。两组参考之间的相位中心偏移仍需封装参考设计或独立标定。 [Calterah 公开天线参数表 4.1](https://fccid.io/2BD97HC2/Test-Report/Antenna-specifications-7146827.pdf)
+
+| 阵元 | 板面方位 / mm | 板面俯仰 / mm | 参考点 |
+| --- | ---: | ---: | --- |
+| TX0 | 0 | 0 | TX0 |
+| TX1 | +9.8 | +5.0 | TX0 |
+| TX2 | +9.8 | +2.5 | TX0 |
+| TX3 | +9.8 | 0 | TX0 |
+| RX0 | 0 | 0 | RX0 |
+| RX1 | −2.5 | 0 | RX0 |
+| RX2 | −5.0 | 0 | RX0 |
+| RX3 | −7.5 | 0 | RX0 |
+
+采集软件以发射通道为外层、接收通道为内层，保存 16 对通道的有效虚拟相位坐标。对同一 RX 比较四个 TX 分组，方位偏移为 `[0, 2.0275, 2.095, 2.075] λ`，俯仰偏移为 `[0, 1.030, 0.515, 0.0025] λ`。对同一 TX 比较四个 RX，方位偏移为 `[0, −0.5675, −1.055, −1.640] λ`。偏移在另一组通道上取平均。这一拓扑支持把采集的四个分组依次对应到 TX0–TX3，组内依次对应到 RX0–RX3。该对应关系是由阵列标定推断的。ADC 的阵列相位和 DBF 都使用采集校准的虚拟相位坐标和补偿值。 [采集阵列坐标](references/Debug/scripts/init/Para/Para_HW.m#L102) · [DBF 通道顺序](references/Debug/scripts/get_3d_points.m#L34)
+
+按当前仿真的去斜相位约定，板面右、板面上、出射主轴在零旋转的 CSV 坐标下分别对应 `+X`、`−Y`、`−Z`。安装有倾角或绕主轴转动时，三根轴都由 `--rotation-deg` 对应的雷达到世界旋转变换。安装高度作为原点的 Z 坐标。厂商评估板单 TX 的收发联合方向图在方位 ±40°、俯仰 ±30° 达到 6 dB 衰减。采集软件的 ±80° 是 DBF搜索范围。方向图尚未用于当前 ADC 幅度合成。 [阵列相位实现](radar_diffusion/fmcw.py) · [Calterah 公开天线参数表 4.1](https://fccid.io/2BD97HC2/Test-Report/Antenna-specifications-7146827.pdf)
