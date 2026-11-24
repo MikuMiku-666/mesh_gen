@@ -99,6 +99,8 @@ PIR 分辨率/FOV 必须匹配我们的 DBF 网格（±80°/1° 或更细），�
 - 把当前 `A ∝ 投影面积·sqrt(cosθ)/R²` 的平滑代理替换为“镜面 + 漫反射 + 边缘”模型；
 - 保留可标定的整体增益/噪声，不要直接继承论文/公开代码的绝对功率。
 
+**当前实现（2026-11-24）。** `radar_diffusion/scattering.py` 实现了 Fresnel（ε_r、σ、H/V/power）、Kirchhoff 粗糙度衰减、Lambertian albedo + Beckmann 镜面瓣，以及 cosine 电压天线方向图。CLI 新增 `--scattering physical`、`--surface-albedo/epsilon-r/conductivity/specular-fraction/roughness-slope/polarization`、`--ground-fresnel`、`--ground-epsilon-r/conductivity/polarization/roughness-m` 和 `--antenna-cosine-exponent`。这是 **Fresnel + Lambertian + Beckmann 近似，不是完整 POI**；极化仍是标量（不宣称圆极化共/交叉极化），材质、粗糙度和天线参数是名义值，需要实测标定。`--scattering physical` 会改变直达基线；`--ground-fresnel` 只切换地面；`--antenna-cosine-exponent` 独立作用于直达和地面路径。回归测试见 `tests/test_scattering.py`。
+
 ### 5.4 环境/多径与 Path Diffusion
 
 当前环境较简单，**首轮将环境建模为一个水平地面 `Z = 0`**，人体继续用同帧 SMPL。单平面和常数复反射系数构成一个可独立开关的模型，可以测出地面反射对现有误差的贡献。 [平面反射示例](https://www.mathworks.com/help/radar/ug/radar-signal-simulation-and-processing-for-automated-driving.html)
@@ -110,6 +112,41 @@ PIR 分辨率/FOV 必须匹配我们的 DBF 网格（±80°/1° 或更细），�
 
 重点核对第 519 帧斜向外伸的点带，以及整段的 RD 峰位与幅值、检出格、实测覆盖和局部点数占比。历史门槛对照中，7 倍与 14 倍分别生成约 956 与 734 点/帧，实测约 86 点/帧，实测点覆盖率从 71.8% 降到 68.0%。地面路径可能通过相干干涉增强或减弱局部检出。全段普遍过密的部分仍需用人体散射幅度、天线方向增益和背景功率的独立对照来定位。若单平面解释不了稳定出现的额外回波，再考虑加入更多环境路径。 [项目评测标准](EVALUATION_STANDARD.md)
 
+**实现（2026-11-24）。** `radar_diffusion/ground_reflection.py` 用镜像法实现三类路径，`fmcw_cli.py` 新增 `--ground-human`、`--ground-static`、`--ground-height`、`--ground-reflection-magnitude/phase-deg` 和 `--ground-static-amplitude`。TX/RX 物理位置由标定虚拟相位坐标 `[ARRAY_X, -ARRAY_Z]` 做秩一分解（残差与结果写入 `config.json` 的 `ground.element_fit/tx_local_m/rx_local_m`），虚拟阵元质心对齐 CSV 原点。该分解存在“在 TX 与 RX 之间平移公共向量”的规范自由度，当前用 TX/RX 分别居中固定；绝对 TX/RX 几何与相位中心仍需实测标定。反射系数为常数复数；静态回波幅度是正式对照前需固定的名义标量。人–地面路径逐通道计算总路程和 Doppler，与直达回波相干相加后走同一 FFT/CFAR/DBF。回归测试见 `tests/test_ground_reflection.py`。
+
+在两版合成命令上分别加开关即可做单变量对照：基线不加；人体–地面路径加 `--ground-human`；需要静态地面回波时再加 `--ground-static`。同一 `--seed` 保证直达散射和噪声逐帧一致。
+
+**首轮开关对照结果（2026-11-24，本机）。** 服务器 `mesh_gen` 当前 HEAD 为 `9f89064`，不含 FMCW 代码（FMCW 在本机 `7b4bd60` 引入），因此对照对象是服务器 compact 数据与文档已报告指标，而不是服务器代码实现。数据核对：本地 `pc_data.csv` 前 904 行与服务器 `pcdata_aligned.csv` 逐点一致（86,646 点，0 差异）；`smpl.json`、`pcdata_aligned.csv`、`pcdata2_aligned.csv`、`SMPL_NEUTRAL.pkl` 的 SHA256 均一致。真实 ADC 回放（904 帧，MATLAB `myCACFAR`）XYZV 六位小数一致 86,048/86,643 = 99.31%，每帧点数绝对误差均值 0.75、p95=2，与密度复核一致；RD 召回/精度为 99.71%/99.26%（文档记录的 99.34%/98.82% 应为 RD 聚合或 MATLAB/MEX 口径差异，XYZV 与点数完全对齐）。
+
+合成对照使用服务器 SMPL、本地同一 SMPL 模型、450–649 帧、`--motion-fps 15`、MATLAB 首帧 CFAR 和后续 7 倍背景门槛；评测按帧匹配，覆盖为 SMPL 正面面片中心 10 cm 内：
+
+| 配置 | 点/帧 | P | R | F1 | 正面覆盖 | 体素/帧 | 点/体素 | \|V\|>2 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 基线 | 521.55 | 0.392 | 0.655 | 0.490 | 67.49% | 98.9 | 5.60 | 22.69% |
+| `--ground-human`（\|Γ\|=0.5，180°） | 522.62 | 0.391 | 0.656 | 0.490 | 67.64% | 99.4 | 5.59 | 22.68% |
+| 仅 `--ground-static` | 521.24 | 0.392 | 0.656 | 0.491 | 67.45% | 98.6 | 5.62 | 22.71% |
+| `--ground-human`（\|Γ\|=1.0，180°） | 521.55 | 0.392 | 0.656 | 0.491 | 67.43% | 99.2 | 5.60 | 22.71% |
+
+与 GT（25.56%、35.9 体素、2.52 点/体素、2.6% 高速度）对比，基线的壳层/过密问题没有被地面路径改变。机制检查：第 519 帧人体–地面路径 14 条，地面单独 RD 功率仅为直达的 0.05%，强 RD 格相对变化中位数 3.5e-5；逐帧增/删点 3,121/2,907，其中距 GT 10 cm 内分别为 713/664，基本中性。第 519 帧 +13/−7 点、净 +2 个 GT 匹配，但离正面 >10 cm 的点 86→88，外伸带仍在。静态回波因慢时间均值减法与基线几乎一致，验证了抑制机制；\|Γ\| 从 0.5 提到 1.0 仍无实质变化。
+
+结论：在首轮模型（单水平面、常数复反射系数、漫反射面代理、无天线方向图）下，地面反射是弱扰动，不能解释 6× 过密或第 519 帧外伸带。
+
+**物理散射模型消融（2026-11-24）。** 使用同一 450–649 帧窗口，`--scattering physical` 的名义参数为 albedo 0.3、ε_r 3.0、σ 0.01 S/m、镜面占比 0.5、Beckmann 斜率 0.3；地面 Fresnel 为 ε_r 5.5、σ 0.01 S/m、H 极化、粗糙度 0；天线为 `cos(q)` 电压方向图。除注明外增益保持 50000、噪声 25：
+
+| 配置 | 点/帧 | P | R | F1 | 正面覆盖 | 体素/帧 | \|V\|>2 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| legacy 基线 | 521.55 | 0.392 | 0.655 | 0.490 | 67.49% | 98.9 | 22.69% |
+| physical，gain 50k | 150.33 | 0.448 | 0.548 | 0.493 | 60.80% | 51.0 | 1.58% |
+| physical，gain 100k | 274.69 | 0.435 | 0.605 | **0.506** | 64.38% | 67.8 | 9.34% |
+| physical，gain 250k | 478.29 | 0.394 | 0.653 | 0.491 | 67.97% | 95.6 | 21.34% |
+| physical + 地面 Fresnel，100k | 281.76 | 0.430 | 0.609 | 0.504 | 64.67% | 69.5 | 9.32% |
+| physical + 地面 Fresnel + 天线 q=1，100k | 243.28 | 0.410 | 0.586 | 0.482 | 64.35% | 65.1 | 6.81% |
+
+- 仅把地面换成 Fresnel（legacy 人体表面）：522.50 点/帧，F1 0.490，覆盖 67.63%，\|V\|>2 22.69%，与常数 Γ 几乎相同，说明地面 Fresnel 的角度/材质项在本场景仍是弱扰动。在 physical 100k 上叠加地面 Fresnel 只把 F1 从 0.506 降到 0.504，结论不变。
+- legacy 人体表面 + 名义天线 q=1 / q=2：474.3 / 439.5 点/帧，F1 0.483 / 0.465，均低于基线；在没有实测方向图前，cosine 方向图不是可靠的增益。
+- physical 人体表面在 gain 100k 下把 F1 从 0.490 提到 0.506，点数从 6.1× GT 降到 3.2×，\|V\|>2 从 22.7% 降到 9.3%，但正面覆盖仍为 64.4%（GT 25.6%），壳层没有被消除；gain 250k 时又回到 legacy 的壳层，gain 50k 时过稀（1.75× GT）。增益是自由标定量，F1 提升同时伴随点数/覆盖 trade-off，不能当作单一冠军。
+- 结论：Fresnel + Lambertian + Beckmann + 天线已经实现并可开关，但名义参数下不足以解决壳层/过密；地面 Fresnel 仍然可忽略。剩余主要杠杆是 PIR first-hit、POI/边缘绕射和距离-Doppler-角度单元聚合，以及用实测材质/天线参数替换名义值。
+
 ### 5.5 sim-to-real 扩散/流
 
 - RFGen 的扩散主要用于生成多样 3D 场景/环境/路径，再用合成数据增强下游模型；不是直接修点云密度；
@@ -120,8 +157,8 @@ PIR 分辨率/FOV 必须匹配我们的 DBF 网格（±80°/1° 或更细），�
 ## 6. 建议的落地顺序
 
 1. **PIR 前端（单序列验证）**：在一两帧/一个窗口上生成角网格 first-hit，阈值后送入 `synthesize_adc`，比较点数、10 cm 体素、正面覆盖率、F1。若壳层明显收敛到 GT 的稀疏水平，再扩展到全序列。
-2. **Fresnel/POI + 天线 + 边缘补射线**：替换朗伯代理，加入材质与天线方向图；比较 RD/点云指标。
-3. **环境/多径**：先做 §5.4 的单地面开关对照，固定检测链，比较 RD、外伸点带和实测聚团覆盖。
+2. **Fresnel/POI + 天线 + 边缘补射线**：Fresnel + Lambertian + Beckmann + cosine 天线已实现（§5.3）；下一步补 POI/边缘绕射，并用实测材质/天线参数替换名义值。
+3. **环境/多径**：§5.4 的单地面开关对照已完成；结论是弱扰动，常数和 Fresnel 地面系数都没有解释过密或外伸带。
 4. **sim-to-real 扩散/流**：在物理底座上训练条件翻译器；按 subject/environment/action 划分做 zero-shot。
 5. **评估**：信号级（RD/DRAI 的 SSIM/PSNR）、点云级（Hausdorff/Chamfer、覆盖/体素/F1）、下游任务；按帧匹配，不用跨帧最近邻；遵循 `EVALUATION_STANDARD.md`，不把真实非均匀性当错误。
 
@@ -144,3 +181,45 @@ PIR 分辨率/FOV 必须匹配我们的 DBF 网格（±80°/1° 或更细），�
 - [signal_generator.py](https://github.com/Asixa/RF-Genesis/blob/main/genesis/raytracing/signal_generator.py)
 - [Generative AI for RF Sensing in IoT systems（综述，含 RFGen 引用）](https://arxiv.org/html/2407.07506v2)
 - 本项目密度复核：[FMCW_SYNTHETIC_DENSITY_REVIEW_20261124.md](FMCW_SYNTHETIC_DENSITY_REVIEW_20261124.md)
+
+## 9. RF Genesis 物理前端
+
+`--scattering rf-genesis` 将论文 §4 的角网格 first-hit、5% 深度跳变补射线和物理光学积分接到项目的 Calterah TDM ADC。首次命中点保留三角形内位置，按相邻帧的同一组三角形重心权重求速度。光学积分以角像素投影面积加权，在局部面元上积分线性化相位，逐 TX/RX 输出复电压、路径长度和长度变化率。直达、木地板镜像路径和显式楔边路径在 ADC 端相干叠加。当前实现是标量、高频、局部平面近似。 [RF Genesis §4](https://xyzhang.ucsd.edu/papers/Xingyu.Chen_SenSys23_RFGen.pdf)
+
+默认人体材质是 0.2 mm 棉质 T 恤参数，覆盖 SMPL 表面，薄膜后接表皮和真皮，默认接触皮肤。羊毛用 `--rf-textile wool`，服装空气间隙用 `--rf-cloth-gap-m`。木地板用 ITU-R P.2040-4 的 50–100 GHz floorboard 系数，实木通用参数用 `--rf-floor-material wood`。板面粗糙度可通过 `--ground-roughness-m` 输入，默认平面。公开的材料参数代表对应材料类别，实际木板与衣物样品的测量可通过 `--rf-materials` 覆盖。 [织物参数表](https://doi.org/10.3389/fpubh.2022.795414) · [ITU-R P.2040-4](https://www.itu.int/rec/R-REC-P.2040-4-202509-I/en)
+
+该模式默认开启木地板路径和 RDA 聚合。RDA 使用 Hamming 距离窗、矩形慢时间窗及 TDM 相位校正的解析复数响应，归并与同一目标局部主瓣一致的邻格。原始 CFAR 和历史背景持续使用原始 RD 功率。带 `--save-rd` 时，`cfar` 和 `point_peaks` 分别记录原始与聚合后的掩码。带 `--save-pir` 时，每帧 NPZ 记录 `delay_s`、`round_trip_rate_mps`、`voltage` 和 `path_type`，通道按 TX-major 排列。
+
+### 实测和场景文件
+
+- `--rf-materials material.json` 接收 `textile` 和/或 `floor` 对象。每项包含实部 `epsilon_r`、正值损耗 `epsilon_loss`、`frequency_hz` 和 `source`。织物项额外包含 `thickness_m`。参数按所给频率附近的常量使用，报告记录数据来源。
+- `--rf-antenna-pattern pattern.npz` 接收 `azimuth_deg`、`elevation_deg` 两条升序轴，以及 `tx_voltage`、`rx_voltage`，各表形状为 `[4, azimuth, elevation]`。角度由 `asin(-x/r)`、`asin(y/r)` 定义。填入与项目通道相位基准一致的单程复电压，角域外为零。缺实测表时用各向同性或显式 `--antenna-cosine-exponent`。
+- `--rf-wedges edges.json` 接收 `{"wedges": [...]}`。每项用 `world` 给出米制的四个 XYZ 点，或用 `mesh_vertices` 给出四个 SMPL 顶点索引。前两项为楔边端点，后两项为相邻两个面的各一个点。前者用木材参数，后者用织物参数，并随 SMPL 运动。仅给实体凸楔边，原始序列缺实际楔边坐标，因此默认运行中楔边路径为零。 [一阶 UTD 推导](https://nvlabs.github.io/sionna/rt/tech-report/A1.html#A8)
+
+### 对照命令
+
+在具备对应原始 ADC、SMPL、模型和检测器的机器上执行。下例假定 `RAW`、`TIMESTAMPS`、`GT`、`SMPL`、`SMPL_MODEL` 已指向同一序列的输入文件。真实与合成命令使用同一首帧检测器。若要与原 Windows MEX 的历史结果直接比较，两条命令都加同一个 `--matlab-cfar` 路径。
+
+```bash
+python -m pytest -q tests/test_fmcw.py tests/test_ground_reflection.py tests/test_scattering.py \
+  tests/test_fmcw_rf_genesis.py tests/test_physics_visibility.py
+
+python -m radar_diffusion.fmcw_cli --smpl "$SMPL" --model "$SMPL_MODEL" \
+  --timestamps "$TIMESTAMPS" --reference-csv "$GT" --score-distribution \
+  --origin 0 0 2.404 --rotation-deg 0 0 180 --crop -1.1 1.1 -1.1 1.1 0 2.1 \
+  --background-start 450 --start 450 --frames 200 --motion-fps 15 \
+  --scattering rf-genesis --rf-textile cotton --rf-floor-material floorboard \
+  --save-pir --save-rd --output runs/fmcw_zjr_bend001_rf_genesis
+
+python -m radar_diffusion.fmcw_cli --raw "$RAW" \
+  --timestamps "$TIMESTAMPS" --reference-csv "$GT" --score-distribution \
+  --origin 0 0 2.404 --rotation-deg 0 0 180 --crop -1.1 1.1 -1.1 1.1 0 2.1 \
+  --background-start 450 --start 450 --frames 200 --rda-aggregate \
+  --save-rd --output runs/fmcw_zjr_bend001_rda_replay
+```
+
+同一窗口可用 `--no-rda-aggregate` 和 `--no-rf-floor` 分别关掉检测聚合与地板路径，用更小的 `--rf-pir-step-deg` 检查复场和检出位置的积分收敛。与 legacy、physical 100k 对照时固定背景起帧、检测器、种子和对齐，分别记录增益与裁切。分布评估输出在 `frames.jsonl` 和 `config.json`，F1 用逐帧均值，同时查看 GT 位置、点数、速度尾部和 5/10/20 cm TV/W1。
+
+比较 RF 1e8 的 CFAR 后限额时，两次合成均使用 `--gain 100000000 --no-rda-aggregate`，限额组加 `--rd-top-k 128` 并使用新输出目录。首帧 CFAR 和后续历史背景仍根据完整 RD 功率更新。测角前在已有检出格中按通道总功率排序，只取至多 128 格。若同时开启 RDA，先聚合再限额。用 `--save-rd` 导出时，`cfar` 保存原检出格，`aoa_candidates` 保存实际送入测角的候选格。
+
+bend001 的 450–649 帧使用便携 CFAR、增益 1e8、关闭 RDA 做同一份 ADC 的配对对照。不限额分支的 CFAR 格数和输出点数逐帧复现了已有运行。限额后平均点数 462.0 → 116.5，实测为 86.0。逐帧宏 Precision@10cm 为 0.403 → 0.541，Recall 为 0.592 → 0.457，F1 为 0.4646 → 0.4721。`abs(V) > 2 m/s` 的逐帧比例均值为 30.39% → 1.31%，同窗口实测约 0.38%。10cm 网格质量 TV 为 0.873 → 0.885，5/10/20cm 邻域比例 W1 均升高。第 519 帧从 712 点降到 120 点，高速点从 284 降到 0，F1 从 0.612 升到 0.711。结果来自内存对照，保存在本节汇总。

@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from functools import cached_property
+from numbers import Integral
 
 import numpy as np
 from scipy.fft import fft, fftshift
@@ -97,14 +98,22 @@ class PointCloudProcessor:
 
     def __init__(self, pose, *, initial_cfar=portable_ca_cfar,
                  crop=((-1.2, 1.2), (-1.2, 1.2), (0., 2.1)),
-                 background_power_ratio=BACKGROUND_POWER_RATIO):
+                 background_power_ratio=BACKGROUND_POWER_RATIO, aggregate_rda=False,
+                 rd_top_k=None):
         if not np.isfinite(background_power_ratio) or background_power_ratio <= 0:
             raise ValueError("Background power ratio must be finite and positive")
+        if rd_top_k is not None and (isinstance(rd_top_k, bool)
+                                    or not isinstance(rd_top_k, Integral) or rd_top_k < 1):
+            raise ValueError("RD top-k must be a positive integer")
         self.pose = pose
         self.initial_cfar = initial_cfar
         self.crop = np.array(crop, dtype=float)
         self.background_power_ratio = float(background_power_ratio)
         self.background = None
+        self.aggregate_rda = aggregate_rda
+        self.peak_mask = None
+        self.rd_top_k = rd_top_k
+        self.angle_mask = None
 
     @cached_property
     def steering(self):
@@ -155,4 +164,15 @@ class PointCloudProcessor:
         rd = range_doppler(adc)
         power = np.sum(np.abs(rd)**2, axis=(0, 1))
         mask = self.detect(power)
-        return self.estimate_points(rd, mask), power, mask
+        self.peak_mask = mask
+        if self.aggregate_rda:
+            from .rf_detection import aggregate_point_response
+            self.peak_mask = aggregate_point_response(rd, power, mask)
+        self.angle_mask = self.peak_mask
+        if self.rd_top_k is not None:
+            candidates = np.flatnonzero(self.peak_mask)
+            if len(candidates) > self.rd_top_k:
+                order = np.argsort(-power.ravel()[candidates], kind="stable")
+                self.angle_mask = np.zeros_like(self.peak_mask)
+                self.angle_mask.flat[candidates[order[:self.rd_top_k]]] = True
+        return self.estimate_points(rd, self.angle_mask), power, mask

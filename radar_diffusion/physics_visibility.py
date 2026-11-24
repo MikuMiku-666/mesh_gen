@@ -152,6 +152,52 @@ def _edge_angle_bounds(triangle, radar):
     return angles.min(axis=0), angles.max(axis=0)
 
 
+def angular_first_hits(tri, front, in_front, radar, pixels, limit, *,
+                       raster_backend='numpy', native_cache_dir=None, active=None):
+    """Nearest range and triangle ID for each active pixel of a regular angular grid."""
+    projectable = in_front.any(axis=1)
+    n = pixels['n']
+    step, directions = pixels['sub_step_deg'], pixels['directions']
+    feasible = pixels['feasible'] if active is None else pixels['feasible'] & active
+    if raster_backend == 'numpy':
+        depth = np.full(n * n, np.inf)
+        pixel_face = np.full(n * n, -1, np.int32)
+        for face in np.flatnonzero(front & projectable):
+            if in_front[face].all():
+                # Fixed edge samples can miss arbitrarily narrow angular extrema.
+                lower, upper = _edge_angle_bounds(tri[face], radar)
+                lo_b = max(int(np.floor((lower[0] + limit) / step)) - 1, 0)
+                hi_b = min(int(np.floor((upper[0] + limit) / step)) + 1, n - 1)
+                lo_e = max(int(np.floor((lower[1] + limit) / step)) - 1, 0)
+                hi_e = min(int(np.floor((upper[1] + limit) / step)) + 1, n - 1)
+            else:
+                # A face crossing the sensor plane can still have forward hits.
+                lo_b = lo_e = 0
+                hi_b = hi_e = n - 1
+            if lo_b > hi_b or lo_e > hi_e:
+                continue
+            gb, ge = np.meshgrid(np.arange(lo_b, hi_b + 1), np.arange(lo_e, hi_e + 1),
+                                 indexing='ij')
+            ids = (gb * n + ge).reshape(-1)
+            ids = ids[feasible[ids]]
+            if not len(ids):
+                continue
+            hit, distance = _ray_triangle(
+                radar, directions[ids], tri[face, 0],
+                tri[face, 1] - tri[face, 0], tri[face, 2] - tri[face, 0])
+            accepted = hit & (distance < depth[ids])
+            depth[ids[accepted]] = distance[accepted]
+            pixel_face[ids[accepted]] = face
+    else:
+        # Importing the helper is lazy so the default NumPy path has no compiler
+        # or native-library dependency.
+        from .physics_visibility_native import rasterize
+        depth, pixel_face = rasterize(
+            tri, front, in_front, radar, directions, feasible, n,
+            limit, step, cache_dir=native_cache_dir)
+    return depth, pixel_face
+
+
 def visibility_evidence(vertices, faces, radar_position, grid, *, supersample=8,
                         face_region=None, anchor_faces=None,
                         occlusion_tolerance_m=1e-3, raster_backend='numpy',
@@ -174,7 +220,7 @@ def visibility_evidence(vertices, faces, radar_position, grid, *, supersample=8,
     if raster_backend not in ('numpy', 'native'):
         raise ValueError("raster_backend must be 'numpy' or 'native'")
     pixels = _angular_pixels(grid.config, supersample)
-    n = pixels['n']
+    n, limit = pixels['n'], grid.config.angle_limit_deg
     directions = pixels['directions']
     solid_angle = pixels['solid_angle']
 
@@ -190,45 +236,9 @@ def visibility_evidence(vertices, faces, radar_position, grid, *, supersample=8,
 
     rel = vertices - radar
     in_front = (rel[:, 2] < -1e-6)[faces]
-    projectable = in_front.any(axis=1)
-
-    limit, step = grid.config.angle_limit_deg, pixels['sub_step_deg']
-    if raster_backend == 'numpy':
-        depth = np.full(n * n, np.inf)
-        pixel_face = np.full(n * n, -1, np.int32)
-        for face in np.flatnonzero(front & projectable):
-            if in_front[face].all():
-                # Fixed edge samples can miss arbitrarily narrow angular extrema.
-                lower, upper = _edge_angle_bounds(tri[face], radar)
-                lo_b = max(int(np.floor((lower[0] + limit) / step)) - 1, 0)
-                hi_b = min(int(np.floor((upper[0] + limit) / step)) + 1, n - 1)
-                lo_e = max(int(np.floor((lower[1] + limit) / step)) - 1, 0)
-                hi_e = min(int(np.floor((upper[1] + limit) / step)) + 1, n - 1)
-            else:
-                # A face crossing the sensor plane can still have forward hits.
-                lo_b = lo_e = 0
-                hi_b = hi_e = n - 1
-            if lo_b > hi_b or lo_e > hi_e:
-                continue
-            gb, ge = np.meshgrid(np.arange(lo_b, hi_b + 1), np.arange(lo_e, hi_e + 1),
-                                 indexing='ij')
-            ids = (gb * n + ge).reshape(-1)
-            ids = ids[pixels['feasible'][ids]]
-            if not len(ids):
-                continue
-            hit, distance = _ray_triangle(
-                radar, directions[ids], tri[face, 0],
-                tri[face, 1] - tri[face, 0], tri[face, 2] - tri[face, 0])
-            accepted = hit & (distance < depth[ids])
-            depth[ids[accepted]] = distance[accepted]
-            pixel_face[ids[accepted]] = face
-    else:
-        # Importing the helper is lazy so the default NumPy path has no compiler
-        # or native-library dependency.
-        from .physics_visibility_native import rasterize
-        depth, pixel_face = rasterize(
-            tri, front, in_front, radar, directions, pixels['feasible'], n,
-            limit, step, cache_dir=native_cache_dir)
+    depth, pixel_face = angular_first_hits(
+        tri, front, in_front, radar, pixels, limit,
+        raster_backend=raster_backend, native_cache_dir=native_cache_dir)
 
     hit_pixel = pixel_face >= 0
     face_id = pixel_face[hit_pixel]

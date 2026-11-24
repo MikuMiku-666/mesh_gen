@@ -3,6 +3,7 @@
 from io import BytesIO
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -65,6 +66,27 @@ class FmcwTests(unittest.TestCase):
         np.testing.assert_array_equal(processor.background, [[1., 2.], [2., 3.]])
         np.testing.assert_array_equal(processor.detect(np.array([[8., 29.], [2., 1.]])),
                                       [[False, True], [False, False]])
+
+    def test_rd_top_k_ranks_only_detected_cells_and_preserves_background(self):
+        initial = np.asfortranarray([[True, False, True], [True, True, False]])
+        limited = PointCloudProcessor(self.pose, initial_cfar=lambda _: initial, rd_top_k=2)
+        baseline = PointCloudProcessor(self.pose, initial_cfar=lambda _: initial)
+        # An even stronger cell outside CFAR is ineligible. Ties use RD array order.
+        first = np.array([[[[3., 9., 4.], [3., 2., 1.]]]], dtype=complex)
+        later = np.array([[[[.5, 1., 1.], [1., 1., 1.]]]], dtype=complex)
+        with (patch("radar_diffusion.fmcw.range_doppler", side_effect=[first, first, later, later]),
+              patch.object(limited, "estimate_points") as angle,
+              patch.object(baseline, "estimate_points")):
+            _, _, mask = limited.process(None)
+            baseline.process(None)
+            np.testing.assert_array_equal(mask, initial)
+            np.testing.assert_array_equal(angle.call_args.args[1],
+                                          [[True, False, True], [False, False, False]])
+            np.testing.assert_array_equal(limited.background, baseline.background)
+            limited.process(None)
+            baseline.process(None)
+            np.testing.assert_array_equal(limited.angle_mask, np.zeros_like(initial))
+            np.testing.assert_array_equal(limited.background, baseline.background)
 
     def test_nearer_mesh_occludes_other_person(self):
         front = np.array([[0., 0., -1.], [.3, 0., -1.], [0., .3, -1.]])

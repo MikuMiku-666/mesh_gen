@@ -225,6 +225,30 @@ epsilon [B,120,64]
 - 若采用离散扩散，状态应是类别/PAD/MASK，使用类别转移与相应目标；这是第三种先验，不与本节 Gaussian DDPM 或连续 flow 的目标混用。
 - 如后续采用先生成 top、再条件生成 bottom 的两段模型，应分别训练并评估完整链路；bottom 在 GT top 下训练、在生成 top 下采样的差异需显式检查。联合生成是第一版建议，不是已验证最优结论。
 
+### 7.7 CFAR Top‑128 到实测点云的 Stage 2 条件流（2026-11-25）
+
+在 Stage B 的 SMPL 时序条件旁加入一份物理仿真点云。项目基线以 RF Genesis 的 128 格预算为参考。现有 FMCW 前端先运行 CFAR 或历史背景检测，再按通道总功率保留最强的至多 128 个 RD 格，最后用本机标定的 DBF 测角。在 bend001 的 904 个对齐帧上，评测采用 RF 增益 1e8、便携 CFAR、关闭 RDA，并从第 0 帧初始化背景。使用 Top‑128 时平均输出点数由 610.2 降到 121.1（GT 95.8），高速点逐帧比例由 32.30% 降到 0.68%（GT 0.84%）。Precision@10cm 由 0.413 升到 0.554，Recall 由 0.604 降到 0.435，10cm 网格质量 TV 由 0.869 升到 0.891。物理先验提供回波位置、速度和可见性线索，条件流可进一步修正漏检和局部点数占比。 [FMCW 前端和限额协议](RF_GENESIS_REVIEW_20261124.md#9-rf-genesis-物理前端)
+
+**配对缓存。** 按序列、雷达、帧号与采集时间戳对应同一帧的 SMPL、仿真先验和真实雷达点云。存储 `rf_xyzv [T,128,4]` 与 `rf_valid [T,128]`，切片后供六帧 codec 使用。每帧保留实际有效点，缺位使用 padding 和掩码。点序无需对应，空先验帧仍可用 SMPL 条件建模。先验与 GT 的 XYZ 统一转换到 Stage A 的逐帧 Th 相对坐标与 `xyz_scale`，速度以 m/s 保存。缓存标识记录雷达位姿和轴约定、SMPL 与时间起点、仿真和检测配置、背景初始化帧以及 split。已有 904 帧报告存储了评测指标，训练缓存需要从同一配置重新导出 XYZV。
+
+**源端和目标端。** Stage 2（阶段 B）对齐的是两个配对点云的 latent。先由掩码点集编码器读取物理点云 XYZV，并融合 SMPL 时序条件，投影出流的起点 `Z_rf`。训练目标 `Z_gt` 来自冻结 VQ‑VAE‑2 对同帧实测点云执行 `encode_prequant`。上下层都采用 §7.1 的标准化和张量布局。物理编码器可先用 `Z_gt` 做源端适配，之后用固定的源端特征定义首版配对流的训练路径。流另外读取 RF token 与 SMPL 时序 token。集合编码与 latent 监督按帧配对。
+
+```text
+物理照射 → CFAR Top‑128 → 掩码点集编码 + SMPL 时序 → Z_rf
+实测 GT → 冻结 Encoder → 上下两层量化前特征 → 标准化 → Z_gt
+
+Z_t = (1 - t) * Z_rf + t * Z_gt
+u_target = Z_gt - Z_rf
+
+推理：Z_rf → 积分条件流 → 两层反标准化 → 冻结码本 → 冻结 Decoder → 校正后的点云
+```
+
+**冻结范围。** Stage 2 开始时固定整套 VQ‑VAE‑2，包括 Encoder、原有条件编码、上下层码本和 Decoder。Codec 始终处于 `eval()`，关闭参数梯度，从 Stage 2 优化器中排除，并跳过码本 EMA 更新。使用 `encode_prequant` 提取监督 latent，使用 `decode_prequant` 在积分完成后量化一次并重建。Stage 2 的学习参数位于物理编码与条件融合、流速度场和点数及空帧预测分支。验收时核对 codec 的参数和码本缓冲区，并用真实两级 latent、真实预算和空帧状态复现 Stage A 的重建成绩。 [现有 codec 接口](radar_diffusion/vqvae2.py)
+
+输入的 128 格容量独立于输出点数。第一版沿用 codec 的 `32/64/128/256` 点数预算档与空帧接口，推理所需的预算和 presence 由条件分支自主预测。冻结解码器当前输出 XYZ，先验多普勒可以参与条件编码。生成速度需要独立的输出头或支持 XYZV 的 codec，速度指标在具备相应输出之后验收。
+
+**验收。** 单条 bend001 可用于核查时间戳、坐标和前向链路。正式训练和评测按序列或受试者划分，跨划分不复用重叠片段。使用同一留出 GT 比较物理 Top‑128、只用 SMPL 的 flow、SMPL 加同帧 RF 先验的 flow。两组 flow 固定 codec、数据、预算策略、种子与网络求值次数。并行记录 GT latent 重建，以判断 Stage A 本身的分布误差。采用完整有效 GT 报告逐帧 Precision、Recall、F1、Chamfer、点数误差、空帧率，以及固定世界网格上的 5/10/20cm 质量 TV 和邻域 W1。 [评测标准](EVALUATION_STANDARD.md)
+
 ## 8. 启动阶段 A
 
 训练入口为 `radar_diffusion.train_vqvae2`，使用现有 V5 兼容的 geometry/visibility cache。第一次用新的输出目录，从服务器项目根目录启动单卡短测。
