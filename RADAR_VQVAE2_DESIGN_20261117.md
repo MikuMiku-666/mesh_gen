@@ -247,6 +247,8 @@ u_target = Z_gt - Z_rf
 
 输入的 128 格容量独立于输出点数。第一版沿用 codec 的 `32/64/128/256` 点数预算档与空帧接口，推理所需的预算和 presence 由条件分支自主预测。冻结解码器当前输出 XYZ，先验多普勒可以参与条件编码。生成速度需要独立的输出头或支持 XYZV 的 codec，速度指标在具备相应输出之后验收。
 
+Stage 2 选错输出档位时的 codec 鲁棒性，以及所选预算与目标 latent 的配对方式，见 §8.4。
+
 **验收。** 单条 bend001 可用于核查时间戳、坐标和前向链路。正式训练和评测按序列或受试者划分，跨划分不复用重叠片段。使用同一留出 GT 比较物理 Top‑128、只用 SMPL 的 flow、SMPL 加同帧 RF 先验的 flow。两组 flow 固定 codec、数据、预算策略、种子与网络求值次数。并行记录 GT latent 重建，以判断 Stage A 本身的分布误差。采用完整有效 GT 报告逐帧 Precision、Recall、F1、Chamfer、点数误差、空帧率，以及固定世界网格上的 5/10/20cm 质量 TV 和邻域 W1。 [评测标准](EVALUATION_STANDARD.md)
 
 ## 8. 启动阶段 A
@@ -354,6 +356,16 @@ OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m pytest -q tests/test_folding_decod
 ```bash
 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m pytest -q tests/test_vqvae2_lr.py tests/test_vqvae2.py tests/test_folding_decoder.py tests/test_vqvae2_coarse_diagnostics.py
 ```
+
+### 8.4 Stage A 多档位训练与 Stage 2 误选档位（2026-11-25）
+
+**待验证的问题。** 同一段实测 GT 除了按规则分配默认档位 `K*`，也可以按其他档位 `K` 重采样并加入 Stage A。例如 `K*=256` 的片段同时产生 `K=128` 和 `K=64` 的训练变体，分别模拟低估一档和两档。希望 Stage 2 选低时，解码器仍能用有限的点保留实测回波的位置、覆盖和局部点数比例。输出点数仍受所选档位限制，点数偏差和空间重建质量分别评估。
+
+**Stage A 的做法。** 保留默认档位的训练样本。每次取样按实验配比选择一个档位，直接从原始 GT 逐帧调用现有重采样逻辑。一个片段内的非空帧共用所选预算，空帧沿用原始空帧掩码。编码输入、重建目标、有效点掩码与 Decoder 的 `budget` 使用同一档位。对照组与增强组使用相同的片段划分和训练步数，记录各档位占比。 [数据管线](radar_diffusion/data_v5.py) [点数档位与重采样](radar_diffusion/count_tiers.py)
+
+**Stage 2 的配对。** 冻结增强后的整套 codec。让流读取所选预算 `K`，监督目标用同一档位 GT 产生的两级量化前特征 `Z_gt(K)`，解码也使用 `K`。档位预测分支仍以默认档位 `K*` 为标签，逐帧 presence 仍用真实空帧状态监督。若流产生的是 `Z_gt(256)` 一类的 latent，而 Decoder 收到 128 或 64，这属于跨档位解码。上述同档位增强不会直接训练这一组合，需用 `encode_prequant` 和 `decode_prequant` 单独评测。若这种错配在端到端评测中常见，再测试显式的跨档位重建训练。 [Codec 接口](radar_diffusion/vqvae2.py)
+
+**验收。** 在同一批留出片段上对比现有 codec 和多档位 codec，分别报告默认档位、`256→128`、`256→64`。每种误选情况用相同的解码预算，分别测同档位 latent、默认档 latent 和 Stage 2 自主预测三个条件。使用原始 GT 作为参照，将同档位重采样本身的误差一并报告。记录点数误差、Precision、Recall、F1、Chamfer、覆盖，以及匹配 GT 网格分布的 5/10/20cm TV 和 W1，检查误选档时的改善和默认档的性能变化。 [评测标准](EVALUATION_STANDARD.md)
 
 ## 9. 依据
 
