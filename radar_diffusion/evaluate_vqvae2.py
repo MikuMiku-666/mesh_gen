@@ -2,13 +2,14 @@
 
 import argparse
 from collections import defaultdict
+from functools import partial
 import json
 from pathlib import Path
 
 import torch
-from torch.utils.data import DataLoader, Subset
+from torch.utils.data import DataLoader
 
-from .count_tiers import TierPolicy
+from .count_tiers import TierPolicy, parse_budget_aug
 from .data_v5 import RadarClipDataset, collate_clips
 from .evaluate_v5 import cohort_indices, summarize, temporal_rows, to_device
 from .metrics import evaluate_cloud_pair, reference_distribution_standard
@@ -19,10 +20,14 @@ from .vqvae2 import RadarVQVAE2, RadarVQVAEConfig
 PROTOCOL = 'radar_vqvae2_reconstruction_v1'
 
 
-def codec_dataset(cache, split, config, *, seed, voxel_m, stride, preload, memory_sequences):
+def codec_dataset(cache, split, config, *, seed, voxel_m, stride, preload, memory_sequences,
+                  budget_aug=None):
+    if isinstance(budget_aug, str):
+        budget_aug = parse_budget_aug(budget_aug, config.count_levels)
     return RadarClipDataset(cache, split, frames=config.clip_frames, context_frames=config.context_frames,
         policy=TierPolicy(config.count_levels, config.tier_boundaries), seed=seed, voxel_m=voxel_m,
-        stride=stride, preload=preload, memory_sequences=memory_sequences)
+        stride=stride, preload=preload, memory_sequences=memory_sequences,
+        budget_aug=budget_aug)
 
 
 def _codebook_metrics(hits):
@@ -34,9 +39,18 @@ def _codebook_metrics(hits):
 
 
 @torch.inference_mode()
-def evaluate_reconstruction(model, dataset, indices, device, batch_size):
+def evaluate_reconstruction(model, dataset, indices, device, batch_size, *,
+                            output_budget=None, encode_nominal=False):
     model.eval()
-    loader = DataLoader(Subset(dataset, indices), batch_size=batch_size, collate_fn=collate_clips,
+
+    def collate(batch_indices):
+        items = ([dataset[i] for i in batch_indices] if output_budget is None else
+                 [dataset.clip_at_budget(i, output_budget) for i in batch_indices])
+        target = collate_clips(items)
+        source = collate_clips([dataset[i] for i in batch_indices]) if encode_nominal else None
+        return target, source
+
+    loader = DataLoader(indices, batch_size=batch_size, collate_fn=collate,
                         generator=torch.Generator().manual_seed(0))
     scale = model.config.xyz_scale
     position = dataset.index.get('radar_position_m', [0, 0, 2.1])
@@ -49,19 +63,31 @@ def evaluate_reconstruction(model, dataset, indices, device, batch_size):
     loss_sums = defaultdict(float)
     nonempty_frames = 0
     empty_frames = 0
-    for batch in loader:
-        result = model(to_device(batch, device))
+    reconstructed_count = raw_count = absolute_count_error = 0
+    for batch, source in loader:
+        device_batch = to_device(batch, device)
         valid = batch['mask'].any(-1)
         nonempty = int(valid.sum())
         nonempty_frames += nonempty
         empty_frames += valid.numel() - nonempty
-        for name, loss in result['losses'].items():
-            loss_sums[name] += float(loss) * nonempty
-        for name in hits:
-            codes = result[f'i_{name}'].cpu().flatten()
-            hits[name] += torch.bincount(codes[codes >= 0], minlength=len(hits[name]))
-        points = result['points'].cpu()
-        mask = result['mask'].cpu()
+        if source is None:
+            result = model(device_batch)
+            for name, loss in result['losses'].items():
+                loss_sums[name] += float(loss) * nonempty
+            for name in hits:
+                codes = result[f'i_{name}'].cpu().flatten()
+                hits[name] += torch.bincount(codes[codes >= 0], minlength=len(hits[name]))
+            points, mask = result['points'], result['mask']
+        else:
+            source = to_device(source, device)
+            top, bottom = model.encode_prequant(source)
+            points, mask = model.decode_prequant(top, bottom, device_batch, device_batch['mask'].any(-1),
+                                                 output_size=batch['points'].shape[-2])
+        points, mask = points.cpu(), mask.cpu()
+        counts = mask.sum(-1)
+        reconstructed_count += int(counts.sum())
+        raw_count += int(batch['raw_counts'].sum())
+        absolute_count_error += int((counts - batch['raw_counts']).abs().sum())
         for clip, sequence in enumerate(batch['sequence']):
             center = batch['center'][clip]
             reconstructed = [xyz[m] * scale + th for xyz, m, th in zip(points[clip], mask[clip], center, strict=True)]
@@ -79,13 +105,18 @@ def evaluate_reconstruction(model, dataset, indices, device, batch_size):
                         by_budget[int(batch['budget'][clip])].append(row)
                 temporal[name].extend(temporal_rows([x.numpy() for x in left], [x.numpy() for x in right],
                     batch['timestamps'][clip].numpy(), sequence, clip_start, 0))
+    frames = nonempty_frames + empty_frames
+    count_vs_raw = dict(reconstruction_mean=reconstructed_count / frames, raw_mean=raw_count / frames,
+                        mae=absolute_count_error / frames) if frames else None
     return dict(protocol=PROTOCOL, clips=len(indices), nonempty_frames=nonempty_frames, empty_frames=empty_frames,
         reference_distribution_standard=reference_distribution_standard(),
-        losses={name: total / nonempty_frames if nonempty_frames else None for name, total in loss_sums.items()},
+        count_vs_raw=count_vs_raw,
+        losses=None if encode_nominal else {
+            name: total / nonempty_frames if nonempty_frames else None for name, total in loss_sums.items()},
         spatial={name: summarize(rows) for name, rows in spatial.items()},
         temporal={name: summarize(rows, temporal=True) for name, rows in temporal.items()},
         reconstruction_by_budget={str(budget): summarize(rows) for budget, rows in sorted(by_budget.items())},
-        codebooks={name: _codebook_metrics(counts) for name, counts in hits.items()})
+        codebooks=None if encode_nominal else {name: _codebook_metrics(counts) for name, counts in hits.items()})
 
 
 def main(argv=None):
@@ -95,6 +126,8 @@ def main(argv=None):
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--split', choices=('train', 'val', 'test'), default='val')
     parser.add_argument('--max-clips', type=int, default=128, help='0 evaluates the entire split')
+    parser.add_argument('--budget-pair', metavar='SOURCE:TARGET',
+                        help='Compare nominal, target-tier and cross-tier reconstructions on the same nominal cohort')
     parser.add_argument('--seed', type=int, default=20261116)
     parser.add_argument('--batch-size', type=int, default=2)
     parser.add_argument('--device', default='auto')
@@ -116,8 +149,24 @@ def main(argv=None):
         stride=config.clip_frames, preload=args.preload_data, memory_sequences=data['memory_sequences'])
     if not len(dataset):
         raise ValueError('no continuous clips available in the requested split')
-    indices = cohort_indices(dataset, args.max_clips, args.seed)
-    report = evaluate_reconstruction(model, dataset, indices, device, args.batch_size)
+    candidates = None
+    if args.budget_pair is not None:
+        if args.budget_pair.count(':') != 1 or ',' in args.budget_pair:
+            parser.error('--budget-pair requires one SOURCE:TARGET pair')
+        try:
+            ((source_budget, target_budget, _),) = parse_budget_aug(args.budget_pair, config.count_levels)
+        except ValueError as error:
+            parser.error(str(error))
+        candidates = [i for i, budget in enumerate(dataset.default_budgets) if budget == source_budget]
+        if not candidates:
+            raise ValueError(f'no clips with nominal budget {source_budget} in the requested split')
+    indices = cohort_indices(dataset, args.max_clips, args.seed, candidates=candidates)
+    evaluate = partial(evaluate_reconstruction, model, dataset, indices, device, args.batch_size)
+    report = evaluate()
+    if candidates is not None:
+        report['budget_pair'] = dict(source_budget=source_budget, target_budget=target_budget,
+            target_latent=evaluate(output_budget=target_budget),
+            nominal_latent=evaluate(output_budget=target_budget, encode_nominal=True))
     report.update(step=checkpoint['step'], split=args.split, cohort_seed=args.seed, cohort_indices=indices)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2, allow_nan=False), encoding='utf-8')

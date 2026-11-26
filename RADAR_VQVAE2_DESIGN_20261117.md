@@ -361,11 +361,32 @@ OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m pytest -q tests/test_vqvae2_lr.py 
 
 **待验证的问题。** 同一段实测 GT 除了按规则分配默认档位 `K*`，也可以按其他档位 `K` 重采样并加入 Stage A。例如 `K*=256` 的片段同时产生 `K=128` 和 `K=64` 的训练变体，分别模拟低估一档和两档。希望 Stage 2 选低时，解码器仍能用有限的点保留实测回波的位置、覆盖和局部点数比例。输出点数仍受所选档位限制，点数偏差和空间重建质量分别评估。
 
-**Stage A 的做法。** 保留默认档位的训练样本。每次取样按实验配比选择一个档位，直接从原始 GT 逐帧调用现有重采样逻辑。一个片段内的非空帧共用所选预算，空帧沿用原始空帧掩码。编码输入、重建目标、有效点掩码与 Decoder 的 `budget` 使用同一档位。对照组与增强组使用相同的片段划分和训练步数，记录各档位占比。 [数据管线](radar_diffusion/data_v5.py) [点数档位与重采样](radar_diffusion/count_tiers.py)
+**Stage A 的做法。** 保留默认档位的训练样本，并按实验配比追加来自同一段原始 GT 的低档变体。每个样本直接从原始 GT 逐帧调用现有重采样逻辑。一个片段内的非空帧共用所选预算，空帧沿用原始空帧掩码。编码输入、重建目标、有效点掩码与 Decoder 的 `budget` 使用同一档位。对照组与增强组使用相同的片段划分和训练步数，记录各档位占比。 [数据管线](radar_diffusion/data_v5.py) [点数档位与重采样](radar_diffusion/count_tiers.py)
+
+**实现（2026-11-25）。** `train_vqvae2` 新增 `--budget-aug 'from:to[:fraction],...'`。数据集层按稳定哈希选择低档变体。`tier` 仍记默认档，`budget`、重采样目标、`counts`/`mask` 与 Decoder 条件使用变体档。在线验证仍使用默认档。规范化配置进入 data manifest identity。`config.json` 的 `training_budget_counts` 记录各档样本量，`training_budget_variant_clips` 记录实际追加的变体数量。改变增强配置需新建输出目录。
+
+```bash
+python -m radar_diffusion.train_vqvae2 ... \
+  --budget-aug '256:128:0.5,256:64:0.1,128:64:0.25,64:32:0.25' \
+  --lr-schedule cosine --min-lr 0.000005 --no-lr-plateau
+```
+
+低档变体在建数据集时固定，和默认档样本一起进入全局 shuffle。选中两个变体的片段会在数据集中占三个索引，因此按相同步数比较时也要记录变体带来的片段权重变化。把上一段命令中的增强参数改为 `--budget-aug '256:128,256:64'`，即可为每个默认档为 256 的训练片段追加这两个变体。
+
+20261124_012828 这轮开启 plateau 后在 160k 已降到 2e-5 下限，随后 120k 步指标基本走平；新 run 应关闭 plateau 并把 `min_lr` 降到 5e-6，避免把调度饱和误判为配方饱和。单变量比较时，对照组使用相同 schedule、相同步数且省略 `--budget-aug`。
 
 **Stage 2 的配对。** 冻结增强后的整套 codec。让流读取所选预算 `K`，监督目标用同一档位 GT 产生的两级量化前特征 `Z_gt(K)`，解码也使用 `K`。档位预测分支仍以默认档位 `K*` 为标签，逐帧 presence 仍用真实空帧状态监督。若流产生的是 `Z_gt(256)` 一类的 latent，而 Decoder 收到 128 或 64，这属于跨档位解码。上述同档位增强不会直接训练这一组合，需用 `encode_prequant` 和 `decode_prequant` 单独评测。若这种错配在端到端评测中常见，再测试显式的跨档位重建训练。 [Codec 接口](radar_diffusion/vqvae2.py)
 
 **验收。** 在同一批留出片段上对比现有 codec 和多档位 codec，分别报告默认档位、`256→128`、`256→64`。每种误选情况用相同的解码预算，分别测同档位 latent、默认档 latent 和 Stage 2 自主预测三个条件。使用原始 GT 作为参照，将同档位重采样本身的误差一并报告。记录点数误差、Precision、Recall、F1、Chamfer、覆盖，以及匹配 GT 网格分布的 5/10/20cm TV 和 W1，检查误选档时的改善和默认档的性能变化。 [评测标准](EVALUATION_STANDARD.md)
+
+离线 codec 评测可用 `--budget-pair`。先在指定 split 中筛出默认档为源档的片段，再用固定 seed 选取同一批片段。报告顶层给出默认档重建，`budget_pair.target_latent` 给出目标档编码和解码，`budget_pair.nominal_latent` 给出默认档编码、目标档解码。三组均报告 `count_vs_raw`，均可在 Stage 2 接入前完成。端到端结果需要 Stage 2 自主预测。
+
+```bash
+python -m radar_diffusion.evaluate_vqvae2 --cache "$cache" --checkpoint "$checkpoint" \
+  --split val --max-clips 0 --budget-pair 256:128 --output "$output_dir/codec_256_to_128.json"
+```
+
+测 256→64 时改用 `--budget-pair 256:64`，并使用单独的输出路径。比较两个 checkpoint 时固定 cache、split、训练重采样设置、评测 seed 和片段上限。
 
 ## 9. 依据
 

@@ -9,6 +9,14 @@ from .count_tiers import TierPolicy, canonical_indices, frame_seed
 from .data import RadarFrameDataset, MODEL_CONDITION_KEYS, standardize_features
 
 
+def _budget_variant_selected(seed, sequence, start, source, target, fraction):
+    if fraction >= 1:
+        return True
+    # Stable per-clip draw, independent of sampler order and resume point.
+    draw = frame_seed(seed + 104729, sequence, f'{start}:{source}:{target}')
+    return draw / 2**64 < fraction
+
+
 class _MappedRadarFrameDataset(RadarFrameDataset):
     """Decode and validate once, then let the OS page in frame slices on demand."""
 
@@ -49,7 +57,8 @@ class _MappedRadarFrameDataset(RadarFrameDataset):
 class RadarClipDataset(Dataset):
     def __init__(self, cache_root, split='train', *, frames=6, stride=1,
                  policy=None, seed=1234, voxel_m=.1, memory_sequences=8,
-                 preload=False, include_velocity=False, context_frames=0, mapped_root=None):
+                 preload=False, include_velocity=False, context_frames=0, mapped_root=None,
+                 budget_aug=None):
         if type(frames) is not int or frames < 1 or type(stride) is not int or stride < 1:
             raise ValueError('frames and stride must be positive integers')
         if mapped_root is None:
@@ -74,6 +83,20 @@ class RadarClipDataset(Dataset):
         self.seed, self.voxel_m, self.stride = seed, voxel_m, stride
         if not np.isfinite(voxel_m) or voxel_m <= 0:
             raise ValueError('voxel_m must be positive')
+        self.budget_aug = tuple(sorted(budget_aug or ()))
+        if self.budget_aug and split != 'train':
+            raise ValueError('budget augmentation is only supported for training')
+        pairs = set()
+        for source, target, fraction in self.budget_aug:
+            if source not in self.policy.levels or target not in self.policy.levels:
+                raise ValueError('budget augmentation levels must be configured count levels')
+            if target >= source:
+                raise ValueError('budget augmentation must lower the budget')
+            if not 0 < fraction <= 1:
+                raise ValueError('budget augmentation fraction must be in (0, 1]')
+            if (source, target) in pairs:
+                raise ValueError('duplicate budget augmentation pair')
+            pairs.add((source, target))
         self.preloaded_bytes = self.base.preload() if preload else 0
         self.starts, self.clip_counts, self.sequence_names = [], [], []
         self.cumulative = []
@@ -117,14 +140,67 @@ class RadarClipDataset(Dataset):
                 if handle is not None:
                     handle.close()
 
+        # Training-only budget augmentation: every clip keeps its default
+        # variant, and lower-budget variants become additional samples. The
+        # tier label stays the default assignment; budget, target, mask and
+        # decoder conditioning follow the variant.
+        self.default_tiers, self.default_budgets = [], []
+        for counts in self.clip_counts:
+            tier, budget = self.policy.assign(counts)
+            self.default_tiers.append(tier)
+            self.default_budgets.append(budget)
+        self.sample_budgets = list(self.default_budgets)
+        if self.budget_aug:
+            self._expand_budget_variants()
+
+    def _expand_budget_variants(self):
+        starts, counts, names = [], [], []
+        tiers, defaults, budgets = [], [], []
+        sample_offsets = [0]
+        for start, clip_counts, name, tier, budget in zip(
+                self.starts, self.clip_counts, self.sequence_names,
+                self.default_tiers, self.default_budgets):
+            starts.append(start)
+            counts.append(clip_counts)
+            names.append(name)
+            tiers.append(tier)
+            defaults.append(budget)
+            budgets.append(budget)
+            for source, target, fraction in self.budget_aug:
+                if source != budget or not _budget_variant_selected(
+                        self.seed, name, start, source, target, fraction):
+                    continue
+                starts.append(start)
+                counts.append(clip_counts)
+                names.append(name)
+                tiers.append(tier)
+                defaults.append(budget)
+                budgets.append(target)
+            sample_offsets.append(len(starts))
+        self.starts, self.clip_counts, self.sequence_names = starts, counts, names
+        self.default_tiers, self.default_budgets, self.sample_budgets = tiers, defaults, budgets
+        self.cumulative = [sample_offsets[end] for end in self.cumulative]
+
+    def budget_distribution(self):
+        values, counts = np.unique(np.asarray(self.sample_budgets, dtype=np.int64), return_counts=True)
+        return {int(value): int(count) for value, count in zip(values, counts)}
+
     def __len__(self):
-        return len(self.starts)
+        return len(self.sample_budgets)
 
     def __getitem__(self, index):
+        return self.clip_at_budget(index)
+
+    def clip_at_budget(self, index, budget=None):
+        """Resample the same raw clip at a configured budget for paired evaluation."""
+        budget = self.sample_budgets[index] if budget is None else budget
+        if budget not in self.policy.levels:
+            raise ValueError('budget must be a configured count level')
+        budget = int(budget)
         start = self.starts[index]
         items = [self.base[start+i] for i in range(self.frames)]
         raw_counts = np.asarray([int(x['counts']) for x in items])
-        tier, budget = self.policy.assign(raw_counts)
+        tier = self.default_tiers[index]
         keys = ('features', 'center', *MODEL_CONDITION_KEYS)
         clip = {k: torch.stack([x[k] for x in items]) for k in keys if k in items[0]}
         clip.update(sequence=items[0]['sequence'],

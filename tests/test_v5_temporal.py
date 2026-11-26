@@ -5,7 +5,8 @@ import numpy as np
 import pytest
 import torch
 
-from radar_diffusion.count_tiers import TierPolicy, canonical_indices, allocation_metrics
+from radar_diffusion.count_tiers import (TierPolicy, canonical_indices, allocation_metrics,
+                                         format_budget_aug, parse_budget_aug)
 from radar_diffusion.data_v5 import RadarClipDataset, collate_clips
 from radar_diffusion.model_v5 import ModelConfigV5, TemporalGeneratorV5
 from radar_diffusion.train import create_model, load_model_checkpoint
@@ -43,6 +44,20 @@ def test_tier_policy_actual_budgets_and_allocation_metrics():
     assert stats['accuracy'] == 1 and stats['probability_mass_tv'] < 1e-8
     assert stats['nll'] < 1e-7 and stats['brier'] < 1e-10
     assert not any('mae' in key.lower() for key in stats)
+
+
+def test_budget_aug_spec_is_canonical_and_rejects_invalid():
+    assert parse_budget_aug(None, (2, 4, 8)) == ()
+    pairs = parse_budget_aug('8:4, 4:2:0.5', (2, 4, 8))
+    assert pairs == ((4, 2, 0.5), (8, 4, 1.0))
+    assert format_budget_aug(pairs) == '4:2:0.5,8:4'
+    for fraction in (0.123456789, 0.99999999):
+        pairs = ((8, 4, fraction),)
+        assert parse_budget_aug(format_budget_aug(pairs), (2, 4, 8)) == pairs
+    assert format_budget_aug(()) is None
+    for spec in ('4', '4:2:0', '4:2:1.5', '4:4', '2:4', '4:3', '4:2,4:2'):
+        with pytest.raises(ValueError):
+            parse_budget_aug(spec, (2, 4, 8))
 
 
 def test_resampling_retains_rows_mass_and_velocity_without_new_xyz():
@@ -173,6 +188,64 @@ def test_clips_never_cross_missing_frames_padding_source_rows_and_empty(tmp_path
     batch = collate_clips([ds[0], ds[1]])
     assert torch.equal(batch['mask'].sum(-1), batch['counts'])
     assert (batch['source_rows'][~batch['mask']] == -1).all()
+
+
+def write_budget_frame_cache(root):
+    root.mkdir()
+    counts = np.array([0, 1, 2, 0, 3, 8, 2, 0])
+    attributes = np.arange(counts.sum()*4, dtype=np.float32).reshape(-1, 4)*.01
+    np.savez(root/'a.npz', centers=np.arange(1, 7),
+        offsets=np.r_[0, counts.cumsum()], attributes=attributes, translations=np.zeros((8, 3), np.float32),
+        features=np.zeros((8, 2), np.float32), timestamps=np.arange(8)*.1, frame_indices=np.arange(8))
+    index = dict(window=3, normalization=dict(feature_mean=[0, 0], feature_scale=[1, 1], xyz_scale=1),
+        splits=dict(train=['a'], val=['a']), sequences=dict(a=dict(samples=6, file='a.npz')))
+    (root/'index.json').write_text(json.dumps(index), encoding='utf-8')
+
+
+def test_budget_aug_expands_lower_budget_samples_and_keeps_tier(tmp_path):
+    root = tmp_path/'cache'
+    write_budget_frame_cache(root)
+    policy = TierPolicy((2, 4, 8), boundaries=(2, 5))
+    base = RadarClipDataset(root, frames=3, stride=3, policy=policy, preload=True)
+    assert base.sample_budgets == [2, 4]
+    aug = RadarClipDataset(root, frames=3, stride=3, policy=policy, preload=True,
+                           budget_aug=((4, 2, 1.),))
+    assert len(aug) == 3 and aug.sample_budgets == [2, 4, 2]
+    assert aug.cumulative == [3]
+    assert aug.budget_distribution() == {2: 2, 4: 1}
+    assert aug[1]['budget'].item() == 4 and aug[1]['tier'].item() == 1
+    assert aug[2]['budget'].item() == 2 and aug[2]['tier'].item() == 1
+    assert aug[2]['points'].shape == (3, 2, 3)
+    assert aug[2]['counts'].tolist() == [2, 2, 2]
+    assert aug[2]['mask'].sum(-1).tolist() == [2, 2, 2]
+    forced = base.clip_at_budget(1, 2)
+    torch.testing.assert_close(forced['points'], aug[2]['points'])
+    assert forced['tier'].item() == 1
+    assert aug[0]['counts'].tolist() == [2, 2, 0] and not aug[0]['mask'][2].any()
+    for frame, base_index in enumerate((3, 4, 5)):
+        torch.testing.assert_close(aug[2]['points'][frame],
+                                   aug.base[base_index]['points'][aug[2]['source_rows'][frame]])
+        torch.testing.assert_close(aug[1]['points'][frame],
+                                   aug.base[base_index]['points'][aug[1]['source_rows'][frame]])
+    batch = collate_clips([aug[1], aug[2]])
+    assert batch['budget'].tolist() == [4, 2]
+    assert batch['points'].shape == (2, 3, 4, 3)
+    assert batch['mask'][1].sum(-1).tolist() == [2, 2, 2]
+    assert batch['mask'][1, :, 2:].sum() == 0
+    repeat = RadarClipDataset(root, frames=3, stride=3, policy=policy, preload=True,
+                              budget_aug=((4, 2, 1.),))
+    assert repeat.starts == aug.starts and repeat.sample_budgets == aug.sample_budgets
+    half = RadarClipDataset(root, frames=3, stride=3, policy=policy, preload=True,
+                            budget_aug=((4, 2, .5),))
+    assert half.sample_budgets[:2] == [2, 4]
+    with pytest.raises(ValueError, match='lower'):
+        RadarClipDataset(root, frames=3, stride=3, policy=policy, budget_aug=((2, 4, 1.),))
+    with pytest.raises(ValueError, match='duplicate'):
+        RadarClipDataset(root, frames=3, stride=3, policy=policy,
+                         budget_aug=((4, 2, 1.), (4, 2, .5)))
+    with pytest.raises(ValueError, match='only supported for training'):
+        RadarClipDataset(root, 'val', frames=3, stride=3, policy=policy,
+                         budget_aug=((4, 2, 1.),))
 
 
 def test_temporal_metrics_detect_error_and_report_empty_pairs():

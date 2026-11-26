@@ -117,6 +117,7 @@ def test_train_vqvae2_resume_and_report(fixture, tmp_path, coarse_weight):
     assert checkpoint['model_state_dict']['top_book.updates'] == 1
     assert (output / 'best_reconstruction.pt').is_file()
     # A checkpoint saved before the opt-in feature must still resume baseline training.
+    del checkpoint['identity']['data']['budget_aug']
     for field in ('limb_region_queries', 'limb_region_layout', 'limb_region_radius_m', 'limb_region_weight'):
         del checkpoint['identity']['model'][field]
     if coarse_weight == 0:
@@ -129,6 +130,8 @@ def test_train_vqvae2_resume_and_report(fixture, tmp_path, coarse_weight):
     torch.save(checkpoint, last)
     with pytest.raises(ValueError, match='same codec'):
         train([*common, '--steps', '2', '--resume', str(last), '--coarse-weight', '.3'])
+    with pytest.raises(ValueError, match='same codec'):
+        train([*common, '--steps', '2', '--resume', str(last), '--budget-aug', '4:2'])
     train([*common, '--steps', '2', '--resume', str(last)])
     checkpoint = load_checkpoint_file(last)
     assert checkpoint['step'] == checkpoint['optimizer_steps'] == 2
@@ -190,6 +193,66 @@ def test_region_layout_defaults_and_legacy_checkpoint_identity():
     for weight in (-1., float('nan'), float('inf')):
         with pytest.raises(ValueError, match='loss weights'):
             RadarVQVAEConfig(**(old_model | {'coarse_weight': weight}))
+
+
+def test_train_vqvae2_budget_aug_smoke(fixture, tmp_path):
+    geometry, physics, cache = fixture
+    prepare_training_cache(geometry, physics, cache)
+    output = tmp_path/'aug'
+    train(['--cache', str(cache), '--output', str(output), '--device', 'cpu',
+           '--eval-every', '100', '--save-every', '100', '--epochs', '1',
+           '--batch-size', '2', '--validation-clips', '1', '--clip-frames', '3',
+           '--context-frames', '6', '--count-levels', '1', '2', '4',
+           '--tier-boundaries', '0.5', '1.5',
+           '--coarse-points', '4', '--width', '12', '--heads', '3',
+           '--point-width', '12', '--point-groups', '3', '--point-depths', '1', '1', '1',
+           '--top-slots', '2', '--bottom-slots', '4', '--latent-dim', '8',
+           '--top-codes', '8', '--bottom-codes', '16',
+           '--lr-schedule', 'constant', '--warmup-steps', '0', '--min-lr', '0',
+           '--budget-aug', '4:2:1,4:1:1'])
+    checkpoint = load_checkpoint_file(output/'last.pt')
+    assert checkpoint['identity']['data']['budget_aug'] == '4:1,4:2'
+    info = json.loads((output/'config.json').read_text(encoding='utf-8'))
+    assert info['training_budget_aug'] == '4:1,4:2'
+    counts = info['training_budget_counts']
+    assert counts['1'] == counts['2'] == counts['4'] > 0
+    assert sum(counts.values()) == info['training_clips']
+    assert info['training_budget_variant_clips'] == counts['1'] + counts['2']
+    assert checkpoint['step'] == checkpoint['optimizer_steps'] == (info['training_clips'] + 1) // 2
+
+    report_path = output/'paired.json'
+    evaluate(['--cache', str(cache), '--checkpoint', str(output/'last.pt'), '--device', 'cpu',
+              '--output', str(report_path), '--max-clips', '1', '--budget-pair', '4:1'])
+    report = json.loads(report_path.read_text(encoding='utf-8'))
+    pair = report['budget_pair']
+    assert (pair['source_budget'], pair['target_budget']) == (4, 1)
+    assert report['count_vs_raw'] == dict(reconstruction_mean=4., raw_mean=2., mae=2.)
+    same, cross = pair['target_latent'], pair['nominal_latent']
+    assert same['clips'] == cross['clips'] == report['clips'] == 1
+    assert same['count_vs_raw'] == cross['count_vs_raw'] == dict(reconstruction_mean=1., raw_mean=2., mae=1.)
+    assert same['spatial']['canonical_vs_raw'] == cross['spatial']['canonical_vs_raw']
+    assert cross['spatial']['reconstruction_vs_raw']['overall']['f1_10cm']['mean'] is not None
+
+
+def test_budget_aug_config_defaults_and_legacy_identity():
+    index = dict(feature_dim=2, window=15, normalization=dict(xyz_scale=1.))
+    cli = ['--cache', 'cache', '--output', 'output', '--steps', '1',
+           '--budget-aug', '64:32:0.5,128:64']
+    config, data = _configuration(_arguments(cli), index, None)
+    assert data['budget_aug'] == '64:32:0.5,128:64'
+    assert data['batch_size'] == 2
+    previous = dict(identity=dict(model=asdict(config), data=dict(data)))
+    _, saved = _configuration(
+        _arguments(['--cache', 'cache', '--output', 'output', '--steps', '1']), index, previous)
+    assert saved['budget_aug'] == data['budget_aug']
+    legacy = dict(identity=dict(model=asdict(config),
+                                data={k: v for k, v in data.items() if k != 'budget_aug'}))
+    _, legacy_data = _configuration(
+        _arguments(['--cache', 'cache', '--output', 'output', '--steps', '1']), index, legacy)
+    assert legacy_data['budget_aug'] is None
+    with pytest.raises(ValueError):
+        _configuration(_arguments(['--cache', 'cache', '--output', 'output', '--steps', '1',
+                                   '--budget-aug', '32:64']), index, None)
 
 
 def test_coarse_loss_uses_all_gt_returns_independently_of_folding():

@@ -70,6 +70,44 @@ def canonical_indices(world_points, budget, seed, voxel_m=.1):
     return result[rng.permutation(len(result))]
 
 
+def parse_budget_aug(spec, levels):
+    """Parse 'from:to[:fraction],...' into lower-budget variant pairs."""
+    allowed = tuple(int(x) for x in levels)
+    if len(set(allowed)) != len(allowed):
+        raise ValueError('count levels must be unique')
+    if spec is None or not str(spec).strip():
+        return ()
+    pairs, seen = [], set()
+    for item in str(spec).split(','):
+        parts = item.strip().split(':')
+        if len(parts) not in (2, 3):
+            raise ValueError(f'invalid budget augmentation item {item!r}')
+        try:
+            source, target = int(parts[0]), int(parts[1])
+            fraction = float(parts[2]) if len(parts) == 3 else 1.
+        except ValueError as error:
+            raise ValueError(f'invalid budget augmentation item {item!r}') from error
+        if source not in allowed or target not in allowed:
+            raise ValueError('budget augmentation levels must be configured count levels')
+        if target >= source:
+            raise ValueError('budget augmentation must lower the budget')
+        if not 0 < fraction <= 1:
+            raise ValueError('budget augmentation fraction must be in (0, 1]')
+        if (source, target) in seen:
+            raise ValueError('duplicate budget augmentation pair')
+        seen.add((source, target))
+        pairs.append((source, target, fraction))
+    return tuple(sorted(pairs))
+
+
+def format_budget_aug(pairs):
+    """Canonical JSON-safe spec for the data manifest identity."""
+    if not pairs:
+        return None
+    return ','.join(f'{source}:{target}' if fraction == 1 else f'{source}:{target}:{fraction!r}'
+                    for source, target, fraction in sorted(pairs))
+
+
 def allocation_metrics(logits, targets, valid, sampled=None):
     """Clip tier decisions, not MAE against unquantized radar cardinality."""
     probabilities = logits.detach().double().softmax(-1).cpu()

@@ -12,6 +12,7 @@ from torch.nn.parallel import DistributedDataParallel
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
+from .count_tiers import format_budget_aug, parse_budget_aug
 from .data_v5 import collate_clips
 from .evaluate_v5 import cohort_indices, to_device
 from .evaluate_vqvae2 import PROTOCOL, codec_dataset, evaluate_reconstruction
@@ -67,6 +68,9 @@ def _arguments(argv):
                         help='New runs: whole9_v2; resume preserves the saved layout')
     parser.add_argument('--coarse-weight', type=float,
                         help='Squared Chamfer weight for contributing coarse centers vs all valid GT points; new runs: 0.1, 0 disables')
+    parser.add_argument('--budget-aug', type=str, default=None,
+                        help="Training-only lower-budget variants 'from:to[:fraction],...', "
+                             "e.g. '256:128:0.5,256:64:0.1,128:64:0.25,64:32:0.25'")
     for name in ('code_decay', 'commitment_weight', 'centroid_weight', 'density_weight', 'local_radius_m',
                  'density_bandwidth_m', 'limb_region_radius_m', 'limb_region_weight'):
         parser.add_argument('--' + name.replace('_', '-'), type=float)
@@ -95,6 +99,8 @@ def _configuration(args, index, previous):
     if previous is None and config.limb_region_queries:
         options = options | {'batch_size': 8}
     settings = options | {name: value for name in RUN_DEFAULTS if (value := getattr(args, name)) is not None}
+    spec = settings.get('budget_aug') if args.budget_aug is None else args.budget_aug
+    settings['budget_aug'] = format_budget_aug(parse_budget_aug(spec, config.count_levels))
     if (min(settings['stride'], settings['memory_sequences'], settings['batch_size'],
             settings['validation_clips']) < 1 or settings['num_workers'] < 0
             or not isfinite(settings['lr']) or settings['lr'] <= 0):
@@ -140,13 +146,16 @@ def train(args, distributed):
         # Resolve old regional checkpoints to their original split-bone layout.
         saved_model = asdict(RadarVQVAEConfig.from_checkpoint(saved_identity['model']))
         saved_data = LEGACY_LR_DEFAULTS | saved_identity['data']
+        saved_data['budget_aug'] = format_budget_aug(parse_budget_aug(
+            saved_data.get('budget_aug'), saved_model['count_levels']))
         if (saved_identity | {'model': saved_model, 'data': saved_data}) != identity:
             raise ValueError('resume requires the same codec, cache, data settings and world size')
         if data['lr_plateau'] and previous.get('lr_validation_interval') != args.eval_every:
             raise ValueError('plateau resume requires the original validation interval')
     _check_output(args.output, args.resume, rank)
     dataset_options = {key: data[key] for key in ('seed', 'voxel_m', 'preload', 'memory_sequences')}
-    dataset = codec_dataset(args.cache, 'train', config, stride=data['stride'], **dataset_options)
+    dataset = codec_dataset(args.cache, 'train', config, stride=data['stride'],
+                            budget_aug=data.get('budget_aug'), **dataset_options)
     sampler = FullEpochBatchSampler(len(dataset), data['batch_size'], data['seed'], rank=rank,
                                     world_size=world, distributed=bool(distributed))
     loader = DataLoader(dataset, batch_sampler=sampler, collate_fn=collate_clips,
@@ -179,7 +188,8 @@ def train(args, distributed):
 
     validation, indices = None, None
     if rank == 0:
-        validation = codec_dataset(args.cache, 'val', config, stride=config.clip_frames, **dataset_options)
+        validation = codec_dataset(args.cache, 'val', config, stride=config.clip_frames,
+                                   budget_aug=None, **dataset_options)
         indices = cohort_indices(validation, data['validation_clips'], data['validation_seed'])
     if distributed:
         count = [len(indices) if rank == 0 else None]
@@ -189,12 +199,17 @@ def train(args, distributed):
     if not count[0]:
         raise ValueError('no continuous validation clips')
     if rank == 0:
+        budget_counts = dataset.budget_distribution()
+        variant_clips = sum(budget != default for budget, default in
+                            zip(dataset.sample_budgets, dataset.default_budgets, strict=True))
         info = dict(protocol=PROTOCOL, identity=identity, validation_indices=indices,
                     training_clips=len(dataset), preloaded_bytes_per_rank=dataset.preloaded_bytes,
+                    training_budget_counts=budget_counts, training_budget_variant_clips=variant_clips,
+                    training_budget_aug=data.get('budget_aug'),
                     lr_schedule_steps=target, lr_validation_interval=args.eval_every)
         (args.output / 'config.json').write_text(json.dumps(info, indent=2), encoding='utf-8')
-        print(f'VQ-VAE 2 | train clips {len(dataset)} | val clips {len(indices)} | steps {step} -> {target}',
-              flush=True)
+        print(f'VQ-VAE 2 | train clips {len(dataset)} | val clips {len(indices)} | steps {step} -> {target}'
+              f' | budgets {budget_counts} | lower-budget variants {variant_clips}', flush=True)
 
     with tqdm(total=target, initial=step, desc='VQ-VAE 2 train', unit='step',
               dynamic_ncols=True, mininterval=1., disable=None if rank == 0 else True) as progress:

@@ -29,22 +29,24 @@ def to_device(batch, device):
     return {k: v.to(device) if isinstance(v, torch.Tensor) else v for k, v in batch.items()}
 
 
-def cohort_indices(dataset, limit, seed):
-    """Fixed, sequence-balanced clip cohort; index RNG never reads target clouds."""
+def cohort_indices(dataset, limit, seed, *, candidates=None):
+    """Fixed, sequence-balanced cohort over the supplied candidate indices."""
+    candidates = range(len(dataset)) if candidates is None else candidates
     if limit == 0:
-        return list(range(len(dataset)))
+        return list(candidates)
+    target = min(limit, len(candidates))
     rng = np.random.default_rng(seed)
     groups = defaultdict(list)
-    for i, name in enumerate(dataset.sequence_names):
-        groups[name].append(i)
+    for i in candidates:
+        groups[dataset.sequence_names[i]].append(i)
     groups = {k: list(rng.permutation(v)) for k, v in groups.items()}
     names = list(rng.permutation(sorted(groups)))
     selected = []
-    while len(selected) < min(limit, len(dataset)):
+    while len(selected) < target:
         for name in names:
             if groups[name]:
                 selected.append(int(groups[name].pop()))
-                if len(selected) == min(limit, len(dataset)):
+                if len(selected) == target:
                     break
     return selected
 
