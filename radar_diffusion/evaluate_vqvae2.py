@@ -59,7 +59,7 @@ def evaluate_reconstruction(model, dataset, indices, device, batch_size, *,
     temporal = {name: [] for name in pairs}
     by_budget = defaultdict(list)
     hits = {name: torch.zeros(len(book.embedding), dtype=torch.long)
-            for name, book in (('top', model.top_book), ('bottom', model.bottom_book))}
+            for name, book in (('top', model.top_book), ('bottom', model.bottom_book)) if book is not None}
     loss_sums = defaultdict(float)
     nonempty_frames = 0
     empty_frames = 0
@@ -80,9 +80,9 @@ def evaluate_reconstruction(model, dataset, indices, device, batch_size, *,
             points, mask = result['points'], result['mask']
         else:
             source = to_device(source, device)
-            top, bottom = model.encode_prequant(source)
-            points, mask = model.decode_prequant(top, bottom, device_batch, device_batch['mask'].any(-1),
-                                                 output_size=batch['points'].shape[-2])
+            latent = model.encode_latent(source)
+            points, mask = model.decode_latent(latent, device_batch, device_batch['mask'].any(-1),
+                                               output_size=batch['points'].shape[-2])
         points, mask = points.cpu(), mask.cpu()
         counts = mask.sum(-1)
         reconstructed_count += int(counts.sum())
@@ -109,6 +109,7 @@ def evaluate_reconstruction(model, dataset, indices, device, batch_size, *,
     count_vs_raw = dict(reconstruction_mean=reconstructed_count / frames, raw_mean=raw_count / frames,
                         mae=absolute_count_error / frames) if frames else None
     return dict(protocol=PROTOCOL, clips=len(indices), nonempty_frames=nonempty_frames, empty_frames=empty_frames,
+        latent_mode=model.config.latent_mode,
         reference_distribution_standard=reference_distribution_standard(),
         count_vs_raw=count_vs_raw,
         losses=None if encode_nominal else {
@@ -116,7 +117,8 @@ def evaluate_reconstruction(model, dataset, indices, device, batch_size, *,
         spatial={name: summarize(rows) for name, rows in spatial.items()},
         temporal={name: summarize(rows, temporal=True) for name, rows in temporal.items()},
         reconstruction_by_budget={str(budget): summarize(rows) for budget, rows in sorted(by_budget.items())},
-        codebooks=None if encode_nominal else {name: _codebook_metrics(counts) for name, counts in hits.items()})
+        codebooks={name: _codebook_metrics(counts) for name, counts in hits.items()}
+        if hits and not encode_nominal else None)
 
 
 def main(argv=None):
@@ -139,7 +141,7 @@ def main(argv=None):
     index = json.loads((args.cache / 'index.json').read_text(encoding='utf-8'))
     if (checkpoint.get('protocol') != PROTOCOL
             or checkpoint['identity']['cache_fingerprint'] != cache_manifest(args.cache, index)['fingerprint']):
-        raise ValueError('checkpoint must be a VQ-VAE 2 run from the same cache')
+        raise ValueError('checkpoint must be a Stage A codec run from the same cache')
     device = resolve_device(args.device)
     config = RadarVQVAEConfig.from_checkpoint(checkpoint['identity']['model'])
     model = RadarVQVAE2(config).to(device)

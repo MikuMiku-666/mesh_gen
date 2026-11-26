@@ -1,4 +1,4 @@
-"""Stage A radar codec with two EMA codebooks and a folding point decoder."""
+"""Stage A radar codecs with discrete or continuous latents and a folding point decoder."""
 
 from dataclasses import dataclass
 from math import isfinite
@@ -23,6 +23,7 @@ LIMB_REGION_QUERIES = len(LIMB_BONES)
 LEGACY_LIMB_BONES = ((16, 18), (18, 20), (20, 22), (1, 4), (4, 7), (7, 10),
                      (17, 19), (19, 21), (21, 23), (2, 5), (5, 8), (8, 11))
 LIMB_REGION_LAYOUTS = ('whole9_v2', 'split12_v1')
+LATENT_MODES = ('vq', 'continuous_tokens', 'continuous_vector')
 
 
 def _segment_distance_squared(points, segments):
@@ -69,6 +70,8 @@ class RadarVQVAEConfig:
     limb_region_layout: str = 'whole9_v2'
     limb_region_radius_m: float = .15
     limb_region_weight: float = .25
+    latent_mode: str = 'vq'
+    vector_dim: int = 1024
 
     def __post_init__(self):
         policy = TierPolicy(self.count_levels, self.tier_boundaries)
@@ -79,7 +82,7 @@ class RadarVQVAEConfig:
         sizes = (self.feature_dim, self.window, self.clip_frames, self.width, self.heads,
                  self.point_width, self.point_groups, *self.point_depths, self.neighbours,
                  self.top_slots, self.bottom_slots, self.coarse_points, self.latent_dim,
-                 self.top_codes, self.bottom_codes, self.dead_code_steps)
+                 self.top_codes, self.bottom_codes, self.dead_code_steps, self.vector_dim)
         if any(type(value) is not int or value < 1 for value in sizes):
             raise ValueError('codec sizes must be positive integers')
         if self.width % self.heads or self.point_width % self.point_groups:
@@ -99,6 +102,8 @@ class RadarVQVAEConfig:
             raise ValueError('invalid codebook decay or loss weights')
         if self.limb_region_layout not in LIMB_REGION_LAYOUTS:
             raise ValueError('unknown limb region layout')
+        if self.latent_mode not in LATENT_MODES:
+            raise ValueError('unknown codec latent mode')
         if self.limb_region_queries and self.coarse_points != 32:
             raise ValueError('limb region queries require 32 coarse slots (whole9_v2: 9 regional and 23 free)')
         if not isfinite(self.limb_region_weight) or self.limb_region_weight <= 0:
@@ -248,13 +253,18 @@ class RadarVQVAE2(nn.Module):
         self.bottom_tokens = nn.Linear(3 + c.point_width, c.width)
         self.top_readout = _QueryReadout(c.top_slots, c.width, c.heads)
         self.bottom_readout = _QueryReadout(c.bottom_slots, c.width, c.heads)
-        self.top_projection = nn.Linear(c.width, c.latent_dim)
-        self.bottom_projection = nn.Linear(c.width, c.latent_dim)
-        self.top_book = EMACodebook(c.top_codes, c.latent_dim, c.code_decay, c.dead_code_steps)
-        self.bottom_book = EMACodebook(c.bottom_codes, c.latent_dim, c.code_decay, c.dead_code_steps)
+        vector_dim = c.vector_dim if c.latent_mode == 'continuous_vector' else None
+        self.top_projection = nn.Linear(c.width, c.latent_dim) if vector_dim is None else nn.Identity()
+        self.bottom_projection = nn.Linear(c.width, c.latent_dim) if vector_dim is None else nn.Identity()
+        self.to_vector = (None if vector_dim is None else
+                          nn.Linear((c.top_slots + c.bottom_slots) * c.width, vector_dim, bias=False))
+        self.top_book = (EMACodebook(c.top_codes, c.latent_dim, c.code_decay, c.dead_code_steps)
+                         if c.latent_mode == 'vq' else None)
+        self.bottom_book = (EMACodebook(c.bottom_codes, c.latent_dim, c.code_decay, c.dead_code_steps)
+                            if c.latent_mode == 'vq' else None)
         self.condition = _ConditionTokens(c)
         if c.top_context:
-            self.top_context_projection = nn.Linear(c.latent_dim, c.width)
+            self.top_context_projection = nn.Linear(c.latent_dim if vector_dim is None else c.width, c.width)
             self.top_context_slots = nn.Parameter(torch.randn(c.top_slots, c.width) * .02)
             self.top_context_readout = _QueryReadout(c.bottom_slots, c.width, c.heads)
             self.bottom_fusion = nn.Linear(2 * c.width, c.width)
@@ -264,7 +274,7 @@ class RadarVQVAE2(nn.Module):
         self.decoder = RadarFoldingDecoder(latent_dim=c.latent_dim, top_slots=c.top_slots,
             bottom_slots=c.bottom_slots, condition_dim=c.width, count_levels=c.count_levels,
             width=c.width, heads=c.heads, coarse_points=c.coarse_points,
-            region_queries=region_queries if c.limb_region_queries else 0)
+            region_queries=region_queries if c.limb_region_queries else 0, vector_dim=vector_dim)
         if c.limb_region_queries:
             self.register_buffer('limb_bones', torch.tensor(bones), persistent=False)
 
@@ -299,7 +309,7 @@ class RadarVQVAE2(nn.Module):
         batch, frames = presence.shape
         h_top = self.top_projection(top).unflatten(0, (batch, frames))
         h_top = h_top.masked_fill(~presence[..., None, None], 0)
-        z_top, i_top = self.top_book(h_top, presence)
+        z_top, i_top = self.top_book(h_top, presence) if self.top_book is not None else (h_top, None)
 
         xyz, features, valid = levels[self.config.bottom_stage - 1]
         bottom = self.bottom_readout(self.bottom_tokens(torch.cat((xyz, features), -1)), valid)
@@ -311,20 +321,42 @@ class RadarVQVAE2(nn.Module):
         h_bottom = h_bottom.masked_fill(~presence[..., None, None], 0)
         return h_top, h_bottom, z_top, i_top
 
-    def encode_prequant(self, batch):
-        """Export the two continuous inputs to the quantizers, without updating EMA."""
+    def _frame_vector(self, top, bottom):
+        return self.to_vector(torch.cat((top.flatten(-2), bottom.flatten(-2)), dim=-1))
+
+    def encode_latent(self, batch):
+        """Export a per-frame vector or a pair of top/bottom features before any decoder quantization."""
         presence = batch['mask'].any(-1)
         h_top, h_bottom, _, _ = self._encode(batch['points'], batch['mask'], presence, self.condition(batch))
-        return h_top, h_bottom
+        return (h_top, h_bottom) if self.to_vector is None else self._frame_vector(h_top, h_bottom)
 
-    def decode_prequant(self, h_top, h_bottom, batch, presence, *, output_size=None):
-        """Quantize externally generated latents and decode using available conditions."""
-        z_top, _ = self.top_book(h_top, presence)
-        z_bottom, _ = self.bottom_book(h_bottom, presence)
+    def decode_latent(self, latent, batch, presence, *, output_size=None):
+        """Decode external latents using conditions, budget and presence."""
+        if self.to_vector is not None:
+            if not isinstance(latent, torch.Tensor):
+                raise ValueError('continuous_vector expects a single latent tensor [B,F,vector_dim]')
+            z_top, z_bottom = latent, None
+        else:
+            if not isinstance(latent, tuple) or len(latent) != 2:
+                raise ValueError('token decoding expects a pair of top and bottom tensors')
+            z_top, z_bottom = latent
+            if self.top_book is not None:
+                z_top, _ = self.top_book(z_top, presence)
+                z_bottom, _ = self.bottom_book(z_bottom, presence)
         conditions = self.condition(batch)
         _, region_bias = self._limb_regions(batch, conditions)
         return self.decoder(z_top, z_bottom, batch['budget'], presence,
                             condition=conditions, output_size=output_size, region_bias=region_bias)
+
+    def encode_prequant(self, batch):
+        """Export the two-level features without updating the codebooks."""
+        if self.to_vector is not None:
+            raise ValueError('use encode_latent for continuous_vector')
+        return self.encode_latent(batch)
+
+    def decode_prequant(self, h_top, h_bottom, batch, presence, *, output_size=None):
+        """Decode external two-level features, quantizing for VQ checkpoints."""
+        return self.decode_latent((h_top, h_bottom), batch, presence, output_size=output_size)
 
     def forward(self, batch):
         points, mask = batch['points'], batch['mask']
@@ -332,7 +364,12 @@ class RadarVQVAE2(nn.Module):
         presence = counts > 0
         conditions = self.condition(batch)
         h_top, h_bottom, z_top, i_top = self._encode(points, mask, presence, conditions)
-        z_bottom, i_bottom = self.bottom_book(h_bottom, presence)
+        if self.bottom_book is not None:
+            z_bottom, i_bottom = self.bottom_book(h_bottom, presence)
+        elif self.to_vector is not None:
+            z_top, z_bottom = self._frame_vector(h_top, h_bottom), None
+        else:
+            z_bottom = h_bottom
         regions, region_bias = self._limb_regions(batch, conditions)
         reconstructed, output_mask, region_details, coarse_details = self.decoder(
             z_top, z_bottom, batch['budget'], presence, condition=conditions,
@@ -343,23 +380,25 @@ class RadarVQVAE2(nn.Module):
             raise ValueError('each nonempty input frame must match its V5 clip budget')
         losses = self._reconstruction_losses(reconstructed, output_mask, points, mask, presence,
                                              batch['surface_features'][..., :3])
-        for name, hidden, quantized in (('top', h_top, z_top), ('bottom', h_bottom, z_bottom)):
-            error = (hidden.float() - quantized.detach().float()).square().mean((-1, -2))
-            losses[f'commit_{name}'] = error.sum() / presence.sum().clamp_min(1)
         c = self.config
         losses['reconstruction'] = (losses['chamfer'] + c.centroid_weight * losses['centroid']
                                     + c.density_weight * losses['density'])
-        losses['loss'] = losses['reconstruction'] + c.commitment_weight * (
-            losses['commit_top'] + losses['commit_bottom'])
+        losses['loss'] = losses['reconstruction']
+        if self.top_book is not None:
+            for name, hidden, quantized in (('top', h_top, z_top), ('bottom', h_bottom, z_bottom)):
+                error = (hidden.float() - quantized.detach().float()).square().mean((-1, -2))
+                losses[f'commit_{name}'] = error.sum() / presence.sum().clamp_min(1)
+            losses['loss'] = losses['loss'] + c.commitment_weight * (losses['commit_top'] + losses['commit_bottom'])
         losses['coarse_chamfer'] = coarse_points.sum() * 0
         if c.coarse_weight and bool(presence.any()):
             losses['coarse_chamfer'] = batched_squared_chamfer(
                 coarse_points[presence].float(), points[presence].detach().float().masked_fill(~mask[presence][..., None], 0),
                 coarse_mask[presence], mask[presence]).mean()
         losses['loss'] = losses['loss'] + c.coarse_weight * losses['coarse_chamfer']
-        result = dict(points=reconstructed, mask=output_mask, h_top=h_top, h_bottom=h_bottom,
-                      i_top=i_top, i_bottom=i_bottom, losses=losses,
+        result = dict(points=reconstructed, mask=output_mask, losses=losses,
                       coarse_points=coarse_points, coarse_mask=coarse_mask)
+        if self.top_book is not None:
+            result.update(h_top=h_top, h_bottom=h_bottom, i_top=i_top, i_bottom=i_bottom)
         if region_details is not None:
             regional = self._limb_losses(region_details, regions, points, mask, presence)
             losses.update(regional)
@@ -421,7 +460,7 @@ class RadarVQVAE2(nn.Module):
 
     def update_codebooks(self, output):
         """Call on every rank after the optimizer step. Evaluation never mutates codes."""
-        if not self.training:
+        if not self.training or self.top_book is None:
             return
         self.top_book.update(output['h_top'], output['i_top'])
         self.bottom_book.update(output['h_bottom'], output['i_bottom'])

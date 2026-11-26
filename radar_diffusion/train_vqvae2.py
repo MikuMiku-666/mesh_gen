@@ -1,4 +1,4 @@
-"""Train the stage A radar VQ-VAE 2 reconstruction codec on V5 clips."""
+"""Train a Stage A radar codec on V5 clips."""
 
 import argparse
 from dataclasses import asdict
@@ -19,7 +19,7 @@ from .evaluate_vqvae2 import PROTOCOL, codec_dataset, evaluate_reconstruction
 from .sampling import FullEpochBatchSampler
 from .train import (_atomic_torch_save, _init_distributed, _restore_rng, _rng_snapshot,
                     _write_json_line, cache_manifest, load_checkpoint_file, resolve_device, seed_everything)
-from .vqvae2 import LIMB_REGION_LAYOUTS, RadarVQVAE2, RadarVQVAEConfig
+from .vqvae2 import LATENT_MODES, LIMB_REGION_LAYOUTS, RadarVQVAE2, RadarVQVAEConfig
 from .vqvae2_lr import CodecLRScheduler, LEGACY_LR_DEFAULTS, LR_DEFAULTS, validate_lr_settings
 
 
@@ -52,6 +52,10 @@ def _arguments(argv):
                         help='New runs: cosine; resume keeps the saved policy')
     parser.add_argument('--lr-plateau', action=argparse.BooleanOptionalAction, default=None,
                         help='Also reduce LR on validation reconstruction plateaus (new runs: off)')
+    parser.add_argument('--latent-mode', choices=LATENT_MODES,
+                        help='New runs: vq; resume keeps the saved mode')
+    parser.add_argument('--vector-dim', type=int,
+                        help='Features per frame in continuous_vector mode (default: 1024)')
     for name in ('clip_frames', 'context_frames', 'width', 'heads', 'point_width', 'point_groups',
                  'neighbours', 'top_slots', 'bottom_slots', 'coarse_points', 'latent_dim', 'top_codes',
                  'bottom_codes', 'dead_code_steps'):
@@ -198,6 +202,11 @@ def train(args, distributed):
         count = [len(indices)]
     if not count[0]:
         raise ValueError('no continuous validation clips')
+    label = {
+        'vq': 'VQ-VAE 2',
+        'continuous_tokens': 'Continuous tokens',
+        'continuous_vector': f'Continuous vector {config.vector_dim}',
+    }[config.latent_mode]
     if rank == 0:
         budget_counts = dataset.budget_distribution()
         variant_clips = sum(budget != default for budget, default in
@@ -208,10 +217,10 @@ def train(args, distributed):
                     training_budget_aug=data.get('budget_aug'),
                     lr_schedule_steps=target, lr_validation_interval=args.eval_every)
         (args.output / 'config.json').write_text(json.dumps(info, indent=2), encoding='utf-8')
-        print(f'VQ-VAE 2 | train clips {len(dataset)} | val clips {len(indices)} | steps {step} -> {target}'
+        print(f'{label} | train clips {len(dataset)} | val clips {len(indices)} | steps {step} -> {target}'
               f' | budgets {budget_counts} | lower-budget variants {variant_clips}', flush=True)
 
-    with tqdm(total=target, initial=step, desc='VQ-VAE 2 train', unit='step',
+    with tqdm(total=target, initial=step, desc=f'{label} train', unit='step',
               dynamic_ncols=True, mininterval=1., disable=None if rank == 0 else True) as progress:
         while step < target:
             for raw_batch in loader:
@@ -249,16 +258,18 @@ def train(args, distributed):
                                 epoch=sampler.epoch, nonempty_frames=total_present,
                                 lr=optimizer.param_groups[0]['lr'], **logged))
                         reconstruction = logged.get('reconstruction')
+                        coarse = logged.get('coarse_chamfer')
                         progress.set_postfix(recon=f'{reconstruction:.4f}' if reconstruction is not None else '-',
+                                             coarse=f'{coarse:.4f}' if coarse is not None else '-',
                                              lr=f"{optimizer.param_groups[0]['lr']:.2e}", refresh=False)
                 progress.update(1)
                 evaluate = step % args.eval_every == 0 or step == target
                 save = evaluate or step % args.save_every == 0
                 names = ['last.pt']
                 if evaluate and rank == 0:
-                    progress.set_description_str('VQ-VAE 2 validate')
+                    progress.set_description_str(f'{label} validate')
                     report = evaluate_reconstruction(codec, validation, indices, device, data['batch_size'])
-                    progress.set_description_str('VQ-VAE 2 train', refresh=False)
+                    progress.set_description_str(f'{label} train', refresh=False)
                     codec.train()
                     report.update(step=step, split='val', cohort_indices=indices, cohort_seed=data['validation_seed'])
                     reduced = lr_scheduler.observe(report['losses']['reconstruction'], optimizer_steps)

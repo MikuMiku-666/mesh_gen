@@ -1,4 +1,4 @@
-"""Decode two levels of radar latents with learned coarse points and folding."""
+"""Decode radar latents with learned coarse points and folding."""
 
 from math import isqrt
 
@@ -41,6 +41,7 @@ class RadarFoldingDecoder(nn.Module):
         heads: int = 6,
         coarse_points: int = 32,
         region_queries: int = 0,
+        vector_dim: int | None = None,
     ):
         super().__init__()
         sizes = (latent_dim, top_slots, bottom_slots, width, heads, coarse_points)
@@ -48,6 +49,8 @@ class RadarFoldingDecoder(nn.Module):
             raise ValueError('sizes must be positive integers and width must be divisible by heads')
         if condition_dim is not None and (type(condition_dim) is not int or condition_dim < 1):
             raise ValueError('condition_dim must be a positive integer when configured')
+        if vector_dim is not None and (type(vector_dim) is not int or vector_dim < 1 or condition_dim is None):
+            raise ValueError('vector latents require a positive vector_dim and encoded conditions')
 
         self.count_levels = TierPolicy(count_levels).levels
         if type(region_queries) is not int or not 0 <= region_queries < coarse_points:
@@ -60,12 +63,18 @@ class RadarFoldingDecoder(nn.Module):
         self.bottom_slots = bottom_slots
         self.condition_dim = condition_dim
         self.max_points = self.count_levels[-1]
-        self.top_projection = nn.Linear(latent_dim, width)
-        self.bottom_projection = nn.Linear(latent_dim, width)
+        self.vector_dim = vector_dim
+        if vector_dim is None:
+            self.top_projection = nn.Linear(latent_dim, width)
+            self.bottom_projection = nn.Linear(latent_dim, width)
+        else:
+            self.vector_queries = nn.Linear(vector_dim, coarse_points * width, bias=False)
         self.condition_projection = None if condition_dim is None else nn.Linear(condition_dim, width)
-        self.latent_slots = nn.Parameter(torch.empty(top_slots + bottom_slots, width))
+        if vector_dim is None:
+            self.latent_slots = nn.Parameter(torch.empty(top_slots + bottom_slots, width))
         self.coarse_queries = nn.Parameter(torch.empty(coarse_points, width))
-        nn.init.normal_(self.latent_slots, std=0.02)
+        if vector_dim is None:
+            nn.init.normal_(self.latent_slots, std=0.02)
         nn.init.normal_(self.coarse_queries, std=0.02)
         self.budget_embedding = nn.Embedding(len(self.count_levels), width)
         self.readout = nn.MultiheadAttention(width, heads, batch_first=True)
@@ -98,7 +107,7 @@ class RadarFoldingDecoder(nn.Module):
     def forward(
         self,
         z_top: Tensor,
-        z_bottom: Tensor,
+        z_bottom: Tensor | None,
         budget: Tensor,
         presence: Tensor,
         *,
@@ -109,9 +118,9 @@ class RadarFoldingDecoder(nn.Module):
         return_region_details: bool = False,
         return_coarse_details: bool = False,
     ):
-        """Read [B,F,T,D] latents and optional encoded [B,F,G,C] conditions.
+        """Read two [B,F,T,D] latents or one [B,F,D] vector with z_bottom=None.
 
-        ``condition_mask`` marks valid condition tokens with True. Empty frames
+        Conditions have shape [B,F,G,C]. ``condition_mask`` marks valid tokens. Empty frames
         return zero XYZ padding and an all-False mask. The frame axis is retained
         for single-frame inputs (F=1). In regional mode ``region_bias`` supplies
         additive attention scores [B,F,R,G] for the first R queries.
@@ -119,14 +128,18 @@ class RadarFoldingDecoder(nn.Module):
         ``return_coarse_details`` appends (centers [B,F,Q,3], valid [B,F,Q]);
         only centers contributing at least one valid output point are marked valid.
         """
-        if z_top.ndim != 4 or z_top.shape[-2:] != (self.top_slots, self.latent_dim):
-            raise ValueError('z_top must have shape [B,F,top_slots,latent_dim]')
-        batch, frames = z_top.shape[:2]
-        if z_bottom.shape != (batch, frames, self.bottom_slots, self.latent_dim):
-            raise ValueError('z_bottom must have shape [B,F,bottom_slots,latent_dim]')
         device = z_top.device
-        if z_bottom.device != device or not (z_top.is_floating_point() and z_bottom.is_floating_point()):
-            raise ValueError('latents must be floating tensors on the same device')
+        if self.vector_dim is None:
+            if z_top.ndim != 4 or z_top.shape[-2:] != (self.top_slots, self.latent_dim):
+                raise ValueError('z_top must have shape [B,F,top_slots,latent_dim]')
+            if z_bottom is None or z_bottom.shape != (*z_top.shape[:2], self.bottom_slots, self.latent_dim):
+                raise ValueError('z_bottom must have shape [B,F,bottom_slots,latent_dim]')
+            if z_bottom.device != device or not (z_top.is_floating_point() and z_bottom.is_floating_point()):
+                raise ValueError('latents must be floating tensors on the same device')
+        elif (z_top.ndim != 3 or z_top.shape[-1] != self.vector_dim
+              or not z_top.is_floating_point() or z_bottom is not None):
+            raise ValueError('vector decoding requires a floating tensor [B,F,vector_dim]')
+        batch, frames = z_top.shape[:2]
         if budget.shape != (batch,) or budget.dtype != torch.long or budget.device != device:
             raise ValueError('budget must be an int64 tensor [B] on the latent device')
         if presence.shape != (batch, frames) or presence.dtype != torch.bool or presence.device != device:
@@ -141,11 +154,19 @@ class RadarFoldingDecoder(nn.Module):
             raise ValueError('each budget must be a configured tier and fit output_size')
         tier = matches.long().argmax(-1)
         frame_tier = tier.repeat_interleave(frames)
-        empty = ~presence[..., None, None]
-        top = self.top_projection(z_top.masked_fill(empty, 0)).flatten(0, 1)
-        bottom = self.bottom_projection(z_bottom.masked_fill(empty, 0)).flatten(0, 1)
-        memory = torch.cat((top, bottom), dim=1)
-        memory = memory + self.latent_slots.to(dtype=memory.dtype)
+        queries = self.coarse_queries + self.budget_embedding(frame_tier)[:, None]
+        memory = None
+        latent_keys = 0
+        if self.vector_dim is None:
+            empty = ~presence[..., None, None]
+            top = self.top_projection(z_top.masked_fill(empty, 0)).flatten(0, 1)
+            bottom = self.bottom_projection(z_bottom.masked_fill(empty, 0)).flatten(0, 1)
+            memory = torch.cat((top, bottom), dim=1)
+            memory = memory + self.latent_slots.to(dtype=memory.dtype)
+            latent_keys = memory.shape[1]
+        else:
+            vector = z_top.masked_fill(~presence[..., None], 0).flatten(0, 1)
+            queries = queries + self.vector_queries(vector).unflatten(-1, self.coarse_queries.shape)
 
         key_padding_mask = None
         if self.condition_projection is not None:
@@ -161,14 +182,21 @@ class RadarFoldingDecoder(nn.Module):
                     raise ValueError('condition_mask must be a bool tensor [B,F,G] on the latent device')
                 condition_mask = condition_mask & presence[..., None]
             encoded = self.condition_projection(condition.masked_fill(~condition_mask[..., None], 0))
-            memory = torch.cat((memory, encoded.flatten(0, 1)), dim=1)
-            # Latent slots remain valid attention keys even for empty frames.
-            latent_keys = condition_mask.new_zeros((batch * frames, self.top_slots + self.bottom_slots))
-            key_padding_mask = torch.cat((latent_keys, ~condition_mask.flatten(0, 1)), dim=1)
+            encoded = encoded.flatten(0, 1)
+            key_padding_mask = ~condition_mask.flatten(0, 1)
+            if memory is None:
+                if encoded.shape[1] == 0:
+                    raise ValueError('vector decoding requires at least one condition token')
+                memory = encoded
+                # If all conditions are masked, attend to one projected zero to keep attention finite.
+                key_padding_mask[:, 0] &= ~key_padding_mask.all(dim=1)
+            else:
+                memory = torch.cat((memory, encoded), dim=1)
+                valid_latents = key_padding_mask.new_zeros((batch * frames, latent_keys))
+                key_padding_mask = torch.cat((valid_latents, key_padding_mask), dim=1)
         elif condition is not None or condition_mask is not None:
             raise ValueError('set condition_dim to supply encoded conditions')
 
-        queries = self.coarse_queries + self.budget_embedding(frame_tier)[:, None]
         attention_mask = None
         if self.region_queries:
             expected = (batch, frames, self.region_queries, condition.shape[-2])
@@ -177,8 +205,7 @@ class RadarFoldingDecoder(nn.Module):
                 raise ValueError('region_bias must provide attention scores for each regional query and condition')
             # Latents and free queries receive no spatial bias. Fold padding into the same mask.
             bias = region_bias.flatten(0, 1).to(queries.dtype)
-            bias = torch.nn.functional.pad(bias, (self.top_slots + self.bottom_slots, 0,
-                                                   0, queries.shape[1] - self.region_queries))
+            bias = torch.nn.functional.pad(bias, (latent_keys, 0, 0, queries.shape[1] - self.region_queries))
             bias = bias.masked_fill(key_padding_mask[:, None], float('-inf'))
             attention_mask = bias.repeat_interleave(self.readout.num_heads, dim=0)
             key_padding_mask = None

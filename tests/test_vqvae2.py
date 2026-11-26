@@ -118,6 +118,8 @@ def test_train_vqvae2_resume_and_report(fixture, tmp_path, coarse_weight):
     assert (output / 'best_reconstruction.pt').is_file()
     # A checkpoint saved before the opt-in feature must still resume baseline training.
     del checkpoint['identity']['data']['budget_aug']
+    del checkpoint['identity']['model']['latent_mode']
+    del checkpoint['identity']['model']['vector_dim']
     for field in ('limb_region_queries', 'limb_region_layout', 'limb_region_radius_m', 'limb_region_weight'):
         del checkpoint['identity']['model'][field]
     if coarse_weight == 0:
@@ -195,7 +197,8 @@ def test_region_layout_defaults_and_legacy_checkpoint_identity():
             RadarVQVAEConfig(**(old_model | {'coarse_weight': weight}))
 
 
-def test_train_vqvae2_budget_aug_smoke(fixture, tmp_path):
+@pytest.mark.parametrize('latent_mode', ['vq', 'continuous_tokens', 'continuous_vector'])
+def test_train_vqvae2_budget_aug_smoke(fixture, tmp_path, latent_mode):
     geometry, physics, cache = fixture
     prepare_training_cache(geometry, physics, cache)
     output = tmp_path/'aug'
@@ -208,9 +211,11 @@ def test_train_vqvae2_budget_aug_smoke(fixture, tmp_path):
            '--point-width', '12', '--point-groups', '3', '--point-depths', '1', '1', '1',
            '--top-slots', '2', '--bottom-slots', '4', '--latent-dim', '8',
            '--top-codes', '8', '--bottom-codes', '16',
+           '--latent-mode', latent_mode, '--vector-dim', '32',
            '--lr-schedule', 'constant', '--warmup-steps', '0', '--min-lr', '0',
            '--budget-aug', '4:2:1,4:1:1'])
     checkpoint = load_checkpoint_file(output/'last.pt')
+    assert checkpoint['identity']['model']['latent_mode'] == latent_mode
     assert checkpoint['identity']['data']['budget_aug'] == '4:1,4:2'
     info = json.loads((output/'config.json').read_text(encoding='utf-8'))
     assert info['training_budget_aug'] == '4:1,4:2'
@@ -224,14 +229,57 @@ def test_train_vqvae2_budget_aug_smoke(fixture, tmp_path):
     evaluate(['--cache', str(cache), '--checkpoint', str(output/'last.pt'), '--device', 'cpu',
               '--output', str(report_path), '--max-clips', '1', '--budget-pair', '4:1'])
     report = json.loads(report_path.read_text(encoding='utf-8'))
+    assert report['latent_mode'] == latent_mode
     pair = report['budget_pair']
     assert (pair['source_budget'], pair['target_budget']) == (4, 1)
     assert report['count_vs_raw'] == dict(reconstruction_mean=4., raw_mean=2., mae=2.)
     same, cross = pair['target_latent'], pair['nominal_latent']
+    if latent_mode != 'vq':
+        assert same['codebooks'] is None
+        assert 'commit_top' not in same['losses']
     assert same['clips'] == cross['clips'] == report['clips'] == 1
     assert same['count_vs_raw'] == cross['count_vs_raw'] == dict(reconstruction_mean=1., raw_mean=2., mae=1.)
     assert same['spatial']['canonical_vs_raw'] == cross['spatial']['canonical_vs_raw']
     assert cross['spatial']['reconstruction_vs_raw']['overall']['f1_10cm']['mean'] is not None
+
+
+@pytest.mark.parametrize('latent_mode', ['continuous_tokens', 'continuous_vector'])
+def test_continuous_codec_latent_roundtrip_and_empty_gradient(latent_mode):
+    config = RadarVQVAEConfig(feature_dim=2, window=3, xyz_scale=1., clip_frames=2,
+        context_frames=0, count_levels=(8,), width=12, heads=3, point_width=12, point_groups=3,
+        point_depths=(1, 1, 1), neighbours=4, top_slots=2, bottom_slots=4, coarse_points=4,
+        latent_dim=8, latent_mode=latent_mode, vector_dim=32)
+    model = RadarVQVAE2(config)
+    mask = torch.tensor([True, False]).view(1, 2, 1).expand(1, 2, 8)
+    conditions = dict(budget=torch.tensor([8]), features=torch.zeros(1, 2, 3, 2),
+        joint_features=torch.zeros(1, 2, 3, 24, 17), surface_features=torch.zeros(1, 2, 4, 22),
+        physics_region_features=torch.zeros(1, 2, 4, 13), physics_global_features=torch.zeros(1, 2, 8))
+    batch = dict(conditions, points=torch.randn(1, 2, 8, 3), mask=mask)
+    result = model(batch)
+    result['losses']['loss'].backward()
+    assert not any('book.' in key for key in model.state_dict())
+    assert torch.linalg.vector_norm(model.encoder.stem.weight.grad) > 0
+    if latent_mode == 'continuous_vector':
+        assert torch.linalg.vector_norm(model.to_vector.weight.grad) > 0
+        assert torch.linalg.vector_norm(model.decoder.vector_queries.weight.grad) > 0
+    model.eval()
+    with torch.no_grad():
+        latent = model.encode_latent(batch)
+        if latent_mode == 'continuous_vector':
+            assert latent.shape == (1, 2, 32)
+            assert torch.count_nonzero(latent[:, 1]) == 0
+        else:
+            assert [item.shape for item in latent] == [(1, 2, 2, 8), (1, 2, 4, 8)]
+        points, decoded_mask = model.decode_latent(latent, conditions, mask.any(-1))
+        torch.testing.assert_close(points, model(batch)['points'])
+        assert torch.equal(decoded_mask, mask)
+
+    model.train()
+    model.zero_grad(set_to_none=True)
+    result = model(dict(batch, mask=torch.zeros_like(mask)))
+    result['losses']['loss'].backward()
+    assert not result['mask'].any() and result['losses']['loss'] == 0
+    assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
 
 
 def test_budget_aug_config_defaults_and_legacy_identity():
