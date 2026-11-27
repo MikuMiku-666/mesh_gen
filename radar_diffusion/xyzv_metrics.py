@@ -54,7 +54,8 @@ def cloud_description(points, velocity, anchors, radar):
                 total=len(points), valid=int(valid.sum()))
 
 
-def evaluate_xyzv_pair(generated_xyz, generated_v_mps, reference_xyz, reference_v_mps, anchors, radar):
+def evaluate_xyzv_pair(generated_xyz, generated_v_mps, reference_xyz, reference_v_mps, anchors, radar, *,
+                       include_groups=True):
     """No point correspondences, nearest-GT V labels, or alignment are used."""
     g = cloud_description(generated_xyz, generated_v_mps, anchors, radar)
     r = cloud_description(reference_xyz, reference_v_mps, anchors, radar)
@@ -74,6 +75,8 @@ def evaluate_xyzv_pair(generated_xyz, generated_v_mps, reference_xyz, reference_
                                                np.column_stack((r['region'], rv)))
     for label, c in (('generated', g), ('reference', r)):
         result[f'{label}_empty'] = float(c['total'] == 0)
+    if not include_groups:
+        return result
     groups = {'near_15cm': (lambda c: c['distance'] <= .15),
               '15_to_30cm': (lambda c: (c['distance'] > .15) & (c['distance'] <= .30)),
               'over_30cm': (lambda c: c['distance'] > .30)}

@@ -72,6 +72,10 @@ def _arguments(argv):
                         help='New runs: whole9_v2; resume preserves the saved layout')
     parser.add_argument('--coarse-weight', type=float,
                         help='Squared Chamfer weight for contributing coarse centers vs all valid GT points; new runs: 0.1, 0 disables')
+    parser.add_argument('--doppler-weight', type=float,
+                        help='Weight of the Doppler head NLL; a positive value enables XYZV training')
+    parser.add_argument('--doppler-step-mps', type=float,
+                        help='Doppler bin step in m/s (default: Radar 1 step, about 0.06053)')
     parser.add_argument('--budget-aug', type=str, default=None,
                         help="Training-only lower-budget variants 'from:to[:fraction],...', "
                              "e.g. '256:128:0.5,256:64:0.1,128:64:0.25,64:32:0.25'")
@@ -207,6 +211,8 @@ def train(args, distributed):
         'continuous_tokens': 'Continuous tokens',
         'continuous_vector': f'Continuous vector {config.vector_dim}',
     }[config.latent_mode]
+    if config.doppler_weight:
+        label += ' XYZV'
     if rank == 0:
         budget_counts = dataset.budget_distribution()
         variant_clips = sum(budget != default for budget, default in
@@ -259,9 +265,12 @@ def train(args, distributed):
                                 lr=optimizer.param_groups[0]['lr'], **logged))
                         reconstruction = logged.get('reconstruction')
                         coarse = logged.get('coarse_chamfer')
-                        progress.set_postfix(recon=f'{reconstruction:.4f}' if reconstruction is not None else '-',
-                                             coarse=f'{coarse:.4f}' if coarse is not None else '-',
-                                             lr=f"{optimizer.param_groups[0]['lr']:.2e}", refresh=False)
+                        postfix = dict(recon=f'{reconstruction:.4f}' if reconstruction is not None else '-',
+                                       coarse=f'{coarse:.4f}' if coarse is not None else '-',
+                                       lr=f"{optimizer.param_groups[0]['lr']:.2e}")
+                        if 'doppler_nll' in logged:
+                            postfix['Doppler'] = f"{logged['doppler_nll']:.3f}"
+                        progress.set_postfix(postfix, refresh=False)
                 progress.update(1)
                 evaluate = step % args.eval_every == 0 or step == target
                 save = evaluate or step % args.save_every == 0

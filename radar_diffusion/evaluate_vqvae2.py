@@ -15,6 +15,7 @@ from .evaluate_v5 import cohort_indices, summarize, temporal_rows, to_device
 from .metrics import evaluate_cloud_pair, reference_distribution_standard
 from .train import cache_manifest, load_checkpoint_file, resolve_device
 from .vqvae2 import RadarVQVAE2, RadarVQVAEConfig
+from .xyzv_metrics import evaluate_xyzv_pair
 
 
 PROTOCOL = 'radar_vqvae2_reconstruction_v1'
@@ -27,7 +28,7 @@ def codec_dataset(cache, split, config, *, seed, voxel_m, stride, preload, memor
     return RadarClipDataset(cache, split, frames=config.clip_frames, context_frames=config.context_frames,
         policy=TierPolicy(config.count_levels, config.tier_boundaries), seed=seed, voxel_m=voxel_m,
         stride=stride, preload=preload, memory_sequences=memory_sequences,
-        budget_aug=budget_aug)
+        budget_aug=budget_aug, include_velocity=bool(config.doppler_weight))
 
 
 def _codebook_metrics(hits):
@@ -57,6 +58,9 @@ def evaluate_reconstruction(model, dataset, indices, device, batch_size, *,
     pairs = ('reconstruction_vs_canonical', 'canonical_vs_raw', 'reconstruction_vs_raw')
     spatial = {name: [] for name in pairs}
     temporal = {name: [] for name in pairs}
+    xyzv_rows = []
+    doppler_enabled = bool(model.config.doppler_weight)
+    velocity_generator = torch.Generator().manual_seed(0)
     by_budget = defaultdict(list)
     hits = {name: torch.zeros(len(book.embedding), dtype=torch.long)
             for name, book in (('top', model.top_book), ('bottom', model.bottom_book)) if book is not None}
@@ -78,12 +82,17 @@ def evaluate_reconstruction(model, dataset, indices, device, batch_size, *,
                 codes = result[f'i_{name}'].cpu().flatten()
                 hits[name] += torch.bincount(codes[codes >= 0], minlength=len(hits[name]))
             points, mask = result['points'], result['mask']
+            doppler_logits = result.get('doppler_logits')
         else:
             source = to_device(source, device)
             latent = model.encode_latent(source)
-            points, mask = model.decode_latent(latent, device_batch, device_batch['mask'].any(-1),
-                                               output_size=batch['points'].shape[-2])
+            points, mask, *extras = model.decode_latent(
+                latent, device_batch, device_batch['mask'].any(-1),
+                output_size=batch['points'].shape[-2], return_doppler=doppler_enabled)
+            doppler_logits = extras[0] if extras else None
         points, mask = points.cpu(), mask.cpu()
+        velocity = (model.doppler_velocity(doppler_logits.cpu(), mask, generator=velocity_generator)
+                    if doppler_enabled else None)
         counts = mask.sum(-1)
         reconstructed_count += int(counts.sum())
         raw_count += int(batch['raw_counts'].sum())
@@ -93,6 +102,14 @@ def evaluate_reconstruction(model, dataset, indices, device, batch_size, *,
             reconstructed = [xyz[m] * scale + th for xyz, m, th in zip(points[clip], mask[clip], center, strict=True)]
             canonical = [xyz[m] * scale + th for xyz, m, th in zip(batch['points'][clip], batch['mask'][clip],
                                                                center, strict=True)]
+            if velocity is not None:
+                anchors = batch['surface_features'][clip, ..., :3] * scale + center[:, None]
+                for i, (estimate, reference) in enumerate(zip(reconstructed, canonical, strict=True)):
+                    row = evaluate_xyzv_pair(estimate, velocity[clip, i, mask[clip, i]], reference,
+                        batch['velocity'][clip, i, batch['mask'][clip, i]], anchors[i], position,
+                        include_groups=False)
+                    row['sequence'] = sequence
+                    xyzv_rows.append(row)
             raw = [xyz * scale + th for xyz, th in zip(batch['raw_points'][clip], center, strict=True)]
             comparisons = zip(pairs, ((reconstructed, canonical), (canonical, raw), (reconstructed, raw)), strict=True)
             clip_start = int(batch['frame_index'][clip, 0])
@@ -108,7 +125,7 @@ def evaluate_reconstruction(model, dataset, indices, device, batch_size, *,
     frames = nonempty_frames + empty_frames
     count_vs_raw = dict(reconstruction_mean=reconstructed_count / frames, raw_mean=raw_count / frames,
                         mae=absolute_count_error / frames) if frames else None
-    return dict(protocol=PROTOCOL, clips=len(indices), nonempty_frames=nonempty_frames, empty_frames=empty_frames,
+    report = dict(protocol=PROTOCOL, clips=len(indices), nonempty_frames=nonempty_frames, empty_frames=empty_frames,
         latent_mode=model.config.latent_mode,
         reference_distribution_standard=reference_distribution_standard(),
         count_vs_raw=count_vs_raw,
@@ -119,6 +136,10 @@ def evaluate_reconstruction(model, dataset, indices, device, batch_size, *,
         reconstruction_by_budget={str(budget): summarize(rows) for budget, rows in sorted(by_budget.items())},
         codebooks={name: _codebook_metrics(counts) for name, counts in hits.items()}
         if hits and not encode_nominal else None)
+    if doppler_enabled:
+        report['xyzv'] = dict(doppler_step_mps=model.config.doppler_step_mps, sample_seed=0,
+                              reconstruction_vs_canonical=summarize(xyzv_rows))
+    return report
 
 
 def main(argv=None):

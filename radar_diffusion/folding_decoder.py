@@ -42,6 +42,7 @@ class RadarFoldingDecoder(nn.Module):
         coarse_points: int = 32,
         region_queries: int = 0,
         vector_dim: int | None = None,
+        doppler_bins: int = 0,
     ):
         super().__init__()
         sizes = (latent_dim, top_slots, bottom_slots, width, heads, coarse_points)
@@ -87,6 +88,7 @@ class RadarFoldingDecoder(nn.Module):
             nn.GELU(),
             nn.Linear(width, 3),
         )
+        self.doppler_head = nn.Linear(width, doppler_bins) if doppler_bins else None
 
         # Interleave patches so every budget has exactly K active output slots,
         # including custom V5 tiers that are not multiples of coarse_points.
@@ -117,6 +119,7 @@ class RadarFoldingDecoder(nn.Module):
         region_bias: Tensor | None = None,
         return_region_details: bool = False,
         return_coarse_details: bool = False,
+        return_doppler: bool = False,
     ):
         """Read two [B,F,T,D] latents or one [B,F,D] vector with z_bottom=None.
 
@@ -127,7 +130,10 @@ class RadarFoldingDecoder(nn.Module):
         ``return_region_details`` also returns candidates and logits for supervision.
         ``return_coarse_details`` appends (centers [B,F,Q,3], valid [B,F,Q]);
         only centers contributing at least one valid output point are marked valid.
+        ``return_doppler`` appends per-point logits [B,F,N,doppler_bins] after the other outputs.
         """
+        if return_doppler and self.doppler_head is None:
+            raise ValueError('This decoder has no Doppler head')
         device = z_top.device
         if self.vector_dim is None:
             if z_top.ndim != 4 or z_top.shape[-2:] != (self.top_slots, self.latent_dim):
@@ -214,14 +220,14 @@ class RadarFoldingDecoder(nn.Module):
         coarse_features = self.coarse_norm(queries + update)
         coarse_xyz = self.coarse_xyz(coarse_features)
         if self.region_queries:
-            points, details, coarse_mask = self._fold_regions(coarse_features, coarse_xyz,
-                frame_tier, budget.repeat_interleave(frames), output_size)
+            points, details, coarse_mask, doppler = self._fold_regions(coarse_features, coarse_xyz,
+                frame_tier, budget.repeat_interleave(frames), output_size, return_doppler)
         else:
             patch_index = self.patch_index[:output_size]
             seed_index = self.seed_index[:output_size]
             seeds = self.fold_grids[frame_tier[:, None], seed_index]
             centers = coarse_xyz[:, patch_index]
-            points = centers + self._offset(coarse_features[:, patch_index], centers, seeds)
+            points, doppler = self._fold_points(coarse_features[:, patch_index], centers, seeds, return_doppler)
             details = None
             coarse_mask = (torch.arange(coarse_xyz.shape[1], device=device)[None]
                            < budget.repeat_interleave(frames)[:, None])
@@ -234,12 +240,21 @@ class RadarFoldingDecoder(nn.Module):
             coarse_mask = coarse_mask.reshape(batch, frames, -1) & presence[..., None]
             centers = coarse_xyz.reshape(batch, frames, -1, 3).masked_fill(~coarse_mask[..., None], 0)
             result = (*result, (centers, coarse_mask))
+        if return_doppler:
+            logits = doppler.reshape(batch, frames, output_size, -1)
+            result = (*result, logits.masked_fill(~mask[..., None], 0))
         return result
 
-    def _offset(self, features, centers, seeds):
-        return self.fold(torch.cat((features, centers.to(features.dtype), seeds.to(features.dtype)), dim=-1))
+    def _fold_points(self, features, centers, seeds, return_doppler):
+        inputs = torch.cat((features, centers.to(features.dtype), seeds.to(features.dtype)), dim=-1)
+        if not return_doppler:
+            return centers + self.fold(inputs), None
+        hidden = inputs
+        for layer in tuple(self.fold)[:-1]:
+            hidden = layer(hidden)
+        return centers + self.fold[-1](hidden), self.doppler_head(hidden)
 
-    def _fold_regions(self, features, coarse_xyz, tier, budget, output_size):
+    def _fold_regions(self, features, coarse_xyz, tier, budget, output_size, return_doppler):
         regional = features[:, :self.region_queries]
         regional_centers = coarse_xyz[:, :self.region_queries]
         logits = self.region_count_head(regional).float()
@@ -252,12 +267,13 @@ class RadarFoldingDecoder(nn.Module):
         seeds = self.fold_grids[tier[:, None], self.region_slots][:, None]
         shape = (*regional.shape[:2], len(self.region_slots))
         centers_per_slot = regional_centers[:, :, None].expand(*shape, -1)
-        regional_points = centers_per_slot + self._offset(regional[:, :, None].expand(*shape, -1),
-                                                          centers_per_slot, seeds.expand(*shape, -1))
+        regional_points, regional_doppler = self._fold_points(
+            regional[:, :, None].expand(*shape, -1), centers_per_slot, seeds.expand(*shape, -1), return_doppler)
 
         patch = self.free_patch[:output_size] + self.region_queries
         centers = coarse_xyz[:, patch]
-        free_points = centers + self._offset(features[:, patch], centers, self.free_grids[tier[:, None], self.free_seed[:output_size]])
+        free_points, free_doppler = self._fold_points(
+            features[:, patch], centers, self.free_grids[tier[:, None], self.free_seed[:output_size]], return_doppler)
         candidates = torch.cat((regional_points.flatten(1, 2), free_points), dim=1)
         # Keep active regional slots first, then take a round-robin prefix from free queries.
         keep = torch.cat((active.flatten(1), torch.ones_like(free_points[..., 0], dtype=torch.bool)), dim=1)
@@ -265,9 +281,13 @@ class RadarFoldingDecoder(nn.Module):
         priority = -position - (~keep).float() * len(position)
         indices = priority.topk(output_size, dim=1).indices
         points = candidates.gather(1, indices[..., None].expand(-1, -1, 3))
+        doppler = None
+        if return_doppler:
+            logits_by_point = torch.cat((regional_doppler.flatten(1, 2), free_doppler), dim=1)
+            doppler = logits_by_point.gather(1, indices[..., None].expand(-1, -1, logits_by_point.shape[-1]))
         # Output starts with active regional slots, followed by a round-robin
         # prefix of free slots. Ignore candidates that only occupy batch padding.
         free_count = features.shape[1] - self.region_queries
         free_used = torch.arange(free_count, device=budget.device)[None] < (budget - count.sum(-1))[:, None]
         coarse_mask = torch.cat((count > 0, free_used), dim=1)
-        return points, (logits, regional_points, regional_centers, limit), coarse_mask
+        return points, (logits, regional_points, regional_centers, limit), coarse_mask, doppler

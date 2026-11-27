@@ -120,6 +120,8 @@ def test_train_vqvae2_resume_and_report(fixture, tmp_path, coarse_weight):
     del checkpoint['identity']['data']['budget_aug']
     del checkpoint['identity']['model']['latent_mode']
     del checkpoint['identity']['model']['vector_dim']
+    del checkpoint['identity']['model']['doppler_weight']
+    del checkpoint['identity']['model']['doppler_step_mps']
     for field in ('limb_region_queries', 'limb_region_layout', 'limb_region_radius_m', 'limb_region_weight'):
         del checkpoint['identity']['model'][field]
     if coarse_weight == 0:
@@ -197,8 +199,9 @@ def test_region_layout_defaults_and_legacy_checkpoint_identity():
             RadarVQVAEConfig(**(old_model | {'coarse_weight': weight}))
 
 
-@pytest.mark.parametrize('latent_mode', ['vq', 'continuous_tokens', 'continuous_vector'])
-def test_train_vqvae2_budget_aug_smoke(fixture, tmp_path, latent_mode):
+@pytest.mark.parametrize(('latent_mode', 'doppler_weight'), [
+    ('vq', 0.), ('continuous_tokens', 0.), ('continuous_vector', 0.), ('continuous_vector', .02)])
+def test_train_vqvae2_budget_aug_smoke(fixture, tmp_path, latent_mode, doppler_weight):
     geometry, physics, cache = fixture
     prepare_training_cache(geometry, physics, cache)
     output = tmp_path/'aug'
@@ -212,6 +215,7 @@ def test_train_vqvae2_budget_aug_smoke(fixture, tmp_path, latent_mode):
            '--top-slots', '2', '--bottom-slots', '4', '--latent-dim', '8',
            '--top-codes', '8', '--bottom-codes', '16',
            '--latent-mode', latent_mode, '--vector-dim', '32',
+           '--doppler-weight', str(doppler_weight),
            '--lr-schedule', 'constant', '--warmup-steps', '0', '--min-lr', '0',
            '--budget-aug', '4:2:1,4:1:1'])
     checkpoint = load_checkpoint_file(output/'last.pt')
@@ -241,20 +245,29 @@ def test_train_vqvae2_budget_aug_smoke(fixture, tmp_path, latent_mode):
     assert same['count_vs_raw'] == cross['count_vs_raw'] == dict(reconstruction_mean=1., raw_mean=2., mae=1.)
     assert same['spatial']['canonical_vs_raw'] == cross['spatial']['canonical_vs_raw']
     assert cross['spatial']['reconstruction_vs_raw']['overall']['f1_10cm']['mean'] is not None
+    if doppler_weight:
+        assert report['losses']['doppler_nll'] > 0
+        for evaluated in (report, same, cross):
+            metrics = evaluated['xyzv']['reconstruction_vs_canonical']['sequence_macro']
+            assert metrics['velocity_w1_mps']['mean'] is not None
+            assert metrics['xyzv_mass_tv_10cm']['mean'] is not None
 
 
-@pytest.mark.parametrize('latent_mode', ['continuous_tokens', 'continuous_vector'])
-def test_continuous_codec_latent_roundtrip_and_empty_gradient(latent_mode):
+@pytest.mark.parametrize(('latent_mode', 'doppler_weight'), [
+    ('continuous_tokens', 0.), ('continuous_vector', 0.), ('continuous_vector', .02)])
+def test_continuous_codec_latent_roundtrip_and_empty_gradient(latent_mode, doppler_weight):
     config = RadarVQVAEConfig(feature_dim=2, window=3, xyz_scale=1., clip_frames=2,
         context_frames=0, count_levels=(8,), width=12, heads=3, point_width=12, point_groups=3,
         point_depths=(1, 1, 1), neighbours=4, top_slots=2, bottom_slots=4, coarse_points=4,
-        latent_dim=8, latent_mode=latent_mode, vector_dim=32)
+        latent_dim=8, latent_mode=latent_mode, vector_dim=32, doppler_weight=doppler_weight)
     model = RadarVQVAE2(config)
     mask = torch.tensor([True, False]).view(1, 2, 1).expand(1, 2, 8)
     conditions = dict(budget=torch.tensor([8]), features=torch.zeros(1, 2, 3, 2),
         joint_features=torch.zeros(1, 2, 3, 24, 17), surface_features=torch.zeros(1, 2, 4, 22),
         physics_region_features=torch.zeros(1, 2, 4, 13), physics_global_features=torch.zeros(1, 2, 8))
     batch = dict(conditions, points=torch.randn(1, 2, 8, 3), mask=mask)
+    if doppler_weight:
+        batch['velocity'] = torch.ones_like(mask, dtype=torch.float32) * config.doppler_step_mps
     result = model(batch)
     result['losses']['loss'].backward()
     assert not any('book.' in key for key in model.state_dict())
@@ -262,6 +275,9 @@ def test_continuous_codec_latent_roundtrip_and_empty_gradient(latent_mode):
     if latent_mode == 'continuous_vector':
         assert torch.linalg.vector_norm(model.to_vector.weight.grad) > 0
         assert torch.linalg.vector_norm(model.decoder.vector_queries.weight.grad) > 0
+    if doppler_weight:
+        assert result['losses']['doppler_nll'] > 0
+        assert torch.linalg.vector_norm(model.decoder.doppler_head.weight.grad) > 0
     model.eval()
     with torch.no_grad():
         latent = model.encode_latent(batch)
@@ -273,6 +289,17 @@ def test_continuous_codec_latent_roundtrip_and_empty_gradient(latent_mode):
         points, decoded_mask = model.decode_latent(latent, conditions, mask.any(-1))
         torch.testing.assert_close(points, model(batch)['points'])
         assert torch.equal(decoded_mask, mask)
+        if doppler_weight:
+            xyz_only = dict(conditions, points=batch['points'], mask=mask)
+            changed_v = dict(batch, velocity=-batch['velocity'])
+            torch.testing.assert_close(latent, model.encode_latent(xyz_only))
+            torch.testing.assert_close(latent, model.encode_latent(changed_v))
+            torch.testing.assert_close(model(batch)['doppler_logits'], model(changed_v)['doppler_logits'])
+            xyzv, xyzv_mask = model.decode_xyzv(
+                latent, conditions, mask.any(-1), generator=torch.Generator().manual_seed(1))
+            torch.testing.assert_close(xyzv[..., :3], points)
+            assert torch.equal(xyzv_mask, mask) and xyzv.shape == (1, 2, 8, 4)
+            assert not xyzv[~mask].any()
 
     model.train()
     model.zero_grad(set_to_none=True)

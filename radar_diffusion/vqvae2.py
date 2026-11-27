@@ -11,6 +11,7 @@ from torch.nn import functional as F
 from .count_tiers import TierPolicy
 from .density import soft_local_counts
 from .folding_decoder import RadarFoldingDecoder
+from .fmcw import SLOW, VELOCITY_STEP
 from .metrics import batched_squared_chamfer
 from .ptv2_encoder import RadarPTv2Encoder
 
@@ -72,6 +73,8 @@ class RadarVQVAEConfig:
     limb_region_weight: float = .25
     latent_mode: str = 'vq'
     vector_dim: int = 1024
+    doppler_weight: float = 0.
+    doppler_step_mps: float = VELOCITY_STEP
 
     def __post_init__(self):
         policy = TierPolicy(self.count_levels, self.tier_boundaries)
@@ -98,8 +101,11 @@ class RadarVQVAEConfig:
         if self.context_frames < 0 or 0 < self.context_frames < self.window + self.clip_frames - 1:
             raise ValueError('context_frames must be zero or cover all local condition windows')
         if not 0 <= self.code_decay < 1 or any(not isfinite(value) or value < 0 for value in (
-                self.commitment_weight, self.centroid_weight, self.density_weight, self.coarse_weight)):
+                self.commitment_weight, self.centroid_weight, self.density_weight, self.coarse_weight,
+                self.doppler_weight)):
             raise ValueError('invalid codebook decay or loss weights')
+        if not isfinite(self.doppler_step_mps) or self.doppler_step_mps <= 0:
+            raise ValueError('doppler_step_mps must be finite and positive')
         if self.limb_region_layout not in LIMB_REGION_LAYOUTS:
             raise ValueError('unknown limb region layout')
         if self.latent_mode not in LATENT_MODES:
@@ -274,7 +280,8 @@ class RadarVQVAE2(nn.Module):
         self.decoder = RadarFoldingDecoder(latent_dim=c.latent_dim, top_slots=c.top_slots,
             bottom_slots=c.bottom_slots, condition_dim=c.width, count_levels=c.count_levels,
             width=c.width, heads=c.heads, coarse_points=c.coarse_points,
-            region_queries=region_queries if c.limb_region_queries else 0, vector_dim=vector_dim)
+            region_queries=region_queries if c.limb_region_queries else 0, vector_dim=vector_dim,
+            doppler_bins=SLOW if c.doppler_weight else 0)
         if c.limb_region_queries:
             self.register_buffer('limb_bones', torch.tensor(bones), persistent=False)
 
@@ -330,7 +337,7 @@ class RadarVQVAE2(nn.Module):
         h_top, h_bottom, _, _ = self._encode(batch['points'], batch['mask'], presence, self.condition(batch))
         return (h_top, h_bottom) if self.to_vector is None else self._frame_vector(h_top, h_bottom)
 
-    def decode_latent(self, latent, batch, presence, *, output_size=None):
+    def decode_latent(self, latent, batch, presence, *, output_size=None, return_doppler=False):
         """Decode external latents using conditions, budget and presence."""
         if self.to_vector is not None:
             if not isinstance(latent, torch.Tensor):
@@ -346,7 +353,24 @@ class RadarVQVAE2(nn.Module):
         conditions = self.condition(batch)
         _, region_bias = self._limb_regions(batch, conditions)
         return self.decoder(z_top, z_bottom, batch['budget'], presence,
-                            condition=conditions, output_size=output_size, region_bias=region_bias)
+                            condition=conditions, output_size=output_size, region_bias=region_bias,
+                            return_doppler=return_doppler)
+
+    def doppler_velocity(self, logits, mask, *, generator=None):
+        """Return m/s in CSV sign convention, using the mode or sampling with a supplied generator."""
+        labels = logits.argmax(-1)
+        if generator is not None:
+            probabilities = logits[mask].float().softmax(-1)
+            if len(probabilities):
+                labels[mask] = torch.multinomial(probabilities, 1, generator=generator).squeeze(-1)
+        return ((labels - SLOW // 2).float() * self.config.doppler_step_mps).masked_fill(~mask, 0)
+
+    def decode_xyzv(self, latent, conditions, presence, *, output_size=None, generator=None):
+        """Decode XYZV with budget and SMPL/radar conditions, independent of training targets."""
+        points, mask, logits = self.decode_latent(
+            latent, conditions, presence, output_size=output_size, return_doppler=True)
+        velocity = self.doppler_velocity(logits, mask, generator=generator)
+        return torch.cat((points, velocity[..., None]), dim=-1), mask
 
     def encode_prequant(self, batch):
         """Export the two-level features without updating the codebooks."""
@@ -371,16 +395,16 @@ class RadarVQVAE2(nn.Module):
         else:
             z_bottom = h_bottom
         regions, region_bias = self._limb_regions(batch, conditions)
-        reconstructed, output_mask, region_details, coarse_details = self.decoder(
+        c = self.config
+        reconstructed, output_mask, region_details, coarse_details, *extras = self.decoder(
             z_top, z_bottom, batch['budget'], presence, condition=conditions,
             output_size=points.shape[-2], region_bias=region_bias,
-            return_region_details=True, return_coarse_details=True)
+            return_region_details=True, return_coarse_details=True, return_doppler=bool(c.doppler_weight))
         coarse_points, coarse_mask = coarse_details
         if not torch.equal(output_mask.sum(-1), counts):
             raise ValueError('each nonempty input frame must match its V5 clip budget')
         losses = self._reconstruction_losses(reconstructed, output_mask, points, mask, presence,
                                              batch['surface_features'][..., :3])
-        c = self.config
         losses['reconstruction'] = (losses['chamfer'] + c.centroid_weight * losses['centroid']
                                     + c.density_weight * losses['density'])
         losses['loss'] = losses['reconstruction']
@@ -397,6 +421,15 @@ class RadarVQVAE2(nn.Module):
         losses['loss'] = losses['loss'] + c.coarse_weight * losses['coarse_chamfer']
         result = dict(points=reconstructed, mask=output_mask, losses=losses,
                       coarse_points=coarse_points, coarse_mask=coarse_mask)
+        if c.doppler_weight:
+            doppler_logits, = extras
+            if 'velocity' not in batch or batch['velocity'].shape != mask.shape:
+                raise ValueError('Doppler supervision requires measured velocity paired with each XYZ row')
+            losses['doppler_nll'] = self._doppler_nll(
+                doppler_logits, reconstructed, output_mask, points, mask, presence, batch['velocity'])
+            losses['loss'] = losses['loss'] + c.doppler_weight * losses['doppler_nll']
+            result['doppler_logits'] = doppler_logits
+            result['velocity'] = self.doppler_velocity(doppler_logits, output_mask)
         if self.top_book is not None:
             result.update(h_top=h_top, h_bottom=h_bottom, i_top=i_top, i_bottom=i_bottom)
         if region_details is not None:
@@ -407,6 +440,32 @@ class RadarVQVAE2(nn.Module):
             result['region_counts'] = logits.argmax(-1).unflatten(0, presence.shape).masked_fill(~presence[..., None], 0)
             result['region_centers'] = centers.unflatten(0, presence.shape).masked_fill(~presence[..., None, None], 0)
         return result
+
+    def _doppler_nll(self, logits, predicted, pred_mask, reference, ref_mask, presence, velocity):
+        """Supervise a local velocity distribution through soft, bidirectional XYZ matches."""
+        if not bool(presence.any()):
+            return logits.float().sum() * 0
+        pred_mask, ref_mask = pred_mask[presence], ref_mask[presence]
+        velocity = velocity[presence].float().masked_fill(~ref_mask, 0)
+        bins = (velocity / self.config.doppler_step_mps).round() + SLOW // 2
+        if not bool((torch.isfinite(bins) & (bins >= 0) & (bins < SLOW)).all()):
+            raise ValueError('Measured V is outside the Doppler grid; verify CSV units and doppler_step_mps')
+        bins = bins.long()
+
+        # Distances are in meters. Assignment contributes no gradients to XYZ.
+        predicted = predicted[presence].detach().float()
+        reference = reference[presence].detach().float().masked_fill(~ref_mask[..., None], 0)
+        distances = torch.cdist(predicted, reference) * self.config.xyz_scale
+        match_scores = -0.5 * (distances / .03).square()
+        log_probs = F.log_softmax(logits[presence].float(), dim=-1)
+        pair_nll = -log_probs.gather(-1, bins[:, None].expand(-1, predicted.shape[1], -1))
+        pred_weights = match_scores.masked_fill(~ref_mask[:, None], -torch.inf).softmax(-1)
+        ref_weights = match_scores.masked_fill(~pred_mask[..., None], -torch.inf).softmax(-2)
+        pred_nll = (pred_weights * pair_nll).sum(-1)
+        ref_nll = (ref_weights * pair_nll).sum(-2)
+        pred_mean = pred_nll.masked_fill(~pred_mask, 0).sum(-1) / pred_mask.sum(-1)
+        ref_mean = ref_nll.masked_fill(~ref_mask, 0).sum(-1) / ref_mask.sum(-1)
+        return 0.5 * (pred_mean + ref_mean).mean()
 
     def _limb_losses(self, details, segments, points, mask, presence):
         logits, candidates, centers, limit = details
