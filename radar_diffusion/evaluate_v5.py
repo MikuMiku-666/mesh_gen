@@ -82,8 +82,8 @@ def temporal_rows(generated, reference, timestamps, sequence, clip_id, repeat):
     return output
 
 
-def summarize(rows, temporal=False):
-    keys = None
+def summarize(rows, temporal=False, *, metric_keys=None):
+    keys = metric_keys
     if temporal:
         keys = [f'{kind}_{key}' for kind in ('mean', 'median') for key in (
             'step_error_m', 'generated_step_m', 'reference_step_m', 'velocity_error_mps', 'acceleration_error_mps2')]

@@ -137,8 +137,9 @@ def evaluate_reconstruction(model, dataset, indices, device, batch_size, *,
         codebooks={name: _codebook_metrics(counts) for name, counts in hits.items()}
         if hits and not encode_nominal else None)
     if doppler_enabled:
+        xyzv_keys = tuple(key for key in xyzv_rows[0] if key != 'sequence') if xyzv_rows else ()
         report['xyzv'] = dict(doppler_step_mps=model.config.doppler_step_mps, sample_seed=0,
-                              reconstruction_vs_canonical=summarize(xyzv_rows))
+                              reconstruction_vs_canonical=summarize(xyzv_rows, metric_keys=xyzv_keys))
     return report
 
 
