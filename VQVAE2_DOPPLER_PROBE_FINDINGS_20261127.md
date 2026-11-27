@@ -86,7 +86,8 @@ val NLL 曲线（235k–239k，含 recon 与 F1@128）三条完全重叠（3.09�
 
 ## 6. 复现
 
-- 探针脚本（服务器持久副本）：`/root/dw_probe/probe.py`（逐点准确率+基线）。运行：`cd <repo> && PYTHONPATH=$PWD CUDA_VISIBLE_DEVICES=0 python3 /root/dw_probe/probe.py <run_dir> data_cache/single_person_smpl_holdout_20261116/training <ckpt>`。NLL 分解版本（probe2.py）当时只存于本地临时目录，方法见第 3 节（地板=wp 加权目标 bin 直方图的熵；KL=同权重下目标与预测的 KL）。
-- 快筛启动：`setsid nohup env CUDA_VISIBLE_DEVICES=0 CUDA_DEVICE_ORDER=PCI_BUS_ID python3 -u -m radar_diffusion.train_vqvae2 <原参数> --doppler-weight 0.05 --output /root/dw_probe/dw005_20261127 --resume /root/dw_probe/init_dw005.pt > log 2>&1 &`。
+- 探针已固化为 `tools/probe_doppler.py`（逐点准确率 + 基线 + NLL 分解，一次前向全产出；数值已与本文各表核对一致），用法与口径说明见 [tools/DOPPLER_PROBE.md](tools/DOPPLER_PROBE.md)：
+  `CUDA_VISIBLE_DEVICES=0 python3 tools/probe_doppler.py --run <run_dir> --cache data_cache/single_person_smpl_holdout_20261116/training --checkpoints last.pt best_reconstruction.pt`。
+- 快筛启动：`setsid nohup env CUDA_VISIBLE_DEVICES=0 CUDA_DEVICE_ORDER=PCI_BUS_ID python3 -u -m radar_diffusion.train_vqvae2 <原参数> --doppler-weight 0.05 --output /root/dw_probe/dw005_20261127 --resume /root/dw_probe/init_dw005.pt > log 2>&1 &`（改副本 identity 的方法见 tools/DOPPLER_PROBE.md 末节）。
 - 产物（约 1.2 GB，可删）：`/root/dw_probe/{init.pt,init_dw005.pt,init_dw010.pt,dw005_20261127/,dw010_20261127/,eval_*.json,dw005.log,dw010.log}`。
 - 遵循 AGENTS.md：全程只读检查 + 用户明确批准后才启动/停止探针与训练；canonical run 与其输出目录未被修改。
