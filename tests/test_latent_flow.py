@@ -7,6 +7,7 @@ import pytest
 import torch
 
 from radar_diffusion.evaluate_vqvae2 import PROTOCOL
+from radar_diffusion.latent_flow import SimulatedPointEncoder
 from radar_diffusion.physics_condition import prepare_training_cache
 from radar_diffusion.train import cache_manifest, load_checkpoint_file
 from radar_diffusion.train_latent_flow import main
@@ -32,7 +33,8 @@ def _simulate_export(cache, index, root):
             (out / 'config.json').write_text(json.dumps(dict(smpl='test', rd_top_k=128, emitted_frames=len(times))))
 
 
-def test_latent_flow_frozen_then_joint_cpu(fixture, tmp_path, monkeypatch):
+@pytest.mark.parametrize('source_encoder', ('ptv2', 'frozen_ae'))
+def test_latent_flow_frozen_then_joint_cpu(fixture, tmp_path, monkeypatch, source_encoder):
     geo, physics, cache = fixture
     index = prepare_training_cache(geo, physics, cache)
     rf = tmp_path / 'rf'
@@ -51,9 +53,12 @@ def test_latent_flow_frozen_then_joint_cpu(fixture, tmp_path, monkeypatch):
     output = tmp_path / 'run'
     common = ['--codec', str(codec_path), '--cache', str(cache), '--rf-root', str(rf),
               '--output', str(output), '--device', 'cpu', '--width', '12', '--heads', '3', '--depth', '1',
+              '--source-encoder', source_encoder,
               '--batch-size', '2', '--validation-clips', '2', '--steps', '1', '--val-steps', '1', '--joint-steps', '1']
     modes = []
+    initial_source = []
     original = RadarVQVAE2.decode_latent
+    source_forward = SimulatedPointEncoder.forward
 
     def check_decoder(self, *args, **kwargs):
         modes.append((torch.is_grad_enabled(), self.decoder.doppler_head.weight.requires_grad,
@@ -61,10 +66,24 @@ def test_latent_flow_frozen_then_joint_cpu(fixture, tmp_path, monkeypatch):
         return original(self, *args, **kwargs)
 
     monkeypatch.setattr(RadarVQVAE2, 'decode_latent', check_decoder)
+
+    def check_source(self, *args):
+        if torch.is_grad_enabled() and not initial_source:
+            initial_source.append(self.points.stem.weight.detach().clone())
+        return source_forward(self, *args)
+
+    monkeypatch.setattr(SimulatedPointEncoder, 'forward', check_source)
     assert main(common) == 0
     frozen = load_checkpoint_file(output / 'last.pt')
     assert frozen['decoder'] is None
     assert set(modes) == {(False, False, False)}
+    stem = 'source_encoder.points.stem.weight'
+    if source_encoder == 'ptv2':
+        # Verify that the Doppler input column itself is updated in the frozen-decoder stage.
+        assert not torch.equal(frozen['flow'][stem][:, 3], initial_source[0][:, 3])
+    else:
+        assert not initial_source and stem not in frozen['flow']
+        assert 'source_encoder' not in frozen['identity']['flow']
     assert main([*common, '--steps', '2', '--resume', str(output / 'last.pt')]) == 0
     frozen = load_checkpoint_file(output / 'last.pt')
     assert frozen['step'] == 2 and frozen['schedule']['decay_steps'] == 1
@@ -75,6 +94,8 @@ def test_latent_flow_frozen_then_joint_cpu(fixture, tmp_path, monkeypatch):
     assert (True, True, False) in modes
     assert not torch.equal(tuned['decoder']['doppler_head.weight'], codec.decoder.doppler_head.weight)
     assert not torch.equal(tuned['flow']['out.1.weight'], frozen['flow']['out.1.weight'])
+    if source_encoder == 'ptv2':
+        assert not torch.equal(tuned['flow'][stem], frozen['flow'][stem])
     reports = [json.loads(line) for line in (output / 'validation.jsonl').read_text().splitlines()]
     assert [r['stage'] for r in reports] == ['flow', 'flow', 'finetune']
     assert 'velocity_w1_mps' in reports[-1]['sequence_macro']

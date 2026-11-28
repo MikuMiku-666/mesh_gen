@@ -10,6 +10,7 @@ from torch import nn
 from torch.utils.data import Dataset
 
 from .data import read_radar_csv
+from .ptv2_encoder import RadarPTv2Encoder
 
 
 RF_POINTS = 128
@@ -106,11 +107,40 @@ def _file_hash(path):
     return digest.hexdigest()
 
 
+def _masked_pool(features, valid):
+    count = valid.sum(-1, keepdim=True)
+    mean = features.masked_fill(~valid[..., None], 0).sum(-2) / count.clamp_min(1)
+    maximum = features.masked_fill(~valid[..., None], torch.finfo(features.dtype).min).amax(-2)
+    return mean, maximum.masked_fill(count == 0, 0)
+
+
+class SimulatedPointEncoder(nn.Module):
+    """Encode simulated XYZV into the frozen measured codec's vector space."""
+
+    def __init__(self, config):
+        super().__init__()
+        self.points = RadarPTv2Encoder(config.point_width, config.point_groups, config.point_depths,
+                                       config.neighbours, [s / config.xyz_scale for s in config.grid_sizes_m],
+                                       input_dim=4)
+        self.project = nn.Sequential(
+            nn.Linear(6 * config.point_width + config.width, config.width),
+            nn.LayerNorm(config.width), nn.SiLU(), nn.Linear(config.width, config.vector_dim))
+
+    def forward(self, rf, valid, smpl):
+        batch, frames = valid.shape[:2]
+        points = rf.flatten(0, 1)
+        levels = self.points(points[..., :3], valid.flatten(0, 1), attributes=points[..., 3:])
+        pooled = [feature for _, features, mask in levels for feature in _masked_pool(features, mask)]
+        tokens = torch.cat(pooled, dim=-1).unflatten(0, (batch, frames))
+        return self.project(torch.cat((tokens, smpl), dim=-1)).masked_fill(~valid.any(-1)[..., None], 0)
+
+
 class LatentFlow(nn.Module):
     """A temporal vector field with simulated XYZV and SMPL context."""
 
-    def __init__(self, config, width=256, heads=8, depth=4):
+    def __init__(self, config, width=256, heads=8, depth=4, *, source_encoder='ptv2'):
         super().__init__()
+        self.source_encoder = SimulatedPointEncoder(config) if source_encoder == 'ptv2' else None
         self.rf_points = nn.Sequential(nn.Linear(4, width), nn.SiLU(), nn.Linear(width, width))
         self.context_in = nn.Linear(2 * width + config.width + config.vector_dim + 1, width)
         self.frame_position = nn.Parameter(torch.empty(config.clip_frames, width))
@@ -134,9 +164,7 @@ class LatentFlow(nn.Module):
     def conditions(self, anchor, rf, valid, smpl):
         features = self.rf_points(rf)
         count = valid.sum(-1, keepdim=True)
-        mean = features.masked_fill(~valid[..., None], 0).sum(-2) / count.clamp_min(1)
-        maximum = features.masked_fill(~valid[..., None], torch.finfo(features.dtype).min).amax(-2)
-        maximum = maximum.masked_fill(count == 0, 0)
+        mean, maximum = _masked_pool(features, valid)
         context = self.context_in(torch.cat((anchor, mean, maximum, smpl, count.log1p()), dim=-1))
         context = self.context(context + self.frame_position)
         return context, self.count(context.mean(1)), self.presence(context).squeeze(-1)
@@ -158,8 +186,11 @@ class LatentFlow(nn.Module):
         return latent
 
 
-@torch.no_grad()
-def source_conditions(codec, batch):
+def source_conditions(codec, batch, *, source_encoder=None):
     rf, valid = batch['rf_xyzv'], batch['rf_mask']
-    source = batch | {'points': rf[..., :3], 'mask': valid}
-    return codec.encode_latent(source), codec.condition(batch).mean(-2)
+    with torch.no_grad():
+        smpl = codec.condition(batch).mean(-2)
+        if source_encoder is None:
+            source = batch | {'points': rf[..., :3], 'mask': valid}
+            return codec.encode_latent(source), smpl
+    return source_encoder(rf, valid, smpl), smpl

@@ -80,17 +80,19 @@ class _Stage(nn.Module):
 class RadarPTv2Encoder(nn.Module):
     """Return coordinates, features and masks after each of three PTv2 stages."""
 
-    def __init__(self, width, groups, depths, neighbours, grid_sizes):
+    def __init__(self, width, groups, depths, neighbours, grid_sizes, *, input_dim=3):
         super().__init__()
         self.grid_sizes = grid_sizes
-        self.stem = nn.Linear(3, width)
+        self.stem = nn.Linear(input_dim, width)
         self.stem_attention = _Stage(width, groups, 1, neighbours)
         self.projections = nn.ModuleList(nn.Linear(width, width) for _ in depths)
         self.stages = nn.ModuleList(_Stage(width, groups, depth, neighbours) for depth in depths)
 
-    def forward(self, xyz, valid):
+    def forward(self, xyz, valid, *, attributes=None):
         xyz = xyz.float().masked_fill(~valid[..., None], 0)
-        features = self.stem_attention(xyz, self.stem(xyz), valid)
+        inputs = xyz if attributes is None else torch.cat((
+            xyz, attributes.float().masked_fill(~valid[..., None], 0)), dim=-1)
+        features = self.stem_attention(xyz, self.stem(inputs), valid)
         levels = []
         for size, project, stage in zip(self.grid_sizes, self.projections, self.stages, strict=True):
             xyz, features, valid = _grid_pool(xyz, project(features), valid, size)

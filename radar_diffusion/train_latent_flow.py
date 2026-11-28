@@ -30,10 +30,10 @@ def losses(codec, flow, batch, joint_steps):
     presence = batch['mask'].any(-1)
     with torch.no_grad():
         target = codec.encode_latent(batch)
-        source, smpl = source_conditions(codec, batch)
+    source, smpl = source_conditions(codec, batch, source_encoder=flow.source_encoder)
     context, count_logits, presence_logits = flow.conditions(
         source, batch['rf_xyzv'], batch['rf_mask'], smpl)
-    anchor = source.masked_fill(~presence[..., None], 0)
+    anchor = source.detach().masked_fill(~presence[..., None], 0)
     levels = batch['budget'].new_tensor(codec.config.count_levels)
     tier = torch.searchsorted(levels, batch['budget'])
     t = torch.rand(len(target), device=target.device)
@@ -47,8 +47,14 @@ def losses(codec, flow, batch, joint_steps):
     frame = F.binary_cross_entropy_with_logits(presence_logits, presence.float())
     result = dict(flow=fm, count=count, presence=frame)
     total = fm + .1 * (count + frame)
+    if flow.source_encoder is not None:
+        paired = presence & batch['rf_mask'].any(-1)
+        error = (source - target).square().mean(-1)
+        source_mse = (error * paired).sum() / paired.sum().clamp_min(1)
+        result['source_latent_mse'] = source_mse
+        total = total + source_mse
     if joint_steps and bool(presence.any()):
-        endpoint = flow.integrate(anchor, context, tier, presence, joint_steps)
+        endpoint = flow.integrate(source, context, tier, presence, joint_steps)
         xyz, mask, doppler = codec.decode_latent(
             endpoint, batch, presence, output_size=batch['points'].shape[-2], return_doppler=True)
         spatial = codec._reconstruction_losses(
@@ -71,7 +77,7 @@ def validate(codec, flow, loader, device, steps, seed, position):
     bins = (torch.arange(SLOW) - SLOW // 2) * codec.config.doppler_step_mps
     for raw in loader:
         batch = to_device(raw, device)
-        anchor, smpl = source_conditions(codec, batch)
+        anchor, smpl = source_conditions(codec, batch, source_encoder=flow.source_encoder)
         context, count_logits, presence_logits = flow.conditions(
             anchor, batch['rf_xyzv'], batch['rf_mask'], smpl)
         tier = count_logits.argmax(-1)
@@ -121,6 +127,8 @@ def _arguments(argv):
     for key in ('cache', 'rf-root', 'codec', 'output'):
         parser.add_argument(f'--{key}', type=Path, required=True)
     parser.add_argument('--stage', choices=('flow', 'finetune'), default='flow')
+    parser.add_argument('--source-encoder', choices=('ptv2', 'frozen_ae'), default='ptv2',
+                        help='train a separate XYZV PTv2, or reproduce the old frozen XYZ source')
     parser.add_argument('--steps', type=int, required=True, help='total batches in this stage')
     parser.add_argument('--resume', type=Path)
     parser.add_argument('--device', default='auto')
@@ -170,7 +178,10 @@ def main(argv=None):
     joint = args.stage == 'finetune'
     codec.decoder.requires_grad_(joint)
     flow_settings = dict(width=args.width, heads=args.heads, depth=args.depth)
-    flow = LatentFlow(config, **flow_settings).to(device)
+    flow = LatentFlow(config, **flow_settings, source_encoder=args.source_encoder).to(device)
+    if args.source_encoder == 'ptv2':
+        # The old identity is kept byte-for-byte compatible with frozen_ae checkpoints.
+        flow_settings['source_encoder'] = args.source_encoder
     train, val = [PairedClips(codec_dataset(
         args.cache, split, config, seed=args.seed, voxel_m=.1,
         stride=1 if split == 'train' else config.clip_frames, preload=args.preload_data,
@@ -196,7 +207,7 @@ def main(argv=None):
     if args.resume:
         saved = load_checkpoint_file(args.resume)
         if saved.get('protocol') != PROTOCOL or saved['identity'] != identity:
-            raise ValueError('Resume requires the same codec, paired data, model and validation cohort')
+            raise ValueError('Resume requires the same codec, paired data, source encoder, and validation cohort')
         same_phase = saved['stage'] == args.stage
         if same_phase:
             old_schedule = saved['schedule']
@@ -227,7 +238,8 @@ def main(argv=None):
     if counters['phase_step'] >= args.steps:
         raise ValueError('The requested stage is already complete')
     args.output.mkdir(parents=True, exist_ok=True)
-    print(f'{args.stage} | paired train {len(train)} clips | validation {len(validation)} clips', flush=True)
+    print(f'{args.stage} | source {args.source_encoder} | paired train {len(train)} clips'
+          f' | validation {len(validation)} clips', flush=True)
     with tqdm(total=args.steps, initial=counters['phase_step'], desc=f'XYZV {args.stage}', unit='step',
               dynamic_ncols=True, disable=None) as progress:
         while counters['phase_step'] < args.steps:
