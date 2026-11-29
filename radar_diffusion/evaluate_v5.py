@@ -153,6 +153,7 @@ def evaluate_clips(model, dataset, indices, device, *, steps=50, repeats=2, seed
         raw = [x.numpy()*scale+center[i] for i, x in enumerate(item['raw_points'])]
         canonical = [item['points'][i, item['mask'][i]].numpy()*scale+center[i] for i in range(dataset.frames)]
         times, name = item['timestamps'].numpy(), item['sequence']
+        radar_position = dataset.index['sequences'][name].get('radar_position_m', position)
         first = int(item['frame_index'][0])
         identity = dict(sequence=name, frame_indices=item['frame_index'].tolist())
         if dataset.context_frames:
@@ -190,7 +191,7 @@ def evaluate_clips(model, dataset, indices, device, *, steps=50, repeats=2, seed
                     common_temporal[version].extend(temporal_rows(clouds, common_gt, times, name, first, repeat))
             for key, (left, right) in pairs.items():
                 for i, (gen, ref) in enumerate(zip(left, right)):
-                    row = evaluate_cloud_pair(gen, ref, position)
+                    row = evaluate_cloud_pair(gen, ref, radar_position)
                     row.update(sequence=name, condition_id=f'{name}/{int(item["frame_index"][i])}', repeat=repeat)
                     spatial[key].append(row)
                 temporal[key].extend(temporal_rows(left, right, times, name, first, repeat))

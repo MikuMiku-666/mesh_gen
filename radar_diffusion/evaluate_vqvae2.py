@@ -98,6 +98,7 @@ def evaluate_reconstruction(model, dataset, indices, device, batch_size, *,
         raw_count += int(batch['raw_counts'].sum())
         absolute_count_error += int((counts - batch['raw_counts']).abs().sum())
         for clip, sequence in enumerate(batch['sequence']):
+            radar_position = dataset.index['sequences'][sequence].get('radar_position_m', position)
             center = batch['center'][clip]
             reconstructed = [xyz[m] * scale + th for xyz, m, th in zip(points[clip], mask[clip], center, strict=True)]
             canonical = [xyz[m] * scale + th for xyz, m, th in zip(batch['points'][clip], batch['mask'][clip],
@@ -106,7 +107,7 @@ def evaluate_reconstruction(model, dataset, indices, device, batch_size, *,
                 anchors = batch['surface_features'][clip, ..., :3] * scale + center[:, None]
                 for i, (estimate, reference) in enumerate(zip(reconstructed, canonical, strict=True)):
                     row = evaluate_xyzv_pair(estimate, velocity[clip, i, mask[clip, i]], reference,
-                        batch['velocity'][clip, i, batch['mask'][clip, i]], anchors[i], position,
+                        batch['velocity'][clip, i, batch['mask'][clip, i]], anchors[i], radar_position,
                         include_groups=False)
                     row['sequence'] = sequence
                     xyzv_rows.append(row)
@@ -115,7 +116,7 @@ def evaluate_reconstruction(model, dataset, indices, device, batch_size, *,
             clip_start = int(batch['frame_index'][clip, 0])
             for name, (left, right) in comparisons:
                 for estimate, reference in zip(left, right, strict=True):
-                    row = evaluate_cloud_pair(estimate, reference, position)
+                    row = evaluate_cloud_pair(estimate, reference, radar_position)
                     row['sequence'] = sequence
                     spatial[name].append(row)
                     if name == 'reconstruction_vs_canonical':

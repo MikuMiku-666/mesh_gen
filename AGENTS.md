@@ -10,6 +10,8 @@
 
 ## 训练数据管线
 
+- 2026-11-29 起，新的自有雷达 1 单人实验统一使用 `splits/single_person_smpl_holdout_20261129.json` 和服务器 `/mnt/data/lzy/dataset_compact`。新版为 211/21/35 条序列，和 MM-SMPL 的 `subject_holdout_20261129` 一致。使用 `bash tools/prepare_single_person_holdout_20261129.sh` 构建 `data_cache/single_person_smpl_holdout_20261129/training`。历史实验照各自的清单与数据指纹恢复。
+
 - 自有数据（132 序列、全局 shuffle）的 V4/capacity 长跑必须加 `--preload-data`。runner 的小 LRU 默认（`--memory-sequences 8`；历史服务器 `--num-workers 0`，本地 runner 现为 4）只适合短 smoke：8 序列 LRU 会在几乎每个样本上重新 `np.load`、SHA256 校验和可见性对齐，实测约 46 ms/sample、step 约 1.8 s；preload 后约 0.07 ms/sample、step 约 0.1 s。
 - Preload 约 2.32 GiB/rank（约 7 s，2 rank 约 4.6 GiB）。内存不足时改用 `--num-workers 4` 并提高 `--memory-sequences`，不要用 0/8 跑长任务。
 - 数据管线参数属于 capacity runner 的 manifest identity；改参数必须新建输出根，不能用 `--resume` 直接改。保留 checkpoint 的切换步骤见 `tools/V4_CAPACITY_EXPERIMENTS.md`。

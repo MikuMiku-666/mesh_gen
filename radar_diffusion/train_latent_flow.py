@@ -26,20 +26,26 @@ from .xyzv_metrics import evaluate_xyzv_pair
 PROTOCOL = 'radar_xyzv_latent_flow_v1'
 
 
+def _flow_inputs(codec, flow, batch):
+    source, smpl, tokens = source_conditions(codec, batch, source_encoder=flow.source_encoder,
+                                            return_tokens=True)
+    context, count, presence = flow.conditions(source, batch['rf_xyzv'], batch['rf_mask'], smpl)
+    memory = flow.smpl_memory(tokens) if flow.smpl_attention is not None else None
+    return source, context, count, presence, memory
+
+
 def losses(codec, flow, batch, joint_steps):
     presence = batch['mask'].any(-1)
     with torch.no_grad():
         target = codec.encode_latent(batch)
-    source, smpl = source_conditions(codec, batch, source_encoder=flow.source_encoder)
-    context, count_logits, presence_logits = flow.conditions(
-        source, batch['rf_xyzv'], batch['rf_mask'], smpl)
+    source, context, count_logits, presence_logits, memory = _flow_inputs(codec, flow, batch)
     anchor = source.detach().masked_fill(~presence[..., None], 0)
     levels = batch['budget'].new_tensor(codec.config.count_levels)
     tier = torch.searchsorted(levels, batch['budget'])
     t = torch.rand(len(target), device=target.device)
     velocity = target - anchor
     latent = anchor.lerp(target, t[:, None, None])
-    predicted = flow(latent, t, context, tier, presence)
+    predicted = flow(latent, t, context, tier, presence, smpl_memory=memory)
     fm = (predicted - velocity).square().mean(-1).sum() / presence.sum().clamp_min(1)
     nonempty = presence.any(-1)
     count = (F.cross_entropy(count_logits, batch['tier'], reduction='none') * nonempty).sum()
@@ -54,7 +60,7 @@ def losses(codec, flow, batch, joint_steps):
         result['source_latent_mse'] = source_mse
         total = total + source_mse
     if joint_steps and bool(presence.any()):
-        endpoint = flow.integrate(source, context, tier, presence, joint_steps)
+        endpoint = flow.integrate(source, context, tier, presence, joint_steps, smpl_memory=memory)
         xyz, mask, doppler = codec.decode_latent(
             endpoint, batch, presence, output_size=batch['points'].shape[-2], return_doppler=True)
         spatial = codec._reconstruction_losses(
@@ -69,7 +75,7 @@ def losses(codec, flow, batch, joint_steps):
 
 
 @torch.inference_mode()
-def validate(codec, flow, loader, device, steps, seed, position):
+def validate(codec, flow, loader, device, steps, seed, position, *, sequences=None):
     flow.eval()
     generator = torch.Generator().manual_seed(seed)
     rows = []
@@ -77,19 +83,18 @@ def validate(codec, flow, loader, device, steps, seed, position):
     bins = (torch.arange(SLOW) - SLOW // 2) * codec.config.doppler_step_mps
     for raw in loader:
         batch = to_device(raw, device)
-        anchor, smpl = source_conditions(codec, batch, source_encoder=flow.source_encoder)
-        context, count_logits, presence_logits = flow.conditions(
-            anchor, batch['rf_xyzv'], batch['rf_mask'], smpl)
+        anchor, context, count_logits, presence_logits, memory = _flow_inputs(codec, flow, batch)
         tier = count_logits.argmax(-1)
         presence = presence_logits >= 0
         budget = tier.new_tensor(codec.config.count_levels)[tier]
-        endpoint = flow.integrate(anchor, context, tier, presence, steps)
+        endpoint = flow.integrate(anchor, context, tier, presence, steps, smpl_memory=memory)
         xyz, mask, doppler = codec.decode_latent(endpoint, batch | {'budget': budget}, presence,
                                                 output_size=int(budget.max()), return_doppler=True)
         xyz, mask = xyz.cpu(), mask.cpu()
         doppler = doppler.cpu()
         velocity = codec.doppler_velocity(doppler, mask, generator=generator)
         for b, seq in enumerate(raw['sequence']):
+            radar_position = (sequences or {}).get(seq, {}).get('radar_position_m', position)
             for f, center in enumerate(raw['center'][b]):
                 valid, ref_mask = mask[b, f], raw['mask'][b, f]
                 points = xyz[b, f, valid] * scale + center
@@ -97,8 +102,8 @@ def validate(codec, flow, loader, device, steps, seed, position):
                 canonical = raw['points'][b, f, ref_mask] * scale + center
                 anchors = raw['surface_features'][b, f, :, :3] * scale + center
                 v, ref_v = velocity[b, f, valid], raw['velocity'][b, f, ref_mask]
-                metrics = evaluate_xyzv_pair(points, v, canonical, ref_v, anchors, position, include_groups=False)
-                geo = evaluate_cloud_pair(points, reference, position)
+                metrics = evaluate_xyzv_pair(points, v, canonical, ref_v, anchors, radar_position, include_groups=False)
+                geo = evaluate_cloud_pair(points, reference, radar_position)
                 metrics.update({k: geo[k] for k in ('f1_5cm', 'f1_10cm', 'chamfer_m', 'voxel_mass_tv_10cm')})
                 metrics.update(sequence=seq, count_abs_error=abs(len(points) - len(reference)),
                                presence_match=int(bool(len(points)) == bool(len(reference))),
@@ -129,6 +134,8 @@ def _arguments(argv):
     parser.add_argument('--stage', choices=('flow', 'finetune'), default='flow')
     parser.add_argument('--source-encoder', choices=('ptv2', 'frozen_ae'), default='ptv2',
                         help='train a separate XYZV PTv2, or reproduce the old frozen XYZ source')
+    parser.add_argument('--smpl-conditioning', choices=('pooled', 'cross_attention'), default='pooled',
+                        help='optionally let the flow field attend to the original SMPL tokens')
     parser.add_argument('--steps', type=int, required=True, help='total batches in this stage')
     parser.add_argument('--resume', type=Path)
     parser.add_argument('--device', default='auto')
@@ -168,6 +175,8 @@ def main(argv=None):
     config = RadarVQVAEConfig.from_checkpoint(source['identity']['model'])
     if config.latent_mode != 'continuous_vector' or not config.doppler_weight:
         raise ValueError('Stage 2 requires a continuous-vector XYZV codec')
+    # Stage A's budget augmentation defines the same-tier low-budget pairs used here.
+    budget_aug = source['identity'].get('data', {}).get('budget_aug')
     index = json.loads((args.cache / 'index.json').read_text(encoding='utf-8'))
     fingerprint = cache_manifest(args.cache, index)['fingerprint']
     if fingerprint != source['identity']['cache_fingerprint']:
@@ -178,17 +187,24 @@ def main(argv=None):
     joint = args.stage == 'finetune'
     codec.decoder.requires_grad_(joint)
     flow_settings = dict(width=args.width, heads=args.heads, depth=args.depth)
+    if args.smpl_conditioning == 'cross_attention':
+        flow_settings['smpl_conditioning'] = args.smpl_conditioning
     flow = LatentFlow(config, **flow_settings, source_encoder=args.source_encoder).to(device)
     if args.source_encoder == 'ptv2':
         # The old identity is kept byte-for-byte compatible with frozen_ae checkpoints.
         flow_settings['source_encoder'] = args.source_encoder
-    train, val = [PairedClips(codec_dataset(
-        args.cache, split, config, seed=args.seed, voxel_m=.1,
-        stride=1 if split == 'train' else config.clip_frames, preload=args.preload_data,
-        memory_sequences=8), args.rf_root, allow_partial=args.allow_partial_rf) for split in ('train', 'val')]
+    train = PairedClips(codec_dataset(
+        args.cache, 'train', config, seed=args.seed, voxel_m=.1, stride=1,
+        preload=args.preload_data, memory_sequences=8, budget_aug=budget_aug),
+        args.rf_root, allow_partial=args.allow_partial_rf)
+    val = PairedClips(codec_dataset(
+        args.cache, 'val', config, seed=args.seed, voxel_m=.1, stride=config.clip_frames,
+        preload=args.preload_data, memory_sequences=8, budget_aug=None),
+        args.rf_root, allow_partial=args.allow_partial_rf)
     validation_ids = cohort_indices(val, min(args.validation_clips, len(val)), args.validation_seed)
     validation = torch.utils.data.Subset(val, validation_ids)
-    identity = dict(codec=codec_hash, cache=fingerprint, train_rf=train.identities, val_rf=val.identities,
+    identity = dict(codec=codec_hash, cache=fingerprint, budget_aug=budget_aug,
+                    train_rf=train.identities, val_rf=val.identities,
                     flow=flow_settings, batch_size=args.batch_size, seed=args.seed,
                     validation_ids=validation_ids, validation_seed=args.validation_seed, val_steps=args.val_steps)
     schedule = dict(steps=args.steps, decay_steps=args.steps, lr=args.lr, min_lr=args.min_lr, decoder_lr=args.decoder_lr,
@@ -238,7 +254,7 @@ def main(argv=None):
     if counters['phase_step'] >= args.steps:
         raise ValueError('The requested stage is already complete')
     args.output.mkdir(parents=True, exist_ok=True)
-    print(f'{args.stage} | source {args.source_encoder} | paired train {len(train)} clips'
+    print(f'{args.stage} | source {args.source_encoder} | SMPL {args.smpl_conditioning} | paired train {len(train)} clips'
           f' | validation {len(validation)} clips', flush=True)
     with tqdm(total=args.steps, initial=counters['phase_step'], desc=f'XYZV {args.stage}', unit='step',
               dynamic_ncols=True, disable=None) as progress:
@@ -272,7 +288,7 @@ def main(argv=None):
                 if step % args.eval_every == 0 or done:
                     progress.set_description_str(f'XYZV {args.stage} validation')
                     report = validate(codec, flow, val_loader, device, args.val_steps, args.validation_seed,
-                                      index.get('radar_position_m', [0, 0, 2.1]))
+                                      index.get('radar_position_m', [0, 0, 2.1]), sequences=index['sequences'])
                     with (args.output / 'validation.jsonl').open('a', encoding='utf-8') as stream:
                         _write_json_line(stream, dict(**counters, stage=args.stage,
                                                      velocity_reference='canonical', **report))

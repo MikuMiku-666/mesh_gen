@@ -6,6 +6,8 @@
 
 采用 VQ-VAE-2 的两级量化结构：上层先量化，下层编码依赖量化后的上层，最终解码器同时读取两级码字。联合训练重建模型，冻结后训练两级连续潜变量的联合条件生成器。阶段 B 优先验证 latent flow matching，并保留 latent DDPM 对照；原论文的自回归先验仅作为备选。
 
+> **2026-11-29 实现状态：** Stage A 当前训练的是 `latent_mode='continuous_vector'` 的**连续 XYZV AE**（`vector_dim` 瓶颈 + Doppler head），Stage 2 使用**专属 RF PTv2 + latent flow**。下文 §5–§7.6 的两级 VQ-VAE-2 是原始设计/对照线；§7.7 和 §8.4 已按连续 AE 更新。
+
 单帧编码使用原生 PyTorch 实现的三级 Point Transformer V2（PTv2），包含分组向量注意力、相对位置编码和网格池化。从头训练。Top 查询读取第三级编码后的逐点特征，bottom 查询默认读取第一级。用 `--bottom-stage 2` 比较第二级。每级读出均位于该级降采样和局部注意力之后。量化后的 top 默认参与 bottom 编码，`--no-top-context` 提供并行量化对照。
 
 第一版上下两级均逐帧编码、跨帧共享权重和码本。6 帧保留各自码字；跨帧生成关系由后续时序先验建模。暂不把整个片段压成单个上层码字，以便分别检查逐帧重建和时序生成。
@@ -227,29 +229,33 @@ epsilon [B,120,64]
 
 ### 7.7 CFAR Top‑128 到实测点云的 Stage 2 条件流（2026-11-25）
 
+> **2026-11-29 更新：** Stage 2 的 codec 已切换为 **continuous-vector XYZV AE**（`latent_mode='continuous_vector'` + `doppler_weight`），不再使用两级 VQ 码本，也不再执行 `encode_prequant`/末端量化。§7.1–7.6 中的 VQ 描述保留为 Stage A 的另一条线；本节的 `Z_gt` 是 `encode_latent` 的连续向量。
+
 在 Stage B 的 SMPL 时序条件旁加入一份物理仿真点云。项目基线以 RF Genesis 的 128 格预算为参考。现有 FMCW 前端先运行 CFAR 或历史背景检测，再按通道总功率保留最强的至多 128 个 RD 格，最后用本机标定的 DBF 测角。在 bend001 的 904 个对齐帧上，评测采用 RF 增益 1e8、便携 CFAR、关闭 RDA，并从第 0 帧初始化背景。使用 Top‑128 时平均输出点数由 610.2 降到 121.1（GT 95.8），高速点逐帧比例由 32.30% 降到 0.68%（GT 0.84%）。Precision@10cm 由 0.413 升到 0.554，Recall 由 0.604 降到 0.435，10cm 网格质量 TV 由 0.869 升到 0.891。物理先验提供回波位置、速度和可见性线索，条件流可进一步修正漏检和局部点数占比。 [FMCW 前端和限额协议](RF_GENESIS_REVIEW_20261124.md#9-rf-genesis-物理前端)
 
 **配对缓存。** 按序列、雷达、帧号与采集时间戳对应同一帧的 SMPL、仿真先验和真实雷达点云。存储 `rf_xyzv [T,128,4]` 与 `rf_valid [T,128]`，切片后供六帧 codec 使用。每帧保留实际有效点，缺位使用 padding 和掩码。点序无需对应，空先验帧仍可用 SMPL 条件建模。先验与 GT 的 XYZ 统一转换到 Stage A 的逐帧 Th 相对坐标与 `xyz_scale`，速度以 m/s 保存。缓存标识记录雷达位姿和轴约定、SMPL 与时间起点、仿真和检测配置、背景初始化帧以及 split。已有 904 帧报告存储了评测指标，训练缓存需要从同一配置重新导出 XYZV。
 
-**源端和目标端。** Stage 2（阶段 B）对齐的是两个配对点云的 latent。先由掩码点集编码器读取物理点云 XYZV，并融合 SMPL 时序条件，投影出流的起点 `Z_rf`。训练目标 `Z_gt` 来自冻结 VQ‑VAE‑2 对同帧实测点云执行 `encode_prequant`。上下层都采用 §7.1 的标准化和张量布局。物理编码器可先用 `Z_gt` 做源端适配，之后用固定的源端特征定义首版配对流的训练路径。流另外读取 RF token 与 SMPL 时序 token。集合编码与 latent 监督按帧配对。
+**源端和目标端。** Stage 2（阶段 B）对齐的是两个配对点云的 latent。先由**专属 RF PTv2 编码器**（`SimulatedPointEncoder`，输入 XYZV）读取物理点云并融合 SMPL 时序条件，投影出流的起点 `Z_rf`。训练目标 `Z_gt` 来自冻结**连续 XYZV AE** 对同帧实测点云执行 `encode_latent`，是 `vector_dim` 连续向量，不是两级量化前特征；不再查码本。物理编码器用 `source_mse` 对齐到 `Z_gt`；`frozen_ae` 是直接用 AE Encoder 编码 RF 的基线。流另外读取 RF token 与 SMPL 时序 token。集合编码与 latent 监督按帧配对。
 
 ```text
-物理照射 → CFAR Top‑128 → 掩码点集编码 + SMPL 时序 → Z_rf
-实测 GT → 冻结 Encoder → 上下两层量化前特征 → 标准化 → Z_gt
+物理照射 → CFAR Top‑128 → 专属 RF PTv2（XYZV）+ SMPL 时序 → Z_rf
+实测 GT → 冻结连续 XYZV AE Encoder → Z_gt（vector_dim 连续向量）
 
 Z_t = (1 - t) * Z_rf + t * Z_gt
 u_target = Z_gt - Z_rf
 
-推理：Z_rf → 积分条件流 → 两层反标准化 → 冻结码本 → 冻结 Decoder → 校正后的点云
+推理：Z_rf → 积分条件流 → 冻结连续 AE Decoder（budget/presence）→ 校正后的点云
 ```
 
-**冻结范围。** Stage 2 开始时固定整套 VQ‑VAE‑2，包括 Encoder、原有条件编码、上下层码本和 Decoder。Codec 始终处于 `eval()`，关闭参数梯度，从 Stage 2 优化器中排除，并跳过码本 EMA 更新。使用 `encode_prequant` 提取监督 latent，使用 `decode_prequant` 在积分完成后量化一次并重建。Stage 2 的学习参数位于物理编码与条件融合、流速度场和点数及空帧预测分支。验收时核对 codec 的参数和码本缓冲区，并用真实两级 latent、真实预算和空帧状态复现 Stage A 的重建成绩。 [现有 codec 接口](radar_diffusion/vqvae2.py)
+**冻结范围。** Stage 2 开始时固定整套连续 XYZV AE，包括 Encoder、原有条件编码和 Decoder。Codec 始终处于 `eval()`，关闭参数梯度，从 Stage 2 优化器中排除；continuous-vector 模式没有码本，因此不存在码本 EMA 更新。使用 `encode_latent` 提取监督连续向量，使用 `decode_latent` 在积分完成后直接解码；不再执行 `encode_prequant` 或末端量化。Stage 2 的学习参数位于专属 RF 编码器、条件融合、流速度场和点数及空帧预测分支。验收时核对 codec 的参数，并用真实连续 latent、真实预算和空帧状态复现 Stage A 的重建成绩。 [现有 codec 接口](radar_diffusion/vqvae2.py)
 
-输入的 128 格容量独立于输出点数。第一版沿用 codec 的 `32/64/128/256` 点数预算档与空帧接口，推理所需的预算和 presence 由条件分支自主预测。冻结解码器当前输出 XYZ，先验多普勒可以参与条件编码。生成速度需要独立的输出头或支持 XYZV 的 codec，速度指标在具备相应输出之后验收。
+输入的 128 格容量独立于输出点数。第一版沿用连续 AE 的 `32/64/128/256` 点数预算档与空帧接口，推理所需的预算和 presence 由条件分支自主预测。`doppler_weight` 开启时连续 Decoder 输出 XYZ + Doppler，速度指标可按 validation 口径验收；未开启时输出 XYZ，先验多普勒只参与条件编码。
+
+**Stage A 形态与专属编码器。** Stage A 的连续 AE 使用 `latent_mode='continuous_vector'`：上层/下层 slot 读出拼接后经 `to_vector` 压成 `vector_dim` 连续瓶颈，`top_book/bottom_book=None`，Decoder 直接吃连续向量；`doppler_weight>0` 时带 Doppler head。Stage 2 额外训练一个 RF 专用 PTv2（`SimulatedPointEncoder`，输入 XYZV），用 `source_mse` 对齐到 `encode_latent`；`frozen_ae` 是同一冻结 AE Encoder 直接编码 RF 的基线。
 
 Stage 2 选错输出档位时的 codec 鲁棒性，以及所选预算与目标 latent 的配对方式，见 §8.4。
 
-**验收。** 单条 bend001 可用于核查时间戳、坐标和前向链路。正式训练和评测按序列或受试者划分，跨划分不复用重叠片段。使用同一留出 GT 比较物理 Top‑128、只用 SMPL 的 flow、SMPL 加同帧 RF 先验的 flow。两组 flow 固定 codec、数据、预算策略、种子与网络求值次数。并行记录 GT latent 重建，以判断 Stage A 本身的分布误差。采用完整有效 GT 报告逐帧 Precision、Recall、F1、Chamfer、点数误差、空帧率，以及固定世界网格上的 5/10/20cm 质量 TV 和邻域 W1。 [评测标准](EVALUATION_STANDARD.md)
+**验收。** 单条 bend001 可用于核查时间戳、坐标和前向链路。正式训练和评测按序列或受试者划分，跨划分不复用重叠片段。使用同一留出 GT 比较物理 Top‑128、只用 SMPL 的 flow、SMPL 加同帧 RF 先验的 flow。两组 flow 固定 codec、数据、预算策略、种子与网络求值次数。并行记录 GT 连续 latent 重建，以判断 Stage A 本身的分布误差。采用完整有效 GT 报告逐帧 Precision、Recall、F1、Chamfer、点数误差、空帧率，以及固定世界网格上的 5/10/20cm 质量 TV 和邻域 W1。 [评测标准](EVALUATION_STANDARD.md)
 
 ## 8. 启动阶段 A
 
@@ -275,6 +281,8 @@ python -m radar_diffusion.train_vqvae2 \
 双卡可用 `torchrun --standalone --nproc_per_node=2 -m radar_diffusion.train_vqvae2`，指定 `--device cuda`，每卡各自 preload。双卡实验使用独立输出目录。恢复时在原输出目录指定 `--resume <输出目录>/last.pt`，`--epochs` 或 `--steps` 表示累计训练长度。检查点保存两级 EMA 状态、优化器、随机状态和数据消费位置，校验缓存指纹、模型、数据设置和卡数。
 
 `best_reconstruction.pt` 按固定验证批的重建损失保存。`best_f1.pt` 是标准化 GT 上序列宏 F1@10cm 的候选。通过 `validation.jsonl` 联合查看局部质量、尾部误差和码本使用情况。离线评测可直接指定留出划分。
+
+Stage 2 使用的 codec 必须是 continuous-vector XYZV AE；在 Stage A 命令中显式加 `--latent-mode continuous_vector --vector-dim 1024 --doppler-weight 0.02`（`vector_dim`/权重按实验配置），否则 `train_latent_flow` 会拒绝 VQ/continuous_tokens 检查点。
 
 ```bash
 python -m radar_diffusion.evaluate_vqvae2 \
@@ -361,7 +369,7 @@ OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m pytest -q tests/test_vqvae2_lr.py 
 
 **待验证的问题。** 同一段实测 GT 除了按规则分配默认档位 `K*`，也可以按其他档位 `K` 重采样并加入 Stage A。例如 `K*=256` 的片段同时产生 `K=128` 和 `K=64` 的训练变体，分别模拟低估一档和两档。希望 Stage 2 选低时，解码器仍能用有限的点保留实测回波的位置、覆盖和局部点数比例。输出点数仍受所选档位限制，点数偏差和空间重建质量分别评估。
 
-**Stage A 的做法。** 保留默认档位的训练样本，并按实验配比追加来自同一段原始 GT 的低档变体。每个样本直接从原始 GT 逐帧调用现有重采样逻辑。一个片段内的非空帧共用所选预算，空帧沿用原始空帧掩码。编码输入、重建目标、有效点掩码与 Decoder 的 `budget` 使用同一档位。对照组与增强组使用相同的片段划分和训练步数，记录各档位占比。 [数据管线](radar_diffusion/data_v5.py) [点数档位与重采样](radar_diffusion/count_tiers.py)
+**Stage A 的做法。** 保留默认档位的训练样本，并按实验配比追加来自同一段原始 GT 的低档变体。每个样本直接从原始 GT 逐帧调用现有重采样逻辑。一个片段内的非空帧共用所选预算，空帧沿用原始空帧掩码。编码输入、重建目标、有效点掩码与 Decoder 的 `budget` 使用同一档位。对照组与增强组使用相同的片段划分和训练步数，记录各档位占比。该逻辑对 continuous-vector AE 与 VQ 均适用；Stage 2 的 flow 侧通过 codec checkpoint 的 `identity['data']['budget_aug']` 继承同一配置。 [数据管线](radar_diffusion/data_v5.py) [点数档位与重采样](radar_diffusion/count_tiers.py)
 
 **实现（2026-11-25）。** `train_vqvae2` 新增 `--budget-aug 'from:to[:fraction],...'`。数据集层按稳定哈希选择低档变体。`tier` 仍记默认档，`budget`、重采样目标、`counts`/`mask` 与 Decoder 条件使用变体档。在线验证仍使用默认档。规范化配置进入 data manifest identity。`config.json` 的 `training_budget_counts` 记录各档样本量，`training_budget_variant_clips` 记录实际追加的变体数量。改变增强配置需新建输出目录。
 
@@ -375,11 +383,28 @@ python -m radar_diffusion.train_vqvae2 ... \
 
 20261124_012828 这轮开启 plateau 后在 160k 已降到 2e-5 下限，随后 120k 步指标基本走平；新 run 应关闭 plateau 并把 `min_lr` 降到 5e-6，避免把调度饱和误判为配方饱和。单变量比较时，对照组使用相同 schedule、相同步数且省略 `--budget-aug`。
 
-**Stage 2 的配对。** 冻结增强后的整套 codec。让流读取所选预算 `K`，监督目标用同一档位 GT 产生的两级量化前特征 `Z_gt(K)`，解码也使用 `K`。档位预测分支仍以默认档位 `K*` 为标签，逐帧 presence 仍用真实空帧状态监督。若流产生的是 `Z_gt(256)` 一类的 latent，而 Decoder 收到 128 或 64，这属于跨档位解码。上述同档位增强不会直接训练这一组合，需用 `encode_prequant` 和 `decode_prequant` 单独评测。若这种错配在端到端评测中常见，再测试显式的跨档位重建训练。 [Codec 接口](radar_diffusion/vqvae2.py)
+**Stage 2 的配对。** 冻结增强后的整套连续 XYZV AE。让流读取所选预算 `K`，监督目标用同一档位 GT 经 `encode_latent` 产生的连续向量 `Z_gt(K)`（不是两级 prequant），解码也使用 `K`。档位预测分支仍以默认档位 `K*` 为标签，逐帧 presence 仍用真实空帧状态监督。若流产生的是 `Z_gt(256)` 一类的连续 latent，而 Decoder 收到 128 或 64，这属于跨档位解码。上述同档位增强不会直接训练这一组合，需用 `encode_latent` 和 `decode_latent` 单独评测。若这种错配在端到端评测中常见，再测试显式的跨档位重建训练。 [Codec 接口](radar_diffusion/vqvae2.py)
 
-**验收。** 在同一批留出片段上对比现有 codec 和多档位 codec，分别报告默认档位、`256→128`、`256→64`。每种误选情况用相同的解码预算，分别测同档位 latent、默认档 latent 和 Stage 2 自主预测三个条件。使用原始 GT 作为参照，将同档位重采样本身的误差一并报告。记录点数误差、Precision、Recall、F1、Chamfer、覆盖，以及匹配 GT 网格分布的 5/10/20cm TV 和 W1，检查误选档时的改善和默认档的性能变化。 [评测标准](EVALUATION_STANDARD.md)
+**实现（2026-11-29）。** `train_latent_flow` 从 Stage A codec checkpoint 的 `identity['data']['budget_aug']` 读取 Stage A 的多档位配置，只传给 **train split**；val 保持默认档。Stage 2 `identity` 记录 `budget_aug`，改变它需新建输出目录。专属 RF PTv2 由 `SimulatedPointEncoder` 实现（输入 XYZV），用 `source_mse` 对齐冻结连续 AE 的 `encode_latent`；`frozen_ae` 是直接用 AE Encoder 编码 RF 的基线。Stage 2 只接受 `latent_mode='continuous_vector'` 且 `doppler_weight>0` 的 codec。回归测试见 `tests/test_latent_flow.py`。
 
-离线 codec 评测可用 `--budget-pair`。先在指定 split 中筛出默认档为源档的片段，再用固定 seed 选取同一批片段。报告顶层给出默认档重建，`budget_pair.target_latent` 给出目标档编码和解码，`budget_pair.nominal_latent` 给出默认档编码、目标档解码。三组均报告 `count_vs_raw`，均可在 Stage 2 接入前完成。端到端结果需要 Stage 2 自主预测。
+```bash
+python -m radar_diffusion.prepare_latent_flow_rf \
+  --cache "$cache" --data-root "$dataset_compact" --calibrations "$calibration.json" \
+  --smpl-model "$SMPL_MODEL" --output "$rf_root" --split train val --gain 1e8
+
+python -m radar_diffusion.train_latent_flow \
+  --codec "$codec/last.pt" --cache "$cache" --rf-root "$rf_root" \
+  --output "$stage2" --steps 20000 --source-encoder ptv2 --device cuda:0
+```
+
+```bash
+python -m pytest -q tests/test_folding_decoder.py tests/test_vqvae2.py tests/test_latent_flow.py
+```
+
+
+**验收。** 在同一批留出片段上对比现有 codec 和多档位 codec，分别报告默认档位、`256→128`、`256→64`。每种误选情况用相同的解码预算，分别测同档位 latent、默认档 latent 和 Stage 2 自主预测三个条件；连续 AE 下前两者分别是 `encode_latent(K)` 和 `encode_latent(K*)`，都在连续空间，不查码本。使用原始 GT 作为参照，将同档位重采样本身的误差一并报告。记录点数误差、Precision、Recall、F1、Chamfer、覆盖，以及匹配 GT 网格分布的 5/10/20cm TV 和 W1，检查误选档时的改善和默认档的性能变化。 [评测标准](EVALUATION_STANDARD.md)
+
+离线 codec 评测可用 `--budget-pair`。先在指定 split 中筛出默认档为源档的片段，再用固定 seed 选取同一批片段。报告顶层给出默认档重建，`budget_pair.target_latent` 给出目标档编码和解码，`budget_pair.nominal_latent` 给出默认档编码、目标档解码。三组均报告 `count_vs_raw`，均可在 Stage 2 接入前完成。连续 AE 下三组 latent 都是 `vector_dim` 连续向量，`encode_latent`/`decode_latent` 直接使用；端到端结果需要 Stage 2 自主预测。
 
 ```bash
 python -m radar_diffusion.evaluate_vqvae2 --cache "$cache" --checkpoint "$checkpoint" \

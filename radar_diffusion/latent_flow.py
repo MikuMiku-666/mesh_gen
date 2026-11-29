@@ -138,7 +138,8 @@ class SimulatedPointEncoder(nn.Module):
 class LatentFlow(nn.Module):
     """A temporal vector field with simulated XYZV and SMPL context."""
 
-    def __init__(self, config, width=256, heads=8, depth=4, *, source_encoder='ptv2'):
+    def __init__(self, config, width=256, heads=8, depth=4, *,
+                 source_encoder='ptv2', smpl_conditioning='pooled'):
         super().__init__()
         self.source_encoder = SimulatedPointEncoder(config) if source_encoder == 'ptv2' else None
         self.rf_points = nn.Sequential(nn.Linear(4, width), nn.SiLU(), nn.Linear(width, width))
@@ -160,6 +161,13 @@ class LatentFlow(nn.Module):
         self.out = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, config.vector_dim))
         nn.init.zeros_(self.out[-1].weight)
         nn.init.zeros_(self.out[-1].bias)
+        self.smpl_attention = None
+        if smpl_conditioning == 'cross_attention':
+            self.smpl_projection = nn.Linear(config.width, width)
+            self.smpl_slot_projection = nn.Linear(16, width, bias=False)
+            self.smpl_query_norm = nn.LayerNorm(width)
+            self.smpl_attention = nn.MultiheadAttention(width, heads, batch_first=True)
+            self.register_buffer('smpl_frequencies', 10 ** torch.linspace(0, -4, 8), persistent=False)
 
     def conditions(self, anchor, rf, valid, smpl):
         features = self.rf_points(rf)
@@ -169,28 +177,45 @@ class LatentFlow(nn.Module):
         context = self.context(context + self.frame_position)
         return context, self.count(context.mean(1)), self.presence(context).squeeze(-1)
 
-    def forward(self, latent, t, context, tier, presence):
+    def smpl_memory(self, tokens):
+        if tokens is None:
+            return None
+        positions = torch.arange(tokens.shape[-2], device=tokens.device, dtype=torch.float32)
+        phase = positions[:, None] * self.smpl_frequencies
+        slots = self.smpl_slot_projection(torch.cat((phase.sin(), phase.cos()), dim=-1))
+        return (self.smpl_projection(tokens) + slots).flatten(0, 1)
+
+    def forward(self, latent, t, context, tier, presence, *, smpl_memory=None):
         phase = t[:, None].float() * self.frequencies
         time = self.time_in(torch.cat((phase.sin(), phase.cos()), dim=-1))
         tokens = self.latent_in(latent) + context + (time + self.budget(tier))[:, None]
+        if self.smpl_attention is not None:
+            if smpl_memory is None:
+                raise ValueError('Cross-attention requires the unpooled SMPL conditions')
+            query = self.smpl_query_norm(tokens).flatten(0, 1).unsqueeze(1)
+            attended, _ = self.smpl_attention(query, smpl_memory, smpl_memory, need_weights=False)
+            tokens = tokens + attended.reshape_as(tokens)
         return self.out(self.blocks(tokens)).masked_fill(~presence[..., None], 0)
 
-    def integrate(self, anchor, context, tier, presence, steps):
+    def integrate(self, anchor, context, tier, presence, steps, *, smpl_memory=None):
         latent = anchor.masked_fill(~presence[..., None], 0)
         h = 1 / steps
         for i in range(steps):
             t = latent.new_full((len(latent),), i * h)
-            a = self(latent, t, context, tier, presence)
-            b = self(latent + h * a, t + h, context, tier, presence)
+            a = self(latent, t, context, tier, presence, smpl_memory=smpl_memory)
+            b = self(latent + h * a, t + h, context, tier, presence, smpl_memory=smpl_memory)
             latent = latent + (.5 * h) * (a + b)
         return latent
 
 
-def source_conditions(codec, batch, *, source_encoder=None):
+def source_conditions(codec, batch, *, source_encoder=None, return_tokens=False):
     rf, valid = batch['rf_xyzv'], batch['rf_mask']
     with torch.no_grad():
-        smpl = codec.condition(batch).mean(-2)
+        tokens = codec.condition(batch)
+        smpl = tokens.mean(-2)
         if source_encoder is None:
-            source = batch | {'points': rf[..., :3], 'mask': valid}
-            return codec.encode_latent(source), smpl
-    return source_encoder(rf, valid, smpl), smpl
+            xyz_batch = batch | {'points': rf[..., :3], 'mask': valid}
+            anchor = codec.encode_latent(xyz_batch)
+    if source_encoder is not None:
+        anchor = source_encoder(rf, valid, smpl)
+    return (anchor, smpl, tokens) if return_tokens else (anchor, smpl)

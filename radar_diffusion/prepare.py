@@ -52,12 +52,27 @@ def prepare_cache(root, split_path, output, limit_per_split=None, max_gap=.25,
     if radar_file.is_absolute() or '..' in radar_file.parts:
         raise ValueError('Radar file must be a safe relative dataset path')
     position = manifest.get('radar_position_m', [0., 0., 2.1])
+    positions = {}
+    origin_file = manifest.get('radar_origins_file')
+    if origin_file:
+        if Path(origin_file).name != origin_file:
+            raise ValueError('Radar origins file must be next to the split manifest')
+        records = json.loads(split_path.with_name(origin_file).read_text(encoding='utf-8-sig'))
+        for name in names:
+            origin = records.get(name, {}).get('origin')
+            if (not isinstance(origin, list) or len(origin) != 3
+                    or not all(isinstance(v, (float, int)) and math.isfinite(v) for v in origin)):
+                raise ValueError(f'Missing or invalid radar origin for {name}')
+            positions[name] = origin
     feature_version = manifest.get('feature_version', FEATURE_VERSION)
     if feature_version not in (FEATURE_VERSION, MMBODY_PROJECTED_FEATURE_VERSION):
         raise ValueError(f'Unsupported feature version: {feature_version}')
     split_hash = hashlib.sha256(manifest_bytes).hexdigest()
-    signature = hashlib.sha256(json.dumps(dict(split_hash=split_hash, window=window,
-        feature_version=feature_version, max_gap=max_gap, radar_position=position), sort_keys=True).encode()).hexdigest()
+    settings = dict(split_hash=split_hash, window=window, feature_version=feature_version,
+                    max_gap=max_gap, radar_position=position)
+    if positions:
+        settings['radar_positions'] = positions
+    signature = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
     output.mkdir(parents=True, exist_ok=True)
     index_path = output/'index.json'
     if index_path.exists() and not overwrite:
@@ -97,7 +112,7 @@ def prepare_cache(root, split_path, output, limit_per_split=None, max_gap=.25,
                 if len(timestamps) != len(frames):
                     raise ValueError(f'{name}: {len(timestamps)} radar rows != {len(frames)} SMPL frames; not truncating or shifting rows')
                 feature, translations, label_valid, identities, frame_indices = smpl_features(
-                    frames, timestamps, position, max_gap)
+                    frames, timestamps, positions.get(name, position), max_gap)
                 centers = valid_centers(label_valid, identities, frame_indices, timestamps,
                                         radar_valid, window, max_gap)
                 data = dict(features=feature, translations=translations, attributes=attributes,
@@ -120,6 +135,8 @@ def prepare_cache(root, split_path, output, limit_per_split=None, max_gap=.25,
                         count_quantiles={str(p): float(np.percentile(counts, p)) for p in (0, 50, 95, 99, 100)} if len(counts) else {},
                         source_stat=json.loads(str(data['source_stat'])),
                         row_errors=json.loads(str(data['errors_json'])))
+            if name in positions:
+                item['radar_position_m'] = positions[name]
             index['sequences'][name] = item
             index['splits'][split].append(name)
             if split == 'train' and len(counts):

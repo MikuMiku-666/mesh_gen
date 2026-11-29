@@ -95,7 +95,7 @@ def test_sequence_map_uses_same_sequence_contract(cache_case):
         assert z['region_features'].shape == (1, 2, 13)
 
 
-def test_flat_and_one_radar_recordings_with_same_name_have_separate_cache_files(cache_case):
+def test_flat_and_one_radar_recordings_with_same_name_have_separate_cache_files(cache_case, monkeypatch):
     args, output, base = cache_case
     root = base.parent / 'root'
     basename = 'normal_ljz_people1_fast_move_sit_001'
@@ -108,17 +108,32 @@ def test_flat_and_one_radar_recordings_with_same_name_have_separate_cache_files(
         cloud.parent.mkdir()
         cloud.write_text(f'0,{i + 1},0,0,0\n', encoding='utf-8')
     split = base.parent / 'split.json'
+    origins = {name: dict(origin=[0., 0., i * .2]) for i, name in enumerate(names)}
+    (split.parent / 'origins.json').write_text(json.dumps(origins), encoding='utf-8')
     split.write_text(json.dumps(dict(window=1, radar_file='pointcloud/pcdata_aligned.csv',
-                                    splits=dict(train=names))), encoding='utf-8')
+                                    splits=dict(train=names), radar_origins_file='origins.json')), encoding='utf-8')
     aligned_base = base.parent / 'aligned_base'
     index = prepare_cache(root, split, aligned_base)
     assert index['splits']['train'] == names
     for i, name in enumerate(names):
         assert index['sequences'][name]['file'] == f'sequences/{name}.npz'
+        assert index['sequences'][name]['radar_position_m'] == origins[name]['origin']
         with np.load(aligned_base / index['sequences'][name]['file']) as data:
             assert data['attributes'][0, 0] == i + 1
     args[1] = str(aligned_base)
+    origin_flag = args.index('--origin')
+    del args[origin_flag:origin_flag + 4]
+    original = tool.visibility_evidence
+    seen = []
+
+    def observe(vertices, faces, position, grid, **kwargs):
+        seen.append(position.tolist())
+        assert list(grid.config.origin_csv_m) == seen[-1]
+        return original(vertices, faces, position, grid, **kwargs)
+
+    monkeypatch.setattr(tool, 'visibility_evidence', observe)
     assert tool.main(args) == 0
+    assert seen == [origins[name]['origin'] for name in names]
     visibility = json.loads((output / 'index.json').read_text(encoding='utf-8'))
     assert visibility['splits']['train'] == names
     for name in names:

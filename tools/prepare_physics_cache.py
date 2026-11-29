@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import hashlib
 import json
 import os
@@ -85,6 +85,11 @@ def _prepare_sequence(task, state):
     encoder, config, grid = state['encoder'], state['config'], state['grid']
     regions, face_indices = state['regions'], state['face_indices']
     base_index, signature = state['base_index'], state['signature']
+    record = base_index['sequences'][name]
+    position = record.get('radar_position_m', base_index['radar_position_m'])
+    if 'radar_position_m' in record and a.origin is None:
+        config = replace(config, origin_csv_m=tuple(position))
+        grid = SamplingGrid(config)
     smpl_path = root / name / 'smpl/smpl.json'
     smpl_bytes = smpl_path.read_bytes()
     smpl_hash = hashlib.sha256(smpl_bytes).hexdigest()
@@ -122,7 +127,7 @@ def _prepare_sequence(task, state):
             or not label_valid[centers].all()):
         raise ValueError(f'{name}: invalid base-cache timestamps or centers')
     regenerated, translations, valid, _, source_indices = smpl_features(
-        frames, timestamps, base_index['radar_position_m'],
+        frames, timestamps, position,
         base_index['max_gap_seconds'])
     if (not np.array_equal(source_indices, frame_indices)
             or not np.array_equal(valid, label_valid)

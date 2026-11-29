@@ -68,6 +68,7 @@ def augment_cache(base_cache, root, model_path, output, surface_points=48,
         selected = names[:limit_per_split] if limit_per_split is not None else names
         index['splits'][split] = selected
         for name in selected:
+            sequence_position = base['sequences'][name].get('radar_position_m', radar_position)
             smpl_path = root/name/'smpl/smpl.json'
             source_bytes = smpl_path.read_bytes()
             label_hash = hashlib.sha256(source_bytes).hexdigest()
@@ -81,7 +82,7 @@ def augment_cache(base_cache, root, model_path, output, surface_points=48,
             frames = document['frames']
             projected = load_projected_geometry(smpl_path, document, encoder.metadata['asset_sha256'])
             regenerated, translations, valid, _, frame_indices = smpl_features(
-                frames, data['timestamps'], radar_position, base['max_gap_seconds'])
+                frames, data['timestamps'], sequence_position, base['max_gap_seconds'])
             if (not np.array_equal(frame_indices, data['frame_indices'])
                     or not np.array_equal(valid, data['label_valid'])
                     or not np.allclose(regenerated, data['features'], atol=2e-5, rtol=2e-5)
@@ -95,7 +96,7 @@ def augment_cache(base_cache, root, model_path, output, surface_points=48,
                     geo_valid = z['geometry_valid']
                     velocity_valid = z['surface_velocity_valid'] if surface_velocity else None
             else:
-                encoded = encoder.encode(frames, data['timestamps'], radar_position,
+                encoded = encoder.encode(frames, data['timestamps'], sequence_position,
                                          direction.tolist(), base['max_gap_seconds'],
                                          projected_geometry=projected)
                 geo_valid = encoded['geometry_valid']
