@@ -226,6 +226,7 @@ def test_rd_detector_train_resume_and_evaluate_end_to_end(fixture, tmp_path: Pat
         '--lr-schedule', 'constant',
         '--warmup-steps', '0',
         '--eval-every', '2',
+        '--full-eval-every', '3',
         '--save-every', '2',
         '--log-every', '1',
     ]
@@ -234,18 +235,30 @@ def test_rd_detector_train_resume_and_evaluate_end_to_end(fixture, tmp_path: Pat
     assert ckpt1['protocol'] == PROTOCOL
     assert ckpt1['step'] == 2
     assert (run_dir / 'best_loss.pt').is_file()
+    assert ckpt1['full_validation_best'] == {}
+    assert not (run_dir / 'validation_full.jsonl').exists()
 
     assert train_rd_main([*train_args, '--steps', '4', '--resume', str(run_dir / 'last.pt')]) == 0
     ckpt2 = load_checkpoint_file(run_dir / 'last.pt')
     assert ckpt2['step'] == 4
+    full_reports = [
+        json.loads(line) for line in (run_dir / 'validation_full.jsonl').read_text(encoding='utf-8').splitlines()
+    ]
+    assert [report['step'] for report in full_reports] == [3, 4]
+    assert set(ckpt2['full_validation_best']) == {'loss', 'ap', 'f1'}
+    best_full_report = max(full_reports, key=lambda report: report['at_selected_threshold']['exact']['f1'])
+    best_full_path = run_dir / 'best_full_f1.pt'
+    best_full = load_checkpoint_file(best_full_path)
+    assert best_full['step'] == best_full_report['step']
+    assert best_full['selected_threshold'] == best_full_report['selected_threshold']
 
     eval_json = tmp_path / 'eval_val.json'
     assert eval_rd_main([
         '--cache', str(cache),
         '--rd-cache', str(rd_cache),
-        '--checkpoint', str(run_dir / 'best_loss.pt'),
+        '--checkpoint', str(best_full_path),
         '--split', 'val',
-        '--max-clips', '2',
+        '--max-clips', '0',
         '--batch-size', '2',
         '--device', 'cpu',
         '--allow-partial-rd',
@@ -253,7 +266,8 @@ def test_rd_detector_train_resume_and_evaluate_end_to_end(fixture, tmp_path: Pat
     ]) == 0
     report = json.loads(eval_json.read_text(encoding='utf-8'))
     assert report['protocol'] == PROTOCOL
-    assert report['evaluated_frames'] == 4
+    assert report['evaluated_frames'] == best_full_report['evaluated_frames']
+    assert report['at_selected_threshold']['exact']['f1'] == pytest.approx(ckpt2['full_validation_best']['f1'])
     assert 'adaptive_expected_topk' in report
     assert 'rd_init_direct_baseline' in report
 

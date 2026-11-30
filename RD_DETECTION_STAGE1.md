@@ -105,6 +105,10 @@ python3 tools/audit_rd_coverage.py \
 
 先做 20 步短测核对链路，再启动正式训练（默认开启 `--preload-data`）：
 
+训练默认每 1,000 步用固定小样本验证，记录在 `validation.jsonl`。每 5,000 步遍历全量 `val` 的非重叠片段，记录在 `validation_full.jsonl`。达到全量验证间隔的训练也会在结束时全量验证。用 `--full-eval-every` 可调整间隔。
+
+全量验证分别按 loss、AP、精确格 F1 保存 `best_full_loss.pt`、`best_full_ap.pt`、`best_full_f1.pt`，并随权重保存本次全量验证选出的阈值。续训旧 checkpoint 时，全量最佳值从首次全量验证开始累计。旧名称 `best_loss.pt`、`best_ap.pt`、`best_f1.pt` 继续对应小样本验证。
+
 ```bash
 # 1) 20 步冒烟检查
 python3 -m radar_diffusion.train_rd_detector \
@@ -121,7 +125,7 @@ python3 -m radar_diffusion.train_rd_detector \
   --output runs/rd_detector_f6_c30_b16_20261129 \
   --device cuda:0 --steps 60000 --batch-size 16 \
   --lr 3e-4 --min-lr 1e-5 --warmup-steps 1000 --lr-schedule cosine \
-  --preload-data --eval-every 1000 --save-every 1000 --log-every 50
+  --preload-data --eval-every 1000 --full-eval-every 5000 --save-every 1000 --log-every 50
 ```
 
 ### 4.5 离线评测与稳定性判据
@@ -130,7 +134,7 @@ python3 -m radar_diffusion.train_rd_detector \
 python3 -m radar_diffusion.evaluate_rd_detector \
   --cache data_cache/single_person_smpl_holdout_20261129/training \
   --rd-cache data_cache/rd_first_hit_compact_holdout_20261129 \
-  --checkpoint runs/rd_detector_f6_c30_b16_20261129/best_ap.pt \
+  --checkpoint runs/rd_detector_f6_c30_b16_20261129/best_full_ap.pt \
   --split val --max-clips 0 --batch-size 16 --device cuda:0 \
   --output runs/rd_detector_f6_c30_b16_20261129/eval_val_full.json
 ```

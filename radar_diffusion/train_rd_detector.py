@@ -84,10 +84,12 @@ def _arguments(argv=None) -> argparse.Namespace:
         parser.add_argument('--' + name.replace('_', '-'), type=float)
 
     parser.add_argument('--eval-every', type=int, default=1000)
+    parser.add_argument('--full-eval-every', type=int, default=5000,
+                        help='Steps between full validation passes used to select best_full checkpoints')
     parser.add_argument('--save-every', type=int, default=1000)
     parser.add_argument('--log-every', type=int, default=50)
     args = parser.parse_args(argv)
-    if (min(args.epochs or args.steps or 0, args.eval_every, args.save_every,
+    if (min(args.epochs or args.steps or 0, args.eval_every, args.full_eval_every, args.save_every,
             args.log_every, args.dist_timeout_minutes) < 1
             or args.epochs == 0 or args.steps == 0):
         parser.error('Training duration, intervals, and distributed timeout must be positive')
@@ -232,6 +234,7 @@ def train(args: argparse.Namespace, distributed: dict | None) -> int:
 
     step, optimizer_steps = 0, 0
     best_loss, best_ap, best_f1 = None, None, None
+    full_validation_best = {}
     selected_threshold = 0.30
     if previous:
         model.load_state_dict(previous['model_state_dict'])
@@ -242,6 +245,7 @@ def train(args: argparse.Namespace, distributed: dict | None) -> int:
         best_loss = previous.get('best_loss')
         best_ap = previous.get('best_ap')
         best_f1 = previous.get('best_f1')
+        full_validation_best = previous.get('full_validation_best', {})
         selected_threshold = previous.get('selected_threshold', selected_threshold)
         _restore_rng(previous['rank_rng_states'][rank])
         lr_scheduler.load_state_dict(previous.get('lr_scheduler_state_dict'))
@@ -262,6 +266,8 @@ def train(args: argparse.Namespace, distributed: dict | None) -> int:
             identity=identity,
             training_clips=len(dataset),
             validation_clips=len(val_indices),
+            full_validation_clips=len(val_dataset),
+            full_eval_interval=args.full_eval_every,
             preloaded_bytes_per_rank=dataset.preloaded_bytes,
             lr_schedule_steps=target,
             lr_validation_interval=args.eval_every,
@@ -323,8 +329,13 @@ def train(args: argparse.Namespace, distributed: dict | None) -> int:
                 progress.update(1)
 
                 do_eval = step % args.eval_every == 0 or step == target
-                do_save = do_eval or step % args.save_every == 0
+                do_full_eval = step >= args.full_eval_every and (
+                    step % args.full_eval_every == 0 or step == target
+                )
+                do_save = do_eval or do_full_eval or step % args.save_every == 0
                 save_names = ['last.pt']
+                full_save_names = []
+                full_report = None
 
                 if do_eval and rank == 0:
                     progress.set_description_str('RD detector validate')
@@ -360,6 +371,29 @@ def train(args: argparse.Namespace, distributed: dict | None) -> int:
                         best_f1 = val_f1
                         save_names.append('best_f1.pt')
 
+                if do_full_eval and rank == 0:
+                    progress.set_description_str('RD detector full validation')
+                    # Keep any RNG use by the additional validation loader out of training.
+                    with torch.random.fork_rng(devices=[]):
+                        full_report = evaluate_rd_detector(
+                            model, val_dataset, range(len(val_dataset)), device, data['batch_size'],
+                        )
+                    progress.set_description_str('RD detector train')
+                    model.train()
+                    full_report.update(step=step, optimizer_steps=optimizer_steps)
+                    scores = dict(
+                        loss=full_report['losses']['loss'],
+                        ap=full_report['ap'],
+                        f1=full_report['at_selected_threshold']['exact']['f1'],
+                    )
+                    for metric, score in scores.items():
+                        best = full_validation_best.get(metric)
+                        if score is not None and (
+                            best is None or (score < best if metric == 'loss' else score > best)
+                        ):
+                            full_validation_best[metric] = score
+                            full_save_names.append(f'best_full_{metric}.pt')
+
                 if do_eval and distributed and data['lr_plateau']:
                     state = [lr_scheduler.state_dict() if rank == 0 else None]
                     dist.broadcast_object_list(state, src=0)
@@ -381,6 +415,7 @@ def train(args: argparse.Namespace, distributed: dict | None) -> int:
                             best_loss=best_loss,
                             best_ap=best_ap,
                             best_f1=best_f1,
+                            full_validation_best=full_validation_best,
                             selected_threshold=selected_threshold,
                             model_state_dict=model.state_dict(),
                             optimizer_state_dict=optimizer.state_dict(),
@@ -389,6 +424,12 @@ def train(args: argparse.Namespace, distributed: dict | None) -> int:
                             lr_scheduler_state_dict=lr_scheduler.state_dict(),
                             lr_validation_interval=args.eval_every,
                         )
+                        if full_report is not None:
+                            full_payload = payload | {'selected_threshold': full_report['selected_threshold']}
+                            for ckpt_name in full_save_names:
+                                _atomic_torch_save(full_payload, args.output / ckpt_name)
+                            with (args.output / 'validation_full.jsonl').open('a', encoding='utf-8') as stream:
+                                _write_json_line(stream, full_report)
                         for ckpt_name in reversed(save_names):
                             _atomic_torch_save(payload, args.output / ckpt_name)
                     if distributed:
