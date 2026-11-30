@@ -1,0 +1,330 @@
+"""One direction per active RD cell, using a CVAE or discrete angle logits."""
+
+from dataclasses import dataclass
+from math import pi, radians, sin
+
+import torch
+from torch import nn
+import torch.nn.functional as F
+
+from .fmcw import RANGE_STEP, VELOCITY_STEP
+from .rd_init import RD_DOPPLER_BINS, RD_TOTAL_CELLS, RD_ZERO_DOPPLER
+from .rd_angle_data import lookup_cells
+
+
+ANGLE_MAX_DEGREES = 80
+ANGLE_LIMIT = radians(ANGLE_MAX_DEGREES)
+ANGLE_BINS = 2 * ANGLE_MAX_DEGREES + 1
+ANGLE_PEAK_CANDIDATES = 4
+BODY_SLOTS = 12
+JOINT_SLOTS = (0, 1, 2, 0, 1, 2, 0, 3, 4, 0, 3, 4, 5, 6, 7, 5, 8, 9, 8, 9, 10, 11, 10, 11)
+
+
+@dataclass(frozen=True)
+class RDAngleConfig:
+    feature_dim: int
+    rd_width: int
+    xyz_scale: float
+    width: int = 128
+    heads: int = 4
+    body_latent: int = 8
+    cell_latent: int = 4
+    local_degrees: float = 4.0
+    mode: str = 'two_level'
+
+
+def lower_direction(raw_xy):
+    xy = torch.tanh(raw_xy.float()) * sin(ANGLE_LIMIT)
+    radius = torch.linalg.vector_norm(xy, dim=-1, keepdim=True)
+    xy = xy / (radius / .9999).clamp_min(1.)
+    z = -(1. - xy.square().sum(-1, keepdim=True)).clamp_min(1e-8).sqrt()
+    return torch.cat((xy, z), dim=-1)
+
+
+def refine_direction(coarse, residual, max_degrees):
+    """Move on the sphere within the angular cap and distance to the valid boundary."""
+    axis = coarse.new_tensor([0., 1., 0.]).expand_as(coarse)
+    basis_x = F.normalize(torch.linalg.cross(axis, coarse, dim=-1), dim=-1)
+    basis_y = torch.linalg.cross(coarse, basis_x, dim=-1)
+    tangent = residual[..., :1].float() * basis_x + residual[..., 1:].float() * basis_y
+    magnitude = torch.linalg.vector_norm(tangent, dim=-1, keepdim=True)
+    xy_margin = ANGLE_LIMIT - torch.asin(coarse[..., :2].abs()).amax(-1, keepdim=True)
+    z_margin = torch.asin((-coarse[..., 2:]).clamp_max(1. - 1e-6))
+    limit = torch.minimum(xy_margin, z_margin).clamp(0., radians(max_degrees))
+    angle = limit * magnitude.tanh()
+    scale = torch.where(magnitude > 1e-5, magnitude.tanh() / magnitude.clamp_min(1e-5), 1.)
+    return angle.cos() * coarse + torch.sinc(angle / pi) * limit * scale * tangent
+
+
+def _masked_mean(values, mask):
+    return values.masked_fill(~mask, 0).sum() / mask.sum().clamp_min(1)
+
+
+def _distribution(params):
+    mean, logvar = params.float().chunk(2, dim=-1)
+    return mean, logvar.clamp(-8., 4.)
+
+
+def _sample(dist, generator=None):
+    mean, logvar = dist
+    noise = torch.randn(mean.shape, dtype=mean.dtype, device=mean.device, generator=generator)
+    return mean + noise * (0.5 * logvar).exp()
+
+
+def _kl(post, prior):
+    mean, logvar = post
+    base, base_var = prior
+    return .5 * (base_var - logvar + (logvar - base_var).exp()
+                 + (mean - base).square() * (-base_var).exp() - 1.)
+
+
+class CellAttention(nn.Module):
+    def __init__(self, width, heads):
+        super().__init__()
+        self.heads = heads
+        self.norm = nn.LayerNorm(width)
+        self.qkv = nn.Linear(width, 3 * width)
+        self.out = nn.Linear(width, width)
+        self.ff = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, 2 * width), nn.SiLU(), nn.Linear(2 * width, width))
+
+    def forward(self, x, mask, bias):
+        b, f, n, width = x.shape
+        channels = width // self.heads
+        q, k, v = self.qkv(self.norm(x)).reshape(b, f, n, 3, self.heads, channels).unbind(3)
+        q, k, v = (t.transpose(-3, -2) for t in (q, k, v))
+        logits = (q @ k.transpose(-1, -2)) * channels ** -.5 + bias.unsqueeze(-3)
+        # A finite sentinel also keeps all-padding frames finite before the output mask.
+        probs = logits.masked_fill(~mask[:, :, None, None, :], -1e4).softmax(-1)
+        attended = (probs @ v).transpose(-3, -2).reshape(b, f, n, width)
+        x = x + self.out(attended)
+        return (x + self.ff(x)).masked_fill(~mask[..., None], 0)
+
+
+class RadarRDAngleModel(nn.Module):
+    def __init__(self, config: RDAngleConfig):
+        super().__init__()
+        if (config.mode not in ('deterministic', 'body', 'two_level', 'logits') or min(config.width, config.heads) < 1
+                or config.width % config.heads or not 0 < config.local_degrees < 30):
+            raise ValueError('Invalid angle model settings')
+        self.config = config
+        w, zb, zc = config.width, config.body_latent, config.cell_latent
+        self.motion = nn.Linear(config.feature_dim, w)
+        self.surface = nn.Linear(22 + 13 + 6, w)
+        self.joint = nn.Linear(17 + 6, w)
+        self.rd_feature_norm = nn.LayerNorm(config.rd_width)
+        self.query = nn.Linear(config.rd_width + 10, w)
+        self.body_query = nn.Linear(w, w)
+        self.body_key = nn.Linear(w, w)
+        self.cell_attention = CellAttention(w, config.heads)
+        self.cell_norm = nn.LayerNorm(w)
+        self.register_buffer('joint_slots', F.one_hot(torch.tensor(JOINT_SLOTS), BODY_SLOTS).float())
+        if config.mode == 'logits':
+            self.azimuth_head = nn.Linear(w, ANGLE_BINS)
+            self.azimuth_embedding = nn.Embedding(ANGLE_BINS, w)
+            self.elevation_head = nn.Sequential(nn.Linear(w, w), nn.SiLU(), nn.Linear(w, ANGLE_BINS))
+            sine = torch.arange(-ANGLE_MAX_DEGREES, ANGLE_MAX_DEGREES + 1, dtype=torch.float64).deg2rad().sin()
+            remaining = 1. - sine[:, None].square() - sine[None, :].square()
+            self.register_buffer('angle_sine', sine.float(), persistent=False)
+            self.register_buffer('angle_valid', remaining >= -1e-14, persistent=False)
+            self.register_buffer('angle_z', -remaining.clamp_min(0.).sqrt().float(), persistent=False)
+            return
+        self.refine_attention = CellAttention(w, config.heads)
+        self.body_prior = nn.Linear(w, 2 * zb)
+        self.body_post = nn.Linear(2 * w, 2 * zb)
+        self.target = nn.Linear(3, w)
+        self.coarse_head = nn.Sequential(nn.Linear(w + zb, w), nn.SiLU(), nn.Linear(w, 2))
+        self.cell_prior = nn.Linear(w + zb + 3, 2 * zc)
+        self.cell_post = nn.Linear(w + zb + 6, 2 * zc)
+        self.refinement_input = nn.Linear(w + 3 + zc, w)
+        self.refine_head = nn.Sequential(nn.LayerNorm(w), nn.Linear(w, 2))
+        nn.init.normal_(self.coarse_head[-1].weight, std=.01)
+        nn.init.zeros_(self.coarse_head[-1].bias)
+
+    def _motion(self, features):
+        if self.config.feature_dim == 173:
+            features = torch.cat((features[..., :160], torch.zeros_like(features[..., 160:163]),
+                                  features[..., 163:]), dim=-1)
+        return self.motion(features).mean(-2)
+
+    def _body(self, batch):
+        surface = batch['surface_features']
+        joints = batch['joint_features'][:, :, batch['joint_features'].shape[2] // 2]
+        origin = batch['radar_origin'][:, None, None, :]
+        positions = torch.cat((surface[..., :3], joints[..., :3]), dim=-2)
+        positions = positions * self.config.xyz_scale + batch['center'][:, :, None, :]
+        speeds = torch.cat((surface[..., 18:21], joints[..., 14:17]), dim=-2)
+        delta = positions - origin
+        radius = torch.linalg.vector_norm(delta, dim=-1)
+        direction = F.normalize(delta, dim=-1)
+        velocity = (speeds * direction).sum(-1)
+        mirror = origin * origin.new_tensor([1., 1., -1.])
+        bounced = positions - mirror
+        bounce_r = .5 * (radius + torch.linalg.vector_norm(bounced, dim=-1))
+        bounce_v = .5 * (speeds * (direction + F.normalize(bounced, dim=-1))).sum(-1)
+        incidence = -(surface[..., 3:6] * direction[..., :surface.shape[-2], :]).sum(-1)
+        incidence = torch.cat((incidence, torch.zeros_like(velocity[..., -24:])), dim=-1)
+        geometry = torch.cat((direction, radius[..., None], velocity[..., None], incidence[..., None]), dim=-1)
+        surfaces, joint_geo = geometry.split((surface.shape[-2], joints.shape[-2]), dim=-2)
+        # Sensor-relative direction, range and speed come from the current origin.
+        surface_local = torch.cat((surface[..., :6], torch.zeros_like(surface[..., 6:18]),
+                                   surface[..., 18:21], torch.zeros_like(surface[..., 21:])), dim=-1)
+        joints_local = torch.cat((joints[..., :3], torch.zeros_like(joints[..., 3:14]), joints[..., 14:]), dim=-1)
+        s = self.surface(torch.cat((surface_local, batch['physics_region_features'], surfaces), dim=-1))
+        j = self.joint(torch.cat((joints_local, joint_geo), dim=-1))
+        context = self._motion(batch['features'])
+        if 'context_features' in batch:
+            context = context + self._motion(batch['context_features'])[:, None, :]
+        tokens = torch.cat((s, j), dim=-2) + context[..., None, :]
+        return tokens, positions, radius, velocity, bounce_r, bounce_v
+
+    def forward(self, batch, detector, cells, *, target_xyz=None, target_mask=None,
+                beta=0., free_bits=.15, generator=None, body_generator=None, cell_generator=None,
+                sample_angles=False):
+        c = self.config
+        mask = cells < RD_TOTAL_CELLS
+        ids = cells.masked_fill(~mask, 0)
+        r_bin, v_bin = ids // RD_DOPPLER_BINS, ids % RD_DOPPLER_BINS
+        radius = r_bin.float() * RANGE_STEP
+        velocity = (v_bin.float() - RD_ZERO_DOPPLER) * VELOCITY_STEP
+        rd = detector['rd_features'].flatten(-2).transpose(-1, -2)
+        rd = rd.gather(-2, ids[..., None].expand(*ids.shape, rd.shape[-1]))
+        rd_strength = rd.float().square().mean(-1, keepdim=True).sqrt().log1p()
+        rd = self.rd_feature_norm(rd)
+        prob = detector['probs'].flatten(-2).gather(-1, ids)
+        anchors, anchor_mask = lookup_cells(batch['rd_init_cells'], batch['rd_init_anchors'], cells)
+        direct = batch['rd_init'][:, :, 0].flatten(-2).gather(-1, ids) > .5
+        anchor_mask = anchor_mask & direct
+        anchors = anchors.masked_fill(~anchor_mask[..., None], 0.)
+        origin = batch['radar_origin'][:, None, None, :]
+        anchor_dir = F.normalize(anchors[..., :3] + batch['center'][:, :, None, :] - origin, dim=-1)
+        anchor_dir = anchor_dir.masked_fill(~anchor_mask[..., None], 0)
+        h = self.query(torch.cat((rd, rd_strength, radius[..., None], velocity[..., None], prob[..., None], anchor_dir,
+                                  anchors[..., 3:4], anchor_mask[..., None].float(),
+                                  origin[..., 2:].expand(*ids.shape, 1)), dim=-1))
+
+        body, xyz_body, br, bv, gr, gv = self._body(batch)
+        direct_score = -.5 * (((radius[..., None] - br[..., None, :]) / .24).square()
+                              + ((velocity[..., None] - bv[..., None, :]) / .45).square())
+        ground_score = -.5 * (((radius[..., None] - gr[..., None, :]) / .24).square()
+                              + ((velocity[..., None] - gv[..., None, :]) / .45).square()) - 2.
+        geometry_score = torch.logaddexp(direct_score, ground_score)
+        similarity = self.body_query(h) @ self.body_key(body).transpose(-1, -2) * c.width ** -.5
+        weights = (geometry_score.clamp_min(-50.) + similarity).softmax(-1)
+        h = h + weights @ body
+        delta_r = r_bin[..., :, None] - r_bin[..., None, :]
+        delta_v = v_bin[..., :, None] - v_bin[..., None, :]
+        psf = (-.5 * (delta_r.square() + delta_v.square()) / 1.2**2).exp()
+        body_kernel = (-.5 * torch.cdist(xyz_body, xyz_body).square() / .15**2).exp()
+        neighborhood = weights @ body_kernel @ weights.transpose(-1, -2)
+        h = self.cell_norm(self.cell_attention(h, mask, psf + 2. * neighborhood - .2 * delta_r.abs()))
+
+        if c.mode == 'logits':
+            return self._discrete_angles(h, mask, origin, radius, velocity, target_xyz, target_mask,
+                                         sample_angles, generator)
+
+        surface_slots = self.joint_slots[torch.cdist(xyz_body[..., :-24, :], xyz_body[..., -24:, :]).argmin(-1)]
+        joint_slots = self.joint_slots.expand(*surface_slots.shape[:2], -1, -1)
+        assignments = torch.cat((surface_slots, joint_slots), dim=-2)
+        slot_weights = weights @ assignments
+        slots = assignments.transpose(-1, -2) @ body
+        slots = slots.sum(1) / assignments.sum((1, 2)).clamp_min(1.)[..., None]
+        direction_gt = None if target_xyz is None else F.normalize(target_xyz - origin, dim=-1)
+        body_kl = cell_kl = h.new_zeros(())
+        body_penalty = cell_penalty = h.new_zeros(())
+        z_body = h.new_zeros((*slots.shape[:2], c.body_latent))
+        if c.mode != 'deterministic':
+            prior = _distribution(self.body_prior(slots))
+            dist = prior
+            if direction_gt is not None:
+                route = slot_weights * target_mask[..., None]
+                summary = (route.transpose(-1, -2) @ self.target(direction_gt)).sum(1)
+                summary = summary / route.sum((1, 2)).clamp_min(1.)[..., None]
+                dist = _distribution(self.body_post(torch.cat((slots, summary), dim=-1)))
+                kl = _kl(dist, prior)
+                active_slots = (route.sum((1, 2)) > 0)[..., None].expand_as(kl)
+                body_kl = _masked_mean(kl, active_slots)
+                body_penalty = _masked_mean(F.relu(kl - free_bits), active_slots)
+            z_body = _sample(dist, body_generator if body_generator is not None else generator)
+        body_sample = slot_weights @ z_body[:, None, :, :]
+        candidate = geometry_score.argmax(-1)
+        candidate_xyz = xyz_body.gather(-2, candidate[..., None].expand(*candidate.shape, 3))
+        candidate_dir = F.normalize(candidate_xyz - origin, dim=-1)
+        seed_dir = torch.where(anchor_mask[..., None], anchor_dir, candidate_dir)
+        # Keep the seed well inside the tanh transition region. Its correction is trainable.
+        seed_xy = torch.atanh((seed_dir[..., :2] / sin(ANGLE_LIMIT)).clamp(-.85, .85))
+        coarse = lower_direction(seed_xy + self.coarse_head(torch.cat((h, body_sample), dim=-1)))
+
+        z_cell = h.new_zeros((*mask.shape, c.cell_latent))
+        if c.mode == 'two_level':
+            inputs = torch.cat((h, body_sample, coarse), dim=-1)
+            prior = _distribution(self.cell_prior(inputs))
+            dist = prior
+            if direction_gt is not None:
+                residual = (direction_gt - coarse).masked_fill(~target_mask[..., None], 0)
+                dist = _distribution(self.cell_post(torch.cat((inputs, residual), dim=-1)))
+                kl = _kl(dist, prior)
+                valid = target_mask[..., None].expand_as(kl)
+                cell_kl = _masked_mean(kl, valid)
+                cell_penalty = _masked_mean(F.relu(kl - free_bits), valid)
+            z_cell = _sample(dist, cell_generator if cell_generator is not None else generator)
+        rough_xyz = radius[..., None] * coarse
+        near = (-.5 * torch.cdist(rough_xyz, rough_xyz).square() / .15**2).exp()
+        refine = self.refinement_input(torch.cat((h, coarse, z_cell), dim=-1))
+        refine = self.refine_attention(refine, mask, psf + 2. * near)
+        direction = refine_direction(coarse, self.refine_head(refine), c.local_degrees)
+        xyz = origin + radius[..., None] * direction
+        result = dict(xyz=xyz, velocity=velocity, direction=direction, coarse_direction=coarse, mask=mask)
+        if target_xyz is not None:
+            error = _masked_mean((xyz - target_xyz).square().sum(-1), target_mask)
+            coarse_error = _masked_mean((origin + rough_xyz - target_xyz).square().sum(-1), target_mask)
+            result['losses'] = dict(loss=error + .25 * coarse_error + beta * (body_penalty + cell_penalty),
+                                    xyz_mse=error, coarse_mse=coarse_error, body_kl=body_kl, cell_kl=cell_kl)
+        return result
+
+    def _elevation_logits(self, features, azimuth):
+        logits = self.elevation_head(features + self.azimuth_embedding(azimuth)).float()
+        return logits.masked_fill(~self.angle_valid[azimuth], -torch.inf)
+
+    def _discrete_angles(self, features, mask, origin, radius, velocity, target_xyz, target_mask,
+                         sample_angles, generator):
+        azimuth_logits = self.azimuth_head(features).float()
+        if target_xyz is not None:
+            target_mask = mask & target_mask if target_mask is not None else mask
+            xy = F.normalize((target_xyz - origin).float(), dim=-1)[..., :2]
+            degrees = xy.clamp(-1., 1.).asin().rad2deg().round().long()
+            angle_ids = degrees.clamp(-ANGLE_MAX_DEGREES, ANGLE_MAX_DEGREES) + ANGLE_MAX_DEGREES
+            azimuth, elevation = angle_ids.unbind(-1)
+            valid = (degrees.abs() <= ANGLE_MAX_DEGREES).all(-1) & self.angle_valid[azimuth, elevation]
+            if (target_mask & ~valid).any():
+                raise ValueError('Measured direction falls outside the radar angle grid')
+            elevation_logits = self._elevation_logits(features, azimuth)
+            count = target_mask.sum().clamp_min(1)
+            azimuth_ce = F.cross_entropy(azimuth_logits.flatten(0, -2),
+                                         azimuth.masked_fill(~target_mask, -100).flatten(), reduction='sum') / count
+            elevation_ce = F.cross_entropy(elevation_logits.flatten(0, -2),
+                                           elevation.masked_fill(~target_mask, -100).flatten(), reduction='sum') / count
+            return dict(mask=mask, losses=dict(loss=azimuth_ce + elevation_ce, azimuth_ce=azimuth_ce,
+                                              elevation_ce=elevation_ce))
+
+        if sample_angles:
+            azimuth = _sample_angle_bins(azimuth_logits, generator)
+            elevation = _sample_angle_bins(self._elevation_logits(features, azimuth), generator)
+        else:
+            scores, candidates = azimuth_logits.log_softmax(-1).topk(ANGLE_PEAK_CANDIDATES, dim=-1)
+            conditional = self._elevation_logits(features.unsqueeze(-2), candidates)
+            elevation_score, elevations = conditional.log_softmax(-1).max(-1)
+            best = (scores + elevation_score).argmax(-1, keepdim=True)
+            azimuth = candidates.gather(-1, best).squeeze(-1)
+            elevation = elevations.gather(-1, best).squeeze(-1)
+        direction = torch.stack((self.angle_sine[azimuth], self.angle_sine[elevation],
+                                 self.angle_z[azimuth, elevation]), dim=-1)
+        xyz = origin + radius[..., None] * direction
+        return dict(xyz=xyz, velocity=velocity, direction=direction, mask=mask)
+
+
+def _sample_angle_bins(logits, generator):
+    probs = logits.flatten(0, -2).softmax(-1)
+    return torch.multinomial(probs, 1, generator=generator).reshape(logits.shape[:-1])
+
+
+RadarRDAngleCVAE = RadarRDAngleModel

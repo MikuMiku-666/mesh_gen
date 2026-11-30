@@ -1,7 +1,7 @@
 # 从条件 RD 检出到真实三维点云：一对一神经测角（Learned DBF）与物理感知 RD-CVAE 设计方案
 
 日期：2026-11-30  
-状态：**Stage 1（条件 RD 检出）已完成训练与全量留出评测验收；Stage 2（一对一神经测角）处于方案定稿阶段，尚未编码或训练。**
+状态：**Stage 1（条件 RD 检出）已完成全量留出评测。Stage 2 的两级 CVAE 已实现并启动训练。**
 
 ---
 
@@ -256,3 +256,11 @@ flowchart TD
    - **点数与空帧**：点数 MAE / Bias、空帧匹配率；
    - **多普勒与联合分布**：`velocity W1`、`sign_mass_tv`、`region × velocity TV`、`xyzv_mass_tv_10cm`；
    - **集合级与随机性诊断**：按 `set_level_v2` 报告参考带 `band_ratio`、条件内离散度及 `unmatched 1-NNA-CD`（检验 CVAE 潜变量是否产生真实的跨采样多样性而无模式坍缩）。
+
+### 首版运行配置
+
+首轮使用新版划分上的 Stage 1 RD 缓存和已做全量留出评测的 `best_loss.pt`，固定阈值为 0.25。新版划分为 211/21/35 条序列，正式训练使用预载、单卡 batch size 8，预算 60,000 步。训练以真实 `GT_RD` 格逐格对齐。验证从条件先验采样，分别报告真实格的测角误差和冻结检出器预测格上的端到端表现。
+
+实现中每个 6 帧片段共享 12 个部位潜变量槽。逐格潜变量进入第二层，约束方向修正不超过 4°，并满足 DBF 的下半球和两轴方向限幅。冻结检出器的格特征先做逐格归一化，另保留对数强度。粗方向从同格直达锚点或按斜距和速度筛选出的 SMPL 候选初始化，再用部位潜变量与上下文预测修正。
+
+训练入口 `python3 -m radar_diffusion.train_rd_angle` 支持 `--mode deterministic`、`--mode body`、`--mode two_level` 和 `--resume last.pt`。离线入口 `python3 -m radar_diffusion.evaluate_rd_angle` 支持 `--oracle-only`、`--max-clips 0` 和多次先验采样。

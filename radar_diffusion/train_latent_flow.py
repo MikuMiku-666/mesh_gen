@@ -1,10 +1,11 @@
-"""Train Stage 2 on paired simulated and measured radar XYZV clips."""
+"""Train Stage 2 from simulated XYZV or soft RD maps and measured radar clips."""
 
 import argparse
 import json
 import math
 from pathlib import Path
 
+import numpy as np
 import torch
 from torch.nn import functional as F
 from torch.utils.data import DataLoader
@@ -13,9 +14,11 @@ from tqdm import tqdm
 from .data_v5 import collate_clips
 from .evaluate_v5 import cohort_indices, summarize, to_device
 from .evaluate_vqvae2 import PROTOCOL as CODEC_PROTOCOL, codec_dataset
-from .fmcw import SLOW
+from .fmcw import SLOW, VELOCITY_STEP
 from .latent_flow import LatentFlow, PairedClips, _file_hash, source_conditions
 from .metrics import evaluate_cloud_pair
+from .prepare import _outside_source
+from .rd_init import PairedRDClips, RD_DOPPLER_BINS, RD_ZERO_DOPPLER, backproject_gt_rd
 from .sampling import FullEpochBatchSampler
 from .train import (_atomic_torch_save, _restore_rng, _rng_snapshot, _write_json_line,
                     cache_manifest, load_checkpoint_file, resolve_device, seed_everything)
@@ -27,11 +30,29 @@ PROTOCOL = 'radar_xyzv_latent_flow_v1'
 
 
 def _flow_inputs(codec, flow, batch):
-    source, smpl, tokens = source_conditions(codec, batch, source_encoder=flow.source_encoder,
-                                            return_tokens=True)
-    context, count, presence = flow.conditions(source, batch['rf_xyzv'], batch['rf_mask'], smpl)
+    if flow.source_kind == 'rd_2d':
+        with torch.no_grad():
+            tokens = codec.condition(batch)
+        source, context, count, presence = flow.rd_conditions(batch['rd_probability'], tokens.mean(-2))
+    else:
+        source, smpl, tokens = source_conditions(codec, batch, source_encoder=flow.source_encoder,
+                                                return_tokens=True)
+        context, count, presence = flow.conditions(source, batch['rf_xyzv'], batch['rf_mask'], smpl)
     memory = flow.smpl_memory(tokens) if flow.smpl_attention is not None else None
     return source, context, count, presence, memory
+
+
+@torch.no_grad()
+def _rd_probabilities(detector, batch):
+    from .evaluate_rd_angle import DETECTOR_KEYS
+
+    conditions = {key: batch[key] for key in DETECTOR_KEYS if key in batch}
+    # Use the entire soft map. The detector receives only inference-time conditions.
+    maps = []
+    for start in range(0, len(conditions['rd_init']), 8):
+        chunk = {key: value[start:start + 8] for key, value in conditions.items()}
+        maps.append(detector(chunk)['logits'].float().sigmoid())
+    return torch.cat(maps)
 
 
 def losses(codec, flow, batch, joint_steps):
@@ -54,7 +75,7 @@ def losses(codec, flow, batch, joint_steps):
     result = dict(flow=fm, count=count, presence=frame)
     total = fm + .1 * (count + frame)
     if flow.source_encoder is not None:
-        paired = presence & batch['rf_mask'].any(-1)
+        paired = presence if flow.source_kind == 'rd_2d' else presence & batch['rf_mask'].any(-1)
         error = (source - target).square().mean(-1)
         source_mse = (error * paired).sum() / paired.sum().clamp_min(1)
         result['source_latent_mse'] = source_mse
@@ -74,15 +95,35 @@ def losses(codec, flow, batch, joint_steps):
     return result
 
 
+def _rd_projection_metrics(points, velocity, gt, radar):
+    generated = backproject_gt_rd(torch.cat((points, velocity[:, None]), dim=-1).numpy(), radar)['cells']
+    measured = np.flatnonzero(gt.numpy().reshape(-1) > 0)
+    intersection = np.intersect1d(generated, measured, assume_unique=True)
+    total = len(generated) + len(measured)
+    fast = np.abs((measured % RD_DOPPLER_BINS - RD_ZERO_DOPPLER) * VELOCITY_STEP) >= 1.
+    fast_count = int(fast.sum())
+    fast_hits = int(np.isin(measured[fast], intersection).sum())
+    g = np.bincount(generated.astype(np.int64) % RD_DOPPLER_BINS, minlength=RD_DOPPLER_BINS)
+    r = np.bincount(measured % RD_DOPPLER_BINS, minlength=RD_DOPPLER_BINS)
+    tv = None if not total else 1.
+    if len(generated) and len(measured):
+        tv = float(.5 * np.abs(g / len(generated) - r / len(measured)).sum())
+    return dict(rd_exact_f1=2. * len(intersection) / total if total else None,
+                rd_fast_recall=fast_hits / fast_count if fast_count else None, rd_doppler_mass_tv=tv)
+
+
 @torch.inference_mode()
-def validate(codec, flow, loader, device, steps, seed, position, *, sequences=None):
+def validate(codec, flow, loader, device, steps, seed, position, *, sequences=None, detector=None):
     flow.eval()
     generator = torch.Generator().manual_seed(seed)
+    anchor_generator = torch.Generator().manual_seed(seed)
     rows = []
     scale = codec.config.xyz_scale
     bins = (torch.arange(SLOW) - SLOW // 2) * codec.config.doppler_step_mps
     for raw in loader:
         batch = to_device(raw, device)
+        if detector is not None:
+            batch['rd_probability'] = _rd_probabilities(detector, batch)
         anchor, context, count_logits, presence_logits, memory = _flow_inputs(codec, flow, batch)
         tier = count_logits.argmax(-1)
         presence = presence_logits >= 0
@@ -93,8 +134,14 @@ def validate(codec, flow, loader, device, steps, seed, position, *, sequences=No
         xyz, mask = xyz.cpu(), mask.cpu()
         doppler = doppler.cpu()
         velocity = codec.doppler_velocity(doppler, mask, generator=generator)
+        if detector is not None:
+            base_xyz, base_mask, base_doppler = codec.decode_latent(
+                anchor, batch | {'budget': budget}, presence, output_size=int(budget.max()), return_doppler=True)
+            base_xyz, base_mask = base_xyz.cpu(), base_mask.cpu()
+            base_v = codec.doppler_velocity(base_doppler.cpu(), base_mask, generator=anchor_generator)
         for b, seq in enumerate(raw['sequence']):
-            radar_position = (sequences or {}).get(seq, {}).get('radar_position_m', position)
+            radar_position = (raw['radar_origin'][b].numpy() if detector is not None else
+                              (sequences or {}).get(seq, {}).get('radar_position_m', position))
             for f, center in enumerate(raw['center'][b]):
                 valid, ref_mask = mask[b, f], raw['mask'][b, f]
                 points = xyz[b, f, valid] * scale + center
@@ -105,6 +152,15 @@ def validate(codec, flow, loader, device, steps, seed, position, *, sequences=No
                 metrics = evaluate_xyzv_pair(points, v, canonical, ref_v, anchors, radar_position, include_groups=False)
                 geo = evaluate_cloud_pair(points, reference, radar_position)
                 metrics.update({k: geo[k] for k in ('f1_5cm', 'f1_10cm', 'chamfer_m', 'voxel_mass_tv_10cm')})
+                if detector is not None:
+                    metrics.update(_rd_projection_metrics(points, v, raw['rd_gt'][b, f], radar_position))
+                    keep = base_mask[b, f]
+                    starting_points = base_xyz[b, f, keep] * scale + center
+                    starting_geo = evaluate_cloud_pair(starting_points, reference, radar_position)
+                    starting_rd = _rd_projection_metrics(starting_points, base_v[b, f, keep],
+                                                         raw['rd_gt'][b, f], radar_position)
+                    metrics.update({f'anchor_{k}': starting_geo[k] for k in ('f1_10cm', 'chamfer_m')})
+                    metrics.update({f'anchor_{k}': value for k, value in starting_rd.items()})
                 metrics.update(sequence=seq, count_abs_error=abs(len(points) - len(reference)),
                                presence_match=int(bool(len(points)) == bool(len(reference))),
                                generated_fast_fraction=float((v.abs() >= 1.).float().mean()) if len(v) else None,
@@ -129,11 +185,12 @@ def validate(codec, flow, loader, device, steps, seed, position, *, sequences=No
 
 def _arguments(argv):
     parser = argparse.ArgumentParser(description=__doc__)
-    for key in ('cache', 'rf-root', 'codec', 'output'):
+    for key in ('cache', 'codec', 'output'):
         parser.add_argument(f'--{key}', type=Path, required=True)
+    for key in ('rf-root', 'rd-cache', 'detector'):
+        parser.add_argument(f'--{key}', type=Path)
     parser.add_argument('--stage', choices=('flow', 'finetune'), default='flow')
-    parser.add_argument('--source-encoder', choices=('ptv2', 'frozen_ae'), default='ptv2',
-                        help='train a separate XYZV PTv2, or reproduce the old frozen XYZ source')
+    parser.add_argument('--source-encoder', choices=('ptv2', 'frozen_ae', 'rd_2d'), default='ptv2')
     parser.add_argument('--smpl-conditioning', choices=('pooled', 'cross_attention'), default='pooled',
                         help='optionally let the flow field attend to the original SMPL tokens')
     parser.add_argument('--steps', type=int, required=True, help='total batches in this stage')
@@ -150,6 +207,13 @@ def _arguments(argv):
     for key in ('lr', 'min-lr', 'decoder-lr'):
         parser.add_argument(f'--{key}', type=float)
     args = parser.parse_args(argv)
+    if args.source_encoder == 'rd_2d':
+        if args.rd_cache is None or args.detector is None or args.rf_root is not None:
+            parser.error('rd_2d requires --rd-cache and --detector')
+        if not args.preload_data and args.steps > 100:
+            parser.error('Long RD runs require --preload-data')
+    elif args.rf_root is None or args.rd_cache is not None or args.detector is not None:
+        parser.error('The point-cloud source requires --rf-root')
     joint = args.stage == 'finetune'
     for key, default in dict(lr=2e-5 if joint else 2e-4, min_lr=2e-6 if joint else 2e-5,
                              decoder_lr=2e-6 if joint else 0.).items():
@@ -168,6 +232,9 @@ def _arguments(argv):
 
 def main(argv=None):
     args = _arguments(argv)
+    for source_root in (args.cache, args.rd_cache, args.rf_root, args.codec, args.detector):
+        if source_root is not None:
+            _outside_source(source_root, args.output)
     device = resolve_device(args.device)
     seed_everything(args.seed)
     codec_hash = _file_hash(args.codec)
@@ -192,23 +259,38 @@ def main(argv=None):
     if args.smpl_conditioning == 'cross_attention':
         flow_settings['smpl_conditioning'] = args.smpl_conditioning
     flow = LatentFlow(config, **flow_settings, source_encoder=args.source_encoder).to(device)
-    if args.source_encoder == 'ptv2':
+    if args.source_encoder in ('ptv2', 'rd_2d'):
         # The old identity is kept byte-for-byte compatible with frozen_ae checkpoints.
         flow_settings['source_encoder'] = args.source_encoder
-    train = PairedClips(codec_dataset(
+    train_clips = codec_dataset(
         args.cache, 'train', config, seed=args.seed, voxel_m=.1, stride=1,
-        preload=args.preload_data, memory_sequences=8, budget_aug=budget_aug),
-        args.rf_root, allow_partial=args.allow_partial_rf)
-    val = PairedClips(codec_dataset(
+        preload=args.preload_data, memory_sequences=8, budget_aug=budget_aug)
+    val_clips = codec_dataset(
         args.cache, 'val', config, seed=args.seed, voxel_m=.1, stride=config.clip_frames,
-        preload=args.preload_data, memory_sequences=8, budget_aug=None),
-        args.rf_root, allow_partial=args.allow_partial_rf)
+        preload=args.preload_data, memory_sequences=8, budget_aug=None)
+    detector = None
+    if args.source_encoder == 'rd_2d':
+        from .evaluate_rd_angle import check_sources, load_detector
+
+        detector, rd_config, rd_identity = load_detector(args.detector, device)
+        if (rd_identity['cache_fingerprint'] != fingerprint or rd_config.clip_frames != config.clip_frames
+                or rd_config.context_frames != config.context_frames or rd_config.window != config.window):
+            raise ValueError('RD detector and Stage A must share their training cache and clip layout')
+        train = PairedRDClips(train_clips, args.rd_cache, preload=args.preload_data)
+        val = PairedRDClips(val_clips, args.rd_cache, preload=args.preload_data)
+        check_sources(train, rd_identity, 'train')
+        check_sources(val, rd_identity, 'val')
+        input_identity = dict(detector=_file_hash(args.detector), train_rd=train.identities, val_rd=val.identities)
+    else:
+        train = PairedClips(train_clips, args.rf_root, allow_partial=args.allow_partial_rf)
+        val = PairedClips(val_clips, args.rf_root, allow_partial=args.allow_partial_rf)
+        input_identity = dict(train_rf=train.identities, val_rf=val.identities)
     validation_ids = cohort_indices(val, min(args.validation_clips, len(val)), args.validation_seed)
     validation = torch.utils.data.Subset(val, validation_ids)
     identity = dict(codec=codec_hash, cache=fingerprint, budget_aug=budget_aug,
-                    train_rf=train.identities, val_rf=val.identities,
                     flow=flow_settings, batch_size=args.batch_size, seed=args.seed,
-                    validation_ids=validation_ids, validation_seed=args.validation_seed, val_steps=args.val_steps)
+                    validation_ids=validation_ids, validation_seed=args.validation_seed, val_steps=args.val_steps,
+                    **input_identity)
     schedule = dict(steps=args.steps, decay_steps=args.steps, lr=args.lr, min_lr=args.min_lr, decoder_lr=args.decoder_lr,
                     joint_steps=args.joint_steps if joint else 0)
     sampler = FullEpochBatchSampler(len(train), args.batch_size, args.seed)
@@ -225,7 +307,7 @@ def main(argv=None):
     if args.resume:
         saved = load_checkpoint_file(args.resume)
         if saved.get('protocol') != PROTOCOL or saved['identity'] != identity:
-            raise ValueError('Resume requires the same codec, paired data, source encoder, and validation cohort')
+            raise ValueError('Resume requires the same codec, source inputs, encoder, and validation cohort')
         same_phase = saved['stage'] == args.stage
         if same_phase:
             old_schedule = saved['schedule']
@@ -264,6 +346,8 @@ def main(argv=None):
             for raw in loader:
                 flow.train()
                 batch = to_device(raw, device)
+                if detector is not None:
+                    batch['rd_probability'] = _rd_probabilities(detector, batch)
                 decay_steps = schedule['decay_steps']
                 fraction = min(1., counters['phase_step'] / max(decay_steps - 1, 1))
                 lr = args.min_lr + .5 * (args.lr - args.min_lr) * (1 + math.cos(math.pi * fraction))
@@ -290,7 +374,8 @@ def main(argv=None):
                 if step % args.eval_every == 0 or done:
                     progress.set_description_str(f'XYZV {args.stage} validation')
                     report = validate(codec, flow, val_loader, device, args.val_steps, args.validation_seed,
-                                      index.get('radar_position_m', [0, 0, 2.1]), sequences=index['sequences'])
+                                      index.get('radar_position_m', [0, 0, 2.1]), sequences=index['sequences'],
+                                      detector=detector)
                     with (args.output / 'validation.jsonl').open('a', encoding='utf-8') as stream:
                         _write_json_line(stream, dict(**counters, stage=args.stage,
                                                      velocity_reference='canonical', **report))

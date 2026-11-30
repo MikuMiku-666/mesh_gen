@@ -141,9 +141,15 @@ class LatentFlow(nn.Module):
     def __init__(self, config, width=256, heads=8, depth=4, *,
                  source_encoder='ptv2', smpl_conditioning='pooled'):
         super().__init__()
-        self.source_encoder = SimulatedPointEncoder(config) if source_encoder == 'ptv2' else None
-        self.rf_points = nn.Sequential(nn.Linear(4, width), nn.SiLU(), nn.Linear(width, width))
-        self.context_in = nn.Linear(2 * width + config.width + config.vector_dim + 1, width)
+        self.source_kind = source_encoder
+        if source_encoder == 'rd_2d':
+            from .rd_flow_encoder import RDProbabilityEncoder
+            self.source_encoder = RDProbabilityEncoder(config.vector_dim, width, config.width)
+            self.context_in = nn.Linear(width + config.width + config.vector_dim + 1, width)
+        else:
+            self.source_encoder = SimulatedPointEncoder(config) if source_encoder == 'ptv2' else None
+            self.rf_points = nn.Sequential(nn.Linear(4, width), nn.SiLU(), nn.Linear(width, width))
+            self.context_in = nn.Linear(2 * width + config.width + config.vector_dim + 1, width)
         self.frame_position = nn.Parameter(torch.empty(config.clip_frames, width))
         nn.init.normal_(self.frame_position, std=.02)
         self.context = nn.TransformerEncoder(
@@ -173,8 +179,15 @@ class LatentFlow(nn.Module):
         features = self.rf_points(rf)
         count = valid.sum(-1, keepdim=True)
         mean, maximum = _masked_pool(features, valid)
-        context = self.context_in(torch.cat((anchor, mean, maximum, smpl, count.log1p()), dim=-1))
-        context = self.context(context + self.frame_position)
+        return self._context(torch.cat((anchor, mean, maximum, smpl, count.log1p()), dim=-1))
+
+    def rd_conditions(self, probability, smpl):
+        anchor, descriptor, mass = self.source_encoder(probability, smpl)
+        context, count, presence = self._context(torch.cat((anchor, descriptor, smpl, mass), dim=-1))
+        return anchor, context, count, presence
+
+    def _context(self, inputs):
+        context = self.context(self.context_in(inputs) + self.frame_position)
         return context, self.count(context.mean(1)), self.presence(context).squeeze(-1)
 
     def smpl_memory(self, tokens):
