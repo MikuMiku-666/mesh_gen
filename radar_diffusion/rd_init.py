@@ -410,16 +410,18 @@ def compute_frame_rd_init(
             cells=np.empty(0, dtype=np.uint16),
             features=np.empty((0, len(RD_FEATURE_NAMES)), dtype=np.float16),
             anchors=np.empty((0, len(CELL_ANCHOR_NAMES)), dtype=np.float16),
+            direct_ray_counts=np.empty(0, dtype=np.uint32),
         )
 
     all_cells = np.unique(np.concatenate([direct_cells, ground_cells]))
     m = len(all_cells)
     features = np.zeros((m, len(RD_FEATURE_NAMES)), dtype=np.float64)
     anchors = np.zeros((m, len(CELL_ANCHOR_NAMES)), dtype=np.float64)
+    ray_counts = np.zeros(m, dtype=np.uint32)
 
     if len(direct_cells):
         idx = np.searchsorted(all_cells, direct_cells)
-        ray_counts = np.bincount(idx, minlength=m)
+        ray_counts = np.bincount(idx, minlength=m).astype(np.uint32)
         area_sum = np.bincount(idx, weights=direct_area, minlength=m)
         cos_weighted = np.bincount(idx, weights=direct_area * direct_cos, minlength=m)
         rcs_sum = np.bincount(idx, weights=direct_rcs, minlength=m)
@@ -464,7 +466,7 @@ def compute_frame_rd_init(
 
     features_f16 = np.clip(features, -32000.0, 32000.0).astype(np.float16)
     anchors_f16 = np.clip(anchors, -32000.0, 32000.0).astype(np.float16)
-    return dict(cells=all_cells, features=features_f16, anchors=anchors_f16)
+    return dict(cells=all_cells, features=features_f16, anchors=anchors_f16, direct_ray_counts=ray_counts)
 
 
 def scatter_rd_init(

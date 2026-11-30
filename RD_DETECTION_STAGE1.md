@@ -97,6 +97,10 @@ python3 tools/audit_rd_coverage.py \
   --output runs/rd_detector_audit_20261129.json
 ```
 
+报告的 `cell_multiplicity` 按帧和 RD 格统计 `SMPL` 直达射线命中数与重采样前的实测点数，包括两侧各自的计数分布、同格联合计数和高速格子集。高速默认按格中心 `|v| ≥ 1 m/s`，可用 `--high-speed-mps` 调整。射线命中数取决于角度采样分辨率，同一块表面可被多条射线命中。
+
+新生成的缓存以 `init_direct_ray_counts` 保存每格精确整数，旧缓存用 `direct_log_rays` 恢复分档计数。`gt_counts` 已保存每格的实测点数。二分类标签仍按格内是否有点生成。
+
 ### 4.4 训练条件 RD 检出网络
 
 先做 20 步短测核对链路，再启动正式训练（默认开启 `--preload-data`）：

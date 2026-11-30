@@ -97,6 +97,9 @@ def test_compute_frame_rd_init_doppler_sign_ground_and_3d_anchors():
         supersample=1, ground_bounce=False, raster_backend='numpy',
     )
     assert len(init_rec['cells']) > 0
+    assert init_rec['direct_ray_counts'].dtype == np.uint32
+    np.testing.assert_array_equal(init_rec['direct_ray_counts'] > 0, init_rec['features'][:, 0] > 0.5)
+    assert (init_rec['direct_ray_counts'] > 1).any()
     v_bins_rec = init_rec['cells'] % RD_DOPPLER_BINS
     assert (v_bins_rec > RD_ZERO_DOPPLER).all()
 
@@ -159,7 +162,8 @@ def test_parallel_rd_cache_builder_and_coverage_audit(fixture, tmp_path: Path):
     for name in idx1['sequences']:
         with np.load(rd_serial / idx1['sequences'][name]['file']) as z1, np.load(
                 rd_parallel / idx2['sequences'][name]['file']) as z2:
-            for key in ('init_offsets', 'init_cells', 'init_features', 'init_anchors', 'gt_offsets', 'gt_cells', 'gt_counts'):
+            for key in ('init_offsets', 'init_cells', 'init_features', 'init_anchors', 'init_direct_ray_counts',
+                        'gt_offsets', 'gt_cells', 'gt_counts'):
                 np.testing.assert_array_equal(z1[key], z2[key])
 
     audit_out = tmp_path / 'audit.json'
@@ -173,6 +177,13 @@ def test_parallel_rd_cache_builder_and_coverage_audit(fixture, tmp_path: Path):
     audit = json.loads(audit_out.read_text(encoding='utf-8'))
     assert 'candidate_coverage' in audit['splits']['train']
     assert 'radius_1' in audit['splits']['train']['candidate_coverage']
+    train = audit['splits']['train']
+    multiplicity = train['cell_multiplicity']
+    assert multiplicity['exact_smpl_count_sequences'] == train['sequences']
+    assert sum(multiplicity['all']['gt_points_per_detected_cell'].values()) == train['gt_cells']
+    assert multiplicity['all']['gt_multi_point_cell_fraction'] == train['multi_point_cell_fraction']
+    assert np.asarray(multiplicity['high_speed']['joint_cell_counts']).sum() <= np.asarray(
+        multiplicity['all']['joint_cell_counts']).sum()
 
 
 def test_rd_detector_train_resume_and_evaluate_end_to_end(fixture, tmp_path: Path):

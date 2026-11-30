@@ -25,6 +25,9 @@ from radar_diffusion.rd_init import (
 
 
 ACTION_RE = re.compile(r'_people\d+_(?:fast|slow)_(.+)_\d+$')
+COUNT_EDGES = np.array([1, 2, 3, 4, 8, 16, 32])
+COUNT_LABELS = ('0', '1', '2', '3', '4-7', '8-15', '16-31', '32+')
+COUNT_BINS = len(COUNT_LABELS)
 
 
 def _parse_action(sequence_name: str) -> str:
@@ -38,6 +41,7 @@ def _audit_sequence(
     radii: tuple[int, ...],
     base_npz: Path | None = None,
     max_frames: int | None = None,
+    high_speed_mps: float = 1.0,
 ) -> dict:
     with np.load(rd_npz, allow_pickle=False) as z:
         centers = z['centers']
@@ -50,6 +54,9 @@ def _audit_sequence(
         gt_offsets = z['gt_offsets']
         gt_cells = z['gt_cells']
         gt_counts = z['gt_counts']
+        exact_ray_counts = 'init_direct_ray_counts' in z
+        ray_counts = (z['init_direct_ray_counts'] if exact_ray_counts else
+                      np.rint(np.expm1(init_features[:, 1].astype(np.float64))).astype(np.int64))
         origin = z['radar_origin_m'].astype(np.float64)
         max_r_res = float(z['max_range_bin_residual'])
         max_v_res = float(z['max_doppler_bin_residual'])
@@ -73,6 +80,7 @@ def _audit_sequence(
 
     anchor_errors: list[np.ndarray] = []
     anchor_spreads: list[np.ndarray] = []
+    multiplicity = np.zeros((2, COUNT_BINS, COUNT_BINS), dtype=np.int64)
 
     grid_dir = np.zeros((RD_RANGE_BINS, RD_DOPPLER_BINS), dtype=bool)
     grid_all = np.zeros((RD_RANGE_BINS, RD_DOPPLER_BINS), dtype=bool)
@@ -86,6 +94,18 @@ def _audit_sequence(
         i_c = init_cells[i0:i1].astype(np.int64)
         dir_mask = init_features[i0:i1, 0] > 0.5
         i_dir = i_c[dir_mask]
+
+        # Count each frame-cell once, including cells occupied on only one side.
+        occupied = np.union1d(i_dir, g_c)
+        smpl_bins = np.zeros(len(occupied), dtype=np.int64)
+        gt_bins = np.zeros_like(smpl_bins)
+        smpl_bins[np.searchsorted(occupied, i_dir)] = np.searchsorted(
+            COUNT_EDGES, ray_counts[i0:i1][dir_mask], side='right')
+        gt_bins[np.searchsorted(occupied, g_c)] = np.searchsorted(COUNT_EDGES, g_cnt, side='right')
+        pairs = smpl_bins * COUNT_BINS + gt_bins
+        fast = np.abs(occupied % RD_DOPPLER_BINS - RD_ZERO_DOPPLER) * VELOCITY_STEP >= high_speed_mps
+        multiplicity[0] += np.bincount(pairs, minlength=COUNT_BINS**2).reshape(COUNT_BINS, COUNT_BINS)
+        multiplicity[1] += np.bincount(pairs[fast], minlength=COUNT_BINS**2).reshape(COUNT_BINS, COUNT_BINS)
 
         if len(g_c) == 0:
             empty_gt_frames += 1
@@ -149,6 +169,23 @@ def _audit_sequence(
         all_candidates=all_cand,
         anchor_errors=(np.concatenate(anchor_errors) if anchor_errors else np.empty(0, dtype=np.float64)),
         anchor_spreads=(np.concatenate(anchor_spreads) if anchor_spreads else np.empty(0, dtype=np.float64)),
+        exact_ray_counts=exact_ray_counts,
+        multiplicity=multiplicity,
+    )
+
+
+def _multiplicity_summary(table: np.ndarray) -> dict:
+    ray_hist = table.sum(axis=1)
+    gt_hist = table.sum(axis=0)
+    gt_positive = int(gt_hist[1:].sum())
+    smpl_positive = int(ray_hist[1:].sum())
+    return dict(
+        smpl_direct_rays_per_occupied_cell=dict(zip(COUNT_LABELS[1:], ray_hist[1:].tolist())),
+        gt_points_per_detected_cell=dict(zip(COUNT_LABELS[1:], gt_hist[1:].tolist())),
+        smpl_multi_ray_cell_fraction=(int(ray_hist[2:].sum()) / smpl_positive if smpl_positive else None),
+        gt_multi_point_cell_fraction=(int(gt_hist[2:].sum()) / gt_positive if gt_positive else None),
+        gt_detected_cells_without_direct_smpl=int(table[0, 1:].sum()),
+        joint_cell_counts=table.tolist(),
     )
 
 
@@ -159,6 +196,8 @@ def _aggregate(records: list[dict], radii: tuple[int, ...]) -> dict:
     raw_pts = sum(r['raw_valid_points'] for r in records)
     oob = sum(r['out_of_bounds_points'] for r in records)
     multi = sum(r['multi_point_cells'] for r in records)
+    multiplicity = np.sum([r['multiplicity'] for r in records], axis=0)
+    exact_sequences = sum(r['exact_ray_counts'] for r in records)
 
     coverage = {}
     for radius in radii:
@@ -212,6 +251,14 @@ def _aggregate(records: list[dict], radii: tuple[int, ...]) -> dict:
         max_doppler_bin_residual=max((r['max_doppler_bin_residual'] for r in records), default=0.0),
         candidate_coverage=coverage,
         exact_cell_3d_anchor_vs_gt=anchor_3d,
+        cell_multiplicity=dict(
+            count_bins=list(COUNT_LABELS),
+            joint_axes=['smpl_direct_ray_count', 'gt_point_count'],
+            exact_smpl_count_sequences=exact_sequences,
+            reconstructed_smpl_count_sequences=len(records) - exact_sequences,
+            all=_multiplicity_summary(multiplicity[0]),
+            high_speed=_multiplicity_summary(multiplicity[1]),
+        ),
     )
 
 
@@ -223,12 +270,16 @@ def main(argv=None) -> int:
     parser.add_argument('--split', nargs='+', choices=('train', 'val', 'test'), default=['train', 'val'])
     parser.add_argument('--radii', type=int, nargs='+', default=[0, 1, 2, 3, 5])
     parser.add_argument('--max-frames-per-sequence', type=int, default=None)
+    parser.add_argument('--high-speed-mps', type=float, default=1.0,
+                        help='Minimum absolute bin-center speed in the high-speed multiplicity report')
     parser.add_argument('--output', type=Path, default=None)
     args = parser.parse_args(argv)
 
     radii = tuple(sorted(set(args.radii)))
     if any(r < 0 for r in radii):
         parser.error('radii must be nonnegative integers')
+    if not np.isfinite(args.high_speed_mps) or args.high_speed_mps <= 0.0:
+        parser.error('high-speed-mps must be finite and positive')
 
     rd_root = args.rd_cache.resolve()
     if args.output is not None:
@@ -247,6 +298,7 @@ def main(argv=None) -> int:
         rd_cache=str(rd_root),
         preparation_signature=rd_index['preparation_signature'],
         radii=list(radii),
+        high_speed_mps=args.high_speed_mps,
         splits={},
     )
     for split in args.split:
@@ -258,7 +310,8 @@ def main(argv=None) -> int:
         for name in names:
             rd_npz = rd_root / rd_index['sequences'][name]['file']
             base_npz = (cache_root / cache_index['sequences'][name]['file']) if cache_index else None
-            rec = _audit_sequence(rd_npz, radii, base_npz=base_npz, max_frames=args.max_frames_per_sequence)
+            rec = _audit_sequence(rd_npz, radii, base_npz=base_npz, max_frames=args.max_frames_per_sequence,
+                                  high_speed_mps=args.high_speed_mps)
             seq_records.append(rec)
             by_action[_parse_action(name)].append(rec)
         split_summary = _aggregate(seq_records, radii)

@@ -141,6 +141,8 @@ def _arguments(argv):
     parser.add_argument('--device', default='auto')
     parser.add_argument('--allow-partial-rf', action='store_true', help='permit incomplete exports for smoke runs')
     parser.add_argument('--preload-data', action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument('--stage-a-budget-aug', action=argparse.BooleanOptionalAction, default=True,
+                        help='inherit point-budget augmentation from the Stage A checkpoint')
     for key, default in dict(batch_size=32, width=256, heads=8, depth=4, joint_steps=2, val_steps=8,
                              validation_clips=32, eval_every=1000, save_every=1000, log_every=50,
                              seed=1234, validation_seed=20261116).items():
@@ -175,8 +177,8 @@ def main(argv=None):
     config = RadarVQVAEConfig.from_checkpoint(source['identity']['model'])
     if config.latent_mode != 'continuous_vector' or not config.doppler_weight:
         raise ValueError('Stage 2 requires a continuous-vector XYZV codec')
-    # Stage A's budget augmentation defines the same-tier low-budget pairs used here.
-    budget_aug = source['identity'].get('data', {}).get('budget_aug')
+    budget_aug = (source['identity'].get('data', {}).get('budget_aug')
+                  if args.stage_a_budget_aug else None)
     index = json.loads((args.cache / 'index.json').read_text(encoding='utf-8'))
     fingerprint = cache_manifest(args.cache, index)['fingerprint']
     if fingerprint != source['identity']['cache_fingerprint']:

@@ -2,6 +2,10 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import csv
+from decimal import Decimal
+import filecmp
+from itertools import islice, zip_longest
 import json
 import math
 import os
@@ -37,10 +41,43 @@ def _plan(root, sequence, calibration, seed, gain):
     return smpl, timestamps, options
 
 
+def _identity(plan, model, frames):
+    smpl, timestamps, options = plan
+    return dict(smpl=str(smpl), timestamps=str(timestamps), model=str(model), frames=frames,
+                options=options, rd_top_k=RF_POINTS)
+
+
+def _reuse(target, prior, plan, model, frames):
+    marker = prior / 'export.json'
+    if not marker.is_file() or not all((prior / f).is_file() for f in ('points.csv', 'frames.jsonl', 'config.json')):
+        return False
+    smpl, timestamps, _ = plan
+    previous = json.loads(marker.read_text(encoding='utf-8'))
+    wanted = _identity(plan, model, frames)
+    if any(previous.get(key) != wanted[key] for key in ('frames', 'options', 'rd_top_k')):
+        return False
+    for key, path in [('smpl', smpl), ('model', model)]:
+        source = Path(previous[key])
+        if not source.is_file() or (not source.samefile(path) and not filecmp.cmp(source, path, shallow=False)):
+            return False
+    # The simulator uses only the timestamp column, and the old export records it verbatim.
+    with timestamps.open(encoding='utf-8-sig', newline='') as capture, (prior / 'frames.jsonl').open(encoding='utf-8') as records:
+        current_times = (Decimal(row[0].strip()) for row in csv.reader(capture) if row)
+        if frames is not None:
+            current_times = islice(current_times, frames)
+        exported_times = (Decimal(json.loads(line)['timestamp']) for line in records)
+        if any(current != exported for current, exported in zip_longest(current_times, exported_times)):
+            return False
+    if target.exists() or target.is_symlink():
+        return target.is_symlink() and target.resolve() == prior.resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.symlink_to(prior.resolve(), target_is_directory=True)
+    return True
+
+
 def _export(target, plan, model, frames):
     smpl, timestamps, options = plan
-    identity = dict(smpl=str(smpl), timestamps=str(timestamps), model=str(model), frames=frames,
-                    options=options, rd_top_k=RF_POINTS)
+    identity = _identity(plan, model, frames)
     if target.exists():
         marker = target / 'export.json'
         if (marker.is_file() and json.loads(marker.read_text(encoding='utf-8')) == identity
@@ -68,6 +105,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ('cache', 'data-root', 'calibrations', 'smpl-model', 'output'):
         parser.add_argument(f'--{key}', type=Path, required=True)
+    parser.add_argument('--reuse-root', type=Path, help='reuse compatible complete simulator exports from this root')
     parser.add_argument('--split', nargs='+', choices=('train', 'val', 'test'), default=['train', 'val'])
     parser.add_argument('--sequence', action='append', help='repeat to export specific full sequence keys')
     parser.add_argument('--workers', type=int, default=1)
@@ -91,10 +129,18 @@ def main(argv=None):
     if missing:
         parser.error(f'Missing calibration for {len(missing)} sequence(s): {", ".join(missing[:5])}')
     root = args.data_root.resolve()
-    tasks = [(args.output.resolve() / name, _plan(root, name, calibration[name], args.seed, args.gain))
-             for name in sequences]
+    output = args.output.resolve()
+    tasks = [(name, _plan(root, name, calibration[name], args.seed, args.gain)) for name in sequences]
+    reuse = args.reuse_root.resolve() if args.reuse_root else None
+    if reuse is not None and (not reuse.is_dir() or reuse == output):
+        parser.error('Reuse root must be an existing directory distinct from the output root')
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
-        jobs = pool.map(lambda pair: _export(*pair, model, args.frames), tasks)
+        if reuse is not None:
+            checks = pool.map(lambda task: _reuse(output / task[0], reuse / task[0], task[1], model, args.frames), tasks)
+            reused = list(tqdm(checks, total=len(tasks), unit='sequence', desc='Checking reusable XYZV'))
+            print(f'Reusing {sum(reused)} sequences; preparing {len(tasks) - sum(reused)} remaining', flush=True)
+            tasks = [task for task, found in zip(tasks, reused) if not found]
+        jobs = pool.map(lambda task: _export(output / task[0], task[1], model, args.frames), tasks)
         for _ in tqdm(jobs, total=len(tasks), unit='sequence', desc='Simulated radar XYZV'):
             pass
 

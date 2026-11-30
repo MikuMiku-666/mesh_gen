@@ -161,7 +161,8 @@ def test_stage_two_train_dataset_uses_stage_a_budget_aug(fixture, tmp_path):
     assert item['rf_mask'].shape[-1] == 128
 
 
-def test_latent_flow_reads_stage_a_budget_aug(fixture, tmp_path):
+@pytest.mark.parametrize('budget_aug_enabled', [True, False])
+def test_latent_flow_stage_a_budget_aug(fixture, tmp_path, budget_aug_enabled):
     geo, physics, cache = fixture
     index = prepare_training_cache(geo, physics, cache)
     config = _stage2_config(index)
@@ -180,9 +181,9 @@ def test_latent_flow_reads_stage_a_budget_aug(fixture, tmp_path):
                  '--output', str(output), '--device', 'cpu', '--width', '12', '--heads', '3',
                  '--depth', '1', '--source-encoder', 'ptv2', '--batch-size', '2',
                  '--validation-clips', '2', '--steps', '1', '--val-steps', '1',
-                 '--joint-steps', '1']) == 0
+                 '--joint-steps', '1', *([] if budget_aug_enabled else ['--no-stage-a-budget-aug'])]) == 0
     saved = load_checkpoint_file(output / 'last.pt')
-    assert saved['identity']['budget_aug'] == spec
+    assert saved['identity']['budget_aug'] == (spec if budget_aug_enabled else None)
 
 
 def test_stage_two_rejects_vq_codec(fixture, tmp_path):

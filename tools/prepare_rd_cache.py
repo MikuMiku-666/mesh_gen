@@ -191,6 +191,7 @@ def _process_chunk(task: tuple[str, int, int]) -> tuple[str, int, int, dict]:
     init_cells_parts: list[np.ndarray] = []
     init_feat_parts: list[np.ndarray] = []
     init_anchor_parts: list[np.ndarray] = []
+    init_ray_count_parts: list[np.ndarray] = []
     init_counts = np.zeros(count, dtype=np.int64)
 
     gt_cells_parts: list[np.ndarray] = []
@@ -265,6 +266,7 @@ def _process_chunk(task: tuple[str, int, int]) -> tuple[str, int, int, dict]:
             init_cells_parts.append(rd_init['cells'])
             init_feat_parts.append(rd_init['features'])
             init_anchor_parts.append(rd_init['anchors'])
+            init_ray_count_parts.append(rd_init['direct_ray_counts'])
 
     payload = dict(
         init_valid=init_valid,
@@ -286,6 +288,8 @@ def _process_chunk(task: tuple[str, int, int]) -> tuple[str, int, int, dict]:
             if init_anchor_parts
             else np.empty((0, len(CELL_ANCHOR_NAMES)), dtype=np.float16)
         ),
+        init_direct_ray_counts=(np.concatenate(init_ray_count_parts)
+                                if init_ray_count_parts else np.empty(0, dtype=np.uint32)),
         gt_counts_per_frame=gt_counts,
         gt_cells=(np.concatenate(gt_cells_parts) if gt_cells_parts else np.empty(0, dtype=np.uint16)),
         gt_counts=(np.concatenate(gt_count_parts) if gt_count_parts else np.empty(0, dtype=np.uint16)),
@@ -445,6 +449,7 @@ def _assemble_and_save_sequence(
         if init_anchor_list
         else np.empty((0, len(CELL_ANCHOR_NAMES)), dtype=np.float16)
     )
+    init_direct_ray_counts = np.concatenate([c['init_direct_ray_counts'] for _, _, c in chunks])
     gt_cells = np.concatenate(gt_cells_list) if gt_cells_list else np.empty(0, dtype=np.uint16)
     gt_counts = np.concatenate(gt_counts_list) if gt_counts_list else np.empty(0, dtype=np.uint16)
 
@@ -478,6 +483,7 @@ def _assemble_and_save_sequence(
         init_cells=init_cells,
         init_features=init_features,
         init_anchors=init_anchors,
+        init_direct_ray_counts=init_direct_ray_counts,
         gt_offsets=gt_offsets,
         gt_cells=gt_cells,
         gt_counts=gt_counts,
