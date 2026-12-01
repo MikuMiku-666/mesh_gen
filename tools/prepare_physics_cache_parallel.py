@@ -14,7 +14,10 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools import prepare_physics_cache as serial
+if __package__:
+    from . import prepare_physics_cache as serial
+else:
+    import prepare_physics_cache as serial
 
 
 _STATE = None

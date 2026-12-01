@@ -1,7 +1,7 @@
 """One direction per active RD cell, using a CVAE or discrete angle logits."""
 
 from dataclasses import dataclass
-from math import pi, radians, sin
+from math import isfinite, pi, radians, sin
 
 import torch
 from torch import nn
@@ -92,9 +92,12 @@ class CellAttention(nn.Module):
         channels = width // self.heads
         q, k, v = self.qkv(self.norm(x)).reshape(b, f, n, 3, self.heads, channels).unbind(3)
         q, k, v = (t.transpose(-3, -2) for t in (q, k, v))
-        logits = (q @ k.transpose(-1, -2)) * channels ** -.5 + bias.unsqueeze(-3)
+        logits = (q * channels ** -.5) @ k.transpose(-1, -2)
+        logits = logits + bias.unsqueeze(-3)
         # A finite sentinel also keeps all-padding frames finite before the output mask.
-        probs = logits.masked_fill(~mask[:, :, None, None, :], -1e4).softmax(-1)
+        logits = logits.masked_fill(~mask[:, :, None, None, :], -1e4)
+        probs = logits.softmax(-1)
+        del logits
         attended = (probs @ v).transpose(-3, -2).reshape(b, f, n, width)
         x = x + self.out(attended)
         return (x + self.ff(x)).masked_fill(~mask[..., None], 0)
@@ -157,7 +160,8 @@ class RadarRDAngleModel(nn.Module):
         radius = torch.linalg.vector_norm(delta, dim=-1)
         direction = F.normalize(delta, dim=-1)
         velocity = (speeds * direction).sum(-1)
-        mirror = origin * origin.new_tensor([1., 1., -1.])
+        mirror = (batch['radar_ground_image'][:, None, None, :] if 'radar_ground_image' in batch
+                  else origin * origin.new_tensor([1., 1., -1.]))
         bounced = positions - mirror
         bounce_r = .5 * (radius + torch.linalg.vector_norm(bounced, dim=-1))
         bounce_v = .5 * (speeds * (direction + F.normalize(bounced, dim=-1))).sum(-1)
@@ -179,7 +183,7 @@ class RadarRDAngleModel(nn.Module):
 
     def forward(self, batch, detector, cells, *, target_xyz=None, target_mask=None,
                 beta=0., free_bits=.15, generator=None, body_generator=None, cell_generator=None,
-                sample_angles=False):
+                sample_angles=False, angle_temperature=1.0):
         c = self.config
         mask = cells < RD_TOTAL_CELLS
         ids = cells.masked_fill(~mask, 0)
@@ -188,7 +192,7 @@ class RadarRDAngleModel(nn.Module):
         velocity = (v_bin.float() - RD_ZERO_DOPPLER) * VELOCITY_STEP
         rd = detector['rd_features'].flatten(-2).transpose(-1, -2)
         rd = rd.gather(-2, ids[..., None].expand(*ids.shape, rd.shape[-1]))
-        rd_strength = rd.float().square().mean(-1, keepdim=True).sqrt().log1p()
+        rd_strength = (torch.linalg.vector_norm(rd.float(), dim=-1, keepdim=True) / rd.shape[-1] ** .5).log1p()
         rd = self.rd_feature_norm(rd)
         prob = detector['probs'].flatten(-2).gather(-1, ids)
         anchors, anchor_mask = lookup_cells(batch['rd_init_cells'], batch['rd_init_anchors'], cells)
@@ -196,11 +200,12 @@ class RadarRDAngleModel(nn.Module):
         anchor_mask = anchor_mask & direct
         anchors = anchors.masked_fill(~anchor_mask[..., None], 0.)
         origin = batch['radar_origin'][:, None, None, :]
+        height = batch['radar_height_m'].reshape(-1, 1, 1, 1) if 'radar_height_m' in batch else origin[..., 2:]
         anchor_dir = F.normalize(anchors[..., :3] + batch['center'][:, :, None, :] - origin, dim=-1)
         anchor_dir = anchor_dir.masked_fill(~anchor_mask[..., None], 0)
         h = self.query(torch.cat((rd, rd_strength, radius[..., None], velocity[..., None], prob[..., None], anchor_dir,
                                   anchors[..., 3:4], anchor_mask[..., None].float(),
-                                  origin[..., 2:].expand(*ids.shape, 1)), dim=-1))
+                                  height.expand(*ids.shape, 1)), dim=-1))
 
         body, xyz_body, br, bv, gr, gv = self._body(batch)
         direct_score = -.5 * (((radius[..., None] - br[..., None, :]) / .24).square()
@@ -211,16 +216,23 @@ class RadarRDAngleModel(nn.Module):
         similarity = self.body_query(h) @ self.body_key(body).transpose(-1, -2) * c.width ** -.5
         weights = (geometry_score.clamp_min(-50.) + similarity).softmax(-1)
         h = h + weights @ body
-        delta_r = r_bin[..., :, None] - r_bin[..., None, :]
-        delta_v = v_bin[..., :, None] - v_bin[..., None, :]
-        psf = (-.5 * (delta_r.square() + delta_v.square()) / 1.2**2).exp()
+        with torch.no_grad():
+            rf = r_bin.float()
+            vf = v_bin.float()
+            delta_r = rf[..., :, None] - rf[..., None, :]
+            delta_v = vf[..., :, None] - vf[..., None, :]
+            psf = (-.5 * (delta_r.square() + delta_v.square()) / 1.2**2).exp()
+            rd_bias = psf - .2 * delta_r.abs()
+            del rf, vf, delta_r, delta_v
+            if c.mode == 'logits':
+                del psf
         body_kernel = (-.5 * torch.cdist(xyz_body, xyz_body).square() / .15**2).exp()
         neighborhood = weights @ body_kernel @ weights.transpose(-1, -2)
-        h = self.cell_norm(self.cell_attention(h, mask, psf + 2. * neighborhood - .2 * delta_r.abs()))
+        h = self.cell_norm(self.cell_attention(h, mask, rd_bias + 2. * neighborhood))
 
         if c.mode == 'logits':
             return self._discrete_angles(h, mask, origin, radius, velocity, target_xyz, target_mask,
-                                         sample_angles, generator)
+                                         sample_angles, generator, angle_temperature=angle_temperature)
 
         surface_slots = self.joint_slots[torch.cdist(xyz_body[..., :-24, :], xyz_body[..., -24:, :]).argmin(-1)]
         joint_slots = self.joint_slots.expand(*surface_slots.shape[:2], -1, -1)
@@ -286,7 +298,9 @@ class RadarRDAngleModel(nn.Module):
         return logits.masked_fill(~self.angle_valid[azimuth], -torch.inf)
 
     def _discrete_angles(self, features, mask, origin, radius, velocity, target_xyz, target_mask,
-                         sample_angles, generator):
+                         sample_angles, generator, angle_temperature=1.0):
+        if not isfinite(angle_temperature) or angle_temperature <= 0:
+            raise ValueError('angle_temperature must be finite and positive')
         azimuth_logits = self.azimuth_head(features).float()
         if target_xyz is not None:
             target_mask = mask & target_mask if target_mask is not None else mask
@@ -307,8 +321,8 @@ class RadarRDAngleModel(nn.Module):
                                               elevation_ce=elevation_ce))
 
         if sample_angles:
-            azimuth = _sample_angle_bins(azimuth_logits, generator)
-            elevation = _sample_angle_bins(self._elevation_logits(features, azimuth), generator)
+            azimuth = _sample_angle_bins(azimuth_logits, generator, angle_temperature)
+            elevation = _sample_angle_bins(self._elevation_logits(features, azimuth), generator, angle_temperature)
         else:
             scores, candidates = azimuth_logits.log_softmax(-1).topk(ANGLE_PEAK_CANDIDATES, dim=-1)
             conditional = self._elevation_logits(features.unsqueeze(-2), candidates)
@@ -322,8 +336,8 @@ class RadarRDAngleModel(nn.Module):
         return dict(xyz=xyz, velocity=velocity, direction=direction, mask=mask)
 
 
-def _sample_angle_bins(logits, generator):
-    probs = logits.flatten(0, -2).softmax(-1)
+def _sample_angle_bins(logits, generator, temperature=1.0):
+    probs = (logits / float(temperature)).flatten(0, -2).softmax(-1)
     return torch.multinomial(probs, 1, generator=generator).reshape(logits.shape[:-1])
 
 

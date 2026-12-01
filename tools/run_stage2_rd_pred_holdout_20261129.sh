@@ -38,12 +38,13 @@ echo 'Training RD 2D encoder and Flow with the frozen XYZV AE (30000 steps)'
 python3 -u -m radar_diffusion.train_latent_flow "${common[@]}" \
     --stage flow --output "$flow" --steps 30000 --lr 2e-4 --min-lr 2e-5
 
-finetune=(--stage finetune --output "$joint" --lr 2e-5 --min-lr 2e-6 --decoder-lr 2e-6 --joint-steps 2)
+finetune=(--stage finetune --output "$joint" --lr 2e-5 --min-lr 2e-6 --decoder-lr 2e-6 --joint-steps 2
+          --milestone-validation-every 10000 --milestone-validation-fraction 0.5)
 echo 'Joint fine-tuning of the RD encoder, Flow and XYZV decoder (10000 cosine steps)'
 python3 -u -m radar_diffusion.train_latent_flow "${common[@]}" "${finetune[@]}" \
     --steps 10000 --resume "$flow/last.pt"
 ln -- "$joint/last.pt" "$joint/finetune_10000.pt" || cp -- "$joint/last.pt" "$joint/finetune_10000.pt"
 
-echo 'Extending joint fine-tuning to 30000 total steps at the minimum learning rate'
+echo 'Extending joint fine-tuning to 50000 total steps at the minimum learning rate'
 python3 -u -m radar_diffusion.train_latent_flow "${common[@]}" "${finetune[@]}" \
-    --steps 30000 --resume "$joint/last.pt"
+    --steps 50000 --resume "$joint/last.pt"

@@ -1,22 +1,23 @@
-"""Train RD angle heads on exact, unresampled measured RD matches."""
+"""Train RD angle heads on measured GT_RD or a curriculum of Stage 1 RD_pred queries."""
 
 import argparse
 from dataclasses import asdict
 import json
-from math import isfinite
+from math import ceil, isfinite
 from pathlib import Path
 
 import torch
+import torch.nn.functional as F
 from torch.utils.data import DataLoader, Subset
 from tqdm import tqdm
 
-from .evaluate_rd_angle import PROTOCOL, check_sources, detect, evaluate, load_detector
+from .evaluate_rd_angle import DETECTOR_KEYS, PROTOCOL, check_sources, detect, evaluate, load_detector
 from .evaluate_v5 import cohort_indices, to_device
 from .physics_condition import digest
 from .prepare import _json_write, _outside_source
-from .rd_angle_data import RDAngleClips, collate_angles
+from .rd_angle_data import RDAngleClips, collate_angles, match_angle_targets, pack_query_cells
 from .rd_angle_model import RadarRDAngleModel, RDAngleConfig
-from .rd_init import RD_TOTAL_CELLS
+from .rd_init import RD_DOPPLER_BINS, RD_RANGE_BINS, RD_TOTAL_CELLS
 from .sampling import FullEpochBatchSampler
 from .train import (_atomic_torch_save, _restore_rng, _rng_snapshot, _write_json_line,
                     cache_manifest, load_checkpoint_file, resolve_device, seed_everything)
@@ -28,12 +29,33 @@ def _arguments(argv):
     for key in ('cache', 'rd-cache', 'detector', 'output'):
         p.add_argument('--' + key, type=Path, required=True)
     p.add_argument('--steps', required=True, type=int)
-    p.add_argument('--resume', type=Path)
+    source = p.add_mutually_exclusive_group()
+    source.add_argument('--resume', type=Path)
+    source.add_argument('--init-angle', type=Path, help='Initialize weights and start a fresh optimizer and schedule')
     p.add_argument('--device', default='auto')
     p.add_argument('--mode', choices=('deterministic', 'body', 'two_level', 'logits'), default='two_level')
     p.add_argument('--preload-data', action=argparse.BooleanOptionalAction, default=True)
     p.add_argument('--allow-partial-rd', action='store_true')
     p.add_argument('--lr-schedule', choices=('cosine', 'constant'), default='cosine')
+    p.add_argument('--rd-pred-start', type=float, default=0., help='Initial probability of a detector-query clip')
+    p.add_argument('--rd-pred-end', type=float, default=0., help='Final probability of a detector-query clip')
+    p.add_argument('--rd-gt-only-steps', type=int, default=0, help='GT-only updates before the RD_pred ramp')
+    p.add_argument('--rd-pred-ramp-steps', type=int, default=0, help='Updates over which to ramp RD_pred probability')
+    p.add_argument('--joint-detector-lr', type=float, default=0., help='Positive LR enables Stage 1 finetuning')
+    p.add_argument('--joint-detector-start-step', type=int, default=-1,
+                   help='Completed updates before unfreezing Stage 1 (-1 waits for the GT hold and RD_pred ramp)')
+    p.add_argument('--joint-detector-warmup-steps', type=int, default=500,
+                   help='Linear warmup steps after unfreezing Stage 1')
+    p.add_argument('--joint-detector-scope', choices=('last-block', 'full'), default='full')
+    p.add_argument('--joint-rd-weight', type=float, default=1., help='Weight on the original Stage 1 loss')
+    p.add_argument('--milestone-validation-every', type=int, default=0)
+    p.add_argument('--milestone-validation-fraction', type=float, default=.5)
+    p.add_argument('--val-sample-angles', action='store_true',
+                   help='Use stochastic angle sampling during validation for logits mode')
+    p.add_argument('--val-angle-temperature', type=float, default=1.0,
+                   help='Sampling temperature during validation when --val-sample-angles is set')
+    p.add_argument('--val-samples', type=int, default=1,
+                   help='Number of samples per validation condition')
     defaults = dict(batch_size=8, width=128, heads=4, seed=1234, validation_seed=20261116,
                     validation_clips=128, eval_every=1000, save_every=1000, log_every=50,
                     kl_warmup_steps=5000, warmup_steps=1000, lr=3e-4, min_lr=2e-5,
@@ -41,14 +63,93 @@ def _arguments(argv):
     for name, default in defaults.items():
         p.add_argument('--' + name.replace('_', '-'), type=type(default), default=default)
     a = p.parse_args(argv)
-    if (min(a.steps, a.batch_size, a.validation_clips, a.eval_every, a.save_every, a.log_every) < 1
-            or min(a.kl_warmup_steps, a.warmup_steps) < 0 or not 0 < a.threshold < 1
-            or not all(isfinite(v) for v in (a.lr, a.min_lr, a.beta, a.free_bits))
-            or not 0 <= a.min_lr <= a.lr or a.lr <= 0 or min(a.beta, a.free_bits) < 0):
-        p.error('Invalid duration, loss, learning rate, or detector threshold')
+    if (min(a.steps, a.batch_size, a.validation_clips, a.eval_every, a.save_every, a.log_every, a.val_samples) < 1
+            or min(a.kl_warmup_steps, a.warmup_steps, a.joint_detector_warmup_steps) < 0
+            or a.joint_detector_start_step < -1 or not 0 < a.threshold < 1
+            or not all(isfinite(v) for v in (a.lr, a.min_lr, a.beta, a.free_bits, a.val_angle_temperature))
+            or not 0 <= a.min_lr <= a.lr or a.lr <= 0 or min(a.beta, a.free_bits) < 0
+            or a.val_angle_temperature <= 0):
+        p.error('Invalid duration, loss, learning rate, sampling, or detector threshold')
+    ramp_end = a.rd_gt_only_steps + a.rd_pred_ramp_steps
+    if (not 0 <= a.rd_pred_start <= a.rd_pred_end <= 1
+            or (a.rd_pred_start < a.rd_pred_end and a.rd_pred_ramp_steps <= 0)
+            or (a.rd_pred_start == a.rd_pred_end and a.rd_pred_ramp_steps != 0)):
+        p.error('Set a constant RD-Pred probability or a positive ramp within the training duration')
+    if (a.rd_gt_only_steps < 0 or ramp_end > a.steps
+            or (a.rd_gt_only_steps and (a.rd_pred_start != 0 or a.rd_pred_ramp_steps <= 0))):
+        p.error('--rd-gt-only-steps requires a ramp from 0 and must fit with the ramp within --steps')
+    if (not isfinite(a.joint_detector_lr) or not 0 <= a.joint_detector_lr <= a.lr
+            or not isfinite(a.joint_rd_weight) or a.joint_rd_weight <= 0):
+        p.error('Invalid joint detector learning rate or Stage 1 loss weight')
+    if (a.rd_pred_end > 0 or a.joint_detector_lr > 0) and a.mode != 'logits':
+        p.error('The curriculum and joint detector training require --mode logits')
+    if a.joint_detector_lr > 0 and a.rd_pred_end != 1:
+        p.error('Joint training requires --rd-pred-end 1')
+    if a.joint_detector_lr == 0 and a.joint_detector_start_step != -1:
+        p.error('--joint-detector-start-step requires a positive --joint-detector-lr')
+    if a.joint_detector_lr > 0:
+        resolved_start = ramp_end if a.joint_detector_start_step < 0 else a.joint_detector_start_step
+        if not ramp_end <= resolved_start < a.steps:
+            p.error('Joint detector must start at or after the end of the RD_pred ramp and before --steps')
+    if a.milestone_validation_every < 0 or not 0 < a.milestone_validation_fraction <= 1:
+        p.error('Invalid milestone validation frequency or fraction')
+    if (a.val_sample_angles or a.val_angle_temperature != 1.0) and a.mode != 'logits':
+        p.error('--val-sample-angles and --val-angle-temperature require --mode logits')
+    if a.val_angle_temperature != 1.0 and not a.val_sample_angles:
+        p.error('--val-angle-temperature requires --val-sample-angles')
+    if a.mode == 'logits' and a.val_samples > 1 and not a.val_sample_angles:
+        p.error('Use --val-sample-angles when --val-samples > 1 in logits mode')
     if not a.preload_data and a.steps > 100:
         p.error('Long shuffled runs require --preload-data')
     return a
+
+
+def _training_queries(batch, rd, probability, threshold):
+    gt_ids, gt_xyzv = batch['gt_ids'], batch['gt_xyzv']
+    if probability == 0.:
+        return gt_ids, gt_xyzv[..., :3], gt_ids < RD_TOTAL_CELLS, {}
+    use_pred = torch.rand((len(gt_ids), 1, 1), device=gt_ids.device) < probability
+    pred_mask = rd.get('binary_mask')
+    if pred_mask is None:
+        pred_mask = rd['probs'].detach() >= threshold
+    pred_ids = pack_query_cells(pred_mask)
+    if bool(use_pred.all()):
+        cells = pred_ids
+    elif not bool(use_pred.any()):
+        cells = gt_ids
+    else:
+        pred_sel = use_pred[:, 0, 0]
+        used_gt = int((gt_ids[~pred_sel] < RD_TOTAL_CELLS).sum(-1).max())
+        used_pred = int((pred_ids[pred_sel] < RD_TOTAL_CELLS).sum(-1).max())
+        width = max(1, used_gt, used_pred)
+        pred_trim = pred_ids[..., :width]
+        gt_trim = gt_ids[..., :width]
+        cells = torch.where(
+            use_pred,
+            F.pad(pred_trim, (0, width - pred_trim.shape[-1]), value=RD_TOTAL_CELLS),
+            F.pad(gt_trim, (0, width - gt_trim.shape[-1]), value=RD_TOTAL_CELLS),
+        )
+    xyz, target, exact = match_angle_targets(cells, gt_ids, gt_xyzv)
+    stats = dict(rd_pred_fraction=use_pred.float().mean(),
+                 rd_pred_exact=(use_pred & exact).sum(),
+                 rd_pred_displaced=(use_pred & target & ~exact).sum(),
+                 rd_pred_unmatched=(use_pred & (cells < RD_TOTAL_CELLS) & ~target).sum())
+    return cells, xyz, target, stats
+
+
+def _joint_features(detector, batch):
+    conditions = {key: batch[key] for key in DETECTOR_KEYS if key in batch}
+    ids = batch['gt_ids']
+    target = torch.zeros((*ids.shape[:-1], RD_TOTAL_CELLS + 1), device=ids.device)
+    target.scatter_(-1, ids, 1.)
+    conditions['rd_gt'] = target[..., :-1].unflatten(-1, (RD_RANGE_BINS, RD_DOPPLER_BINS))
+    rd = detector(conditions, return_features=True)
+    rd['probs'] = rd['logits'].float().sigmoid()
+    return rd
+
+
+def _detector_modules(detector, scope):
+    return (detector,) if scope == 'full' else (detector.dec0, detector.out_norm, detector.out_head)
 
 
 def main(argv=None):
@@ -63,10 +164,17 @@ def main(argv=None):
     index = json.loads((args.cache / 'index.json').read_text(encoding='utf-8'))
     if set(index['splits']['train']) & set(index['splits']['val']):
         raise ValueError('Train and validation splits must be disjoint')
+    detector_meta_raw = load_checkpoint_file(args.detector)
+    detector_meta = {
+        k: detector_meta_raw[k]
+        for k in ('protocol', 'identity', 'selected_threshold', 'step')
+        if k in detector_meta_raw
+    }
+    del detector_meta_raw
     detector, rd_config, rd_identity = load_detector(args.detector, device)
     cache_id = cache_manifest(args.cache, index)['fingerprint']
     if cache_id != rd_identity['cache_fingerprint']:
-        raise ValueError('Training cache differs from the frozen detector checkpoint')
+        raise ValueError('Training cache differs from the original detector checkpoint')
     print('Loading aligned SMPL, visibility, RD and raw XYZV data', flush=True)
     options = dict(seed=args.seed, preload=args.preload_data, allow_partial=args.allow_partial_rd)
     dataset = RDAngleClips(args.cache, args.rd_cache, 'train', rd_config, stride=1, **options)
@@ -79,26 +187,78 @@ def main(argv=None):
                            width=args.width, heads=args.heads, local_degrees=args.local_degrees, mode=args.mode)
     model = RadarRDAngleModel(config).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
+    joint = args.joint_detector_lr > 0
+    ramp_end = args.rd_gt_only_steps + args.rd_pred_ramp_steps
+    joint_start = (ramp_end if args.joint_detector_start_step < 0
+                   else args.joint_detector_start_step) if joint else None
+    detector_params = []
+    if joint:
+        for module in _detector_modules(detector, args.joint_detector_scope):
+            detector_params.extend(module.parameters())
+        optimizer.add_param_group(dict(params=detector_params, lr=0.0))
     sampler = FullEpochBatchSampler(len(dataset), args.batch_size, args.seed)
     loader = DataLoader(dataset, batch_sampler=sampler, collate_fn=collate_angles,
                         generator=torch.Generator().manual_seed(args.seed))
     val_loader = DataLoader(Subset(val, indices), batch_size=args.batch_size, collate_fn=collate_angles,
                             generator=torch.Generator().manual_seed(args.validation_seed))
+    milestone_loader = None
+    if args.milestone_validation_every:
+        milestone_ids = cohort_indices(val, ceil(len(val) * args.milestone_validation_fraction), args.validation_seed)
+        milestone_loader = DataLoader(Subset(val, milestone_ids), batch_size=args.batch_size, collate_fn=collate_angles,
+                                      generator=torch.Generator().manual_seed(args.validation_seed))
     lr_data = LR_DEFAULTS | dict(lr=args.lr, min_lr=args.min_lr, lr_schedule=args.lr_schedule,
                                  warmup_steps=args.warmup_steps)
     identity = dict(model=asdict(config), cache=cache_id, detector=digest(args.detector), train_rd=dataset.identities,
                     val_rd=val.identities, batch_size=args.batch_size, seed=args.seed, validation_ids=indices,
                     validation_seed=args.validation_seed, threshold=args.threshold, lr=lr_data,
                     beta=args.beta, free_bits=args.free_bits, kl_warmup_steps=args.kl_warmup_steps)
+    if args.rd_pred_end > 0:
+        identity['rd_pred_curriculum'] = dict(start=args.rd_pred_start, end=args.rd_pred_end,
+                                              ramp_steps=args.rd_pred_ramp_steps)
+        if args.rd_gt_only_steps:
+            identity['rd_pred_curriculum'].update(gt_only_steps=args.rd_gt_only_steps, ramp_excludes_endpoints=True)
+    if joint:
+        identity['joint_detector'] = dict(lr=args.joint_detector_lr, start_step=joint_start,
+                                          warmup_steps=args.joint_detector_warmup_steps,
+                                          scope=args.joint_detector_scope, rd_weight=args.joint_rd_weight)
+    if milestone_loader is not None:
+        identity['milestone_validation'] = dict(every=args.milestone_validation_every,
+                                                fraction=args.milestone_validation_fraction, clips=len(milestone_ids))
+    if args.val_sample_angles or args.val_samples != 1 or args.val_angle_temperature != 1.0:
+        identity['val_sampling'] = dict(sample_angles=args.val_sample_angles,
+                                        temperature=args.val_angle_temperature,
+                                        samples=args.val_samples)
     step = 0
     schedule_steps = args.steps
-    best = None
+    best = best_pred = best_joint_pred = initialized_from = None
+    has_detector_backup = False
+    ramp_excludes_endpoints = args.rd_gt_only_steps > 0
+    if args.init_angle:
+        source = load_checkpoint_file(args.init_angle)
+        required = ('model', 'cache', 'detector', 'train_rd', 'val_rd', 'threshold')
+        if source.get('protocol') != PROTOCOL or any(source['identity'].get(k) != identity[k] for k in required):
+            raise ValueError('Initialization requires matching architecture, cache, detector and threshold')
+        model.load_state_dict(source['model'])
+        if 'detector_model' in source:
+            detector.load_state_dict(source['detector_model'])
+            has_detector_backup = True
+        initialized_from = dict(path=str(args.init_angle), step=source['step'])
+        del source
     if args.resume:
         saved = load_checkpoint_file(args.resume)
+        saved_curriculum = saved.get('identity', {}).get('rd_pred_curriculum', {})
+        if ramp_excludes_endpoints and 'ramp_excludes_endpoints' not in saved_curriculum:
+            identity['rd_pred_curriculum'].pop('ramp_excludes_endpoints')
+            ramp_excludes_endpoints = False
         if saved.get('protocol') != PROTOCOL or saved['identity'] != identity:
             raise ValueError('Resume requires identical model, data, detector and loss settings')
         step, schedule_steps, best = saved['step'], saved['schedule_steps'], saved.get('best')
         model.load_state_dict(saved['model'])
+        if 'detector_model' in saved:
+            detector.load_state_dict(saved['detector_model'])
+            has_detector_backup = True
+        best_pred, initialized_from = saved.get('best_pred'), saved.get('initialized_from')
+        best_joint_pred = saved.get('best_joint_pred')
         optimizer.load_state_dict(saved['optimizer'])
         sampler.load_state_dict(saved['sampler'])
         _restore_rng(saved['rng'])
@@ -106,31 +266,65 @@ def main(argv=None):
     if step >= args.steps:
         raise ValueError('Training target must exceed checkpoint step')
     scheduler = CodecLRScheduler(lr_data, schedule_steps)
+    ramp_offset = int(ramp_excludes_endpoints)
     args.output.mkdir(parents=True, exist_ok=True)
     _json_write(args.output / 'config.json', dict(protocol=PROTOCOL, identity=identity, schedule_steps=schedule_steps,
-                                                train_clips=len(dataset), validation_clips=len(indices)))
+                                                initialized_from=initialized_from, train_clips=len(dataset),
+                                                validation_clips=len(indices)))
     print(f'RD angle {args.mode} | {len(dataset)} train clips | {len(indices)} val clips | {step} -> {args.steps}', flush=True)
+    prev_detector_active = None
     with tqdm(total=args.steps, initial=step, desc='RD angle train', unit='step', dynamic_ncols=True) as progress:
         while step < args.steps:
             for raw in loader:
                 batch = to_device(raw, device)
-                rd = detect(detector, batch, args.threshold)
+                detector_active = joint and step >= joint_start
+                if detector_active != prev_detector_active:
+                    for param in detector_params:
+                        param.requires_grad_(detector_active)
+                    detector.train(detector_active)
+                    prev_detector_active = detector_active
+                optimizer.zero_grad(set_to_none=True)
+                rd = _joint_features(detector, batch) if detector_active else detect(detector, batch, args.threshold)
+                ramp = 1.
+                if args.rd_pred_ramp_steps:
+                    # Give every update after the GT hold a positive RD_pred probability.
+                    ramp_step = max(0, step - args.rd_gt_only_steps + ramp_offset)
+                    ramp = min(1., ramp_step / (args.rd_pred_ramp_steps + ramp_offset))
+                probability = args.rd_pred_start + ramp * (args.rd_pred_end - args.rd_pred_start)
+                cells, xyz, target_mask, mix_stats = _training_queries(batch, rd, probability, args.threshold)
                 beta = 0. if args.mode == 'logits' else args.beta * min(1., (step + 1) / max(1, args.kl_warmup_steps))
                 lr = scheduler.apply(optimizer, step)
-                optimizer.zero_grad(set_to_none=True)
-                out = model(batch, rd, batch['gt_ids'], target_xyz=batch['gt_xyzv'][..., :3],
-                            target_mask=batch['gt_ids'] < RD_TOTAL_CELLS, beta=beta, free_bits=args.free_bits)
+                detector_lr = 0.0
+                if detector_active:
+                    det_warmup = min(1., (step - joint_start + 1) / max(1, args.joint_detector_warmup_steps))
+                    detector_lr = args.joint_detector_lr * (lr / args.lr) * det_warmup
+                    optimizer.param_groups[1]['lr'] = detector_lr
+                    has_detector_backup = True
+                elif joint:
+                    optimizer.param_groups[1]['lr'] = 0.0
+                out = model(batch, rd, cells, target_xyz=xyz, target_mask=target_mask, beta=beta, free_bits=args.free_bits)
                 losses = out['losses']
+                if detector_active:
+                    stage1 = rd['losses']
+                    losses = losses | {f'rd_{name}': value for name, value in stage1.items()}
+                    losses['loss'] = out['losses']['loss'] + args.joint_rd_weight * stage1['loss']
                 if not bool(torch.isfinite(losses['loss'])):
                     raise RuntimeError(f'Nonfinite RD angle loss at step {step + 1}')
                 losses['loss'].backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1., error_if_nonfinite=True)
+                if detector_active:
+                    torch.nn.utils.clip_grad_norm_(detector_params, 1., error_if_nonfinite=True)
                 optimizer.step()
                 sampler.advance()
                 step += 1
                 progress.update()
                 if step == 1 or step % args.log_every == 0 or step == args.steps:
-                    stats = {name: float(value.detach()) for name, value in losses.items()}
+                    stats = {name: float(value.detach()) for name, value in (losses | mix_stats).items()}
+                    if args.rd_pred_end > 0:
+                        stats['rd_pred_probability'] = probability
+                    if joint:
+                        stats['detector_active'] = float(detector_active)
+                        stats['detector_lr'] = detector_lr
                     if args.mode == 'logits':
                         progress.set_postfix(azimuth_ce=f'{stats["azimuth_ce"]:.4f}',
                                              elevation_ce=f'{stats["elevation_ce"]:.4f}')
@@ -138,24 +332,62 @@ def main(argv=None):
                         progress.set_postfix(xyz_mse=f'{stats["xyz_mse"]:.4f}', beta=f'{beta:.4f}')
                     with (args.output / 'train.jsonl').open('a', encoding='utf-8') as stream:
                         _write_json_line(stream, dict(step=step, lr=lr, beta=beta, **stats))
-                do_eval = step % args.eval_every == 0 or step == args.steps
-                improved = False
+                milestone = milestone_loader is not None and (
+                    step == args.steps
+                    or step % args.milestone_validation_every == 0
+                    or step in (args.rd_gt_only_steps, ramp_end, joint_start)
+                )
+                do_eval = milestone or step % args.eval_every == 0 or step == args.steps
+                improved = improved_pred = improved_joint_pred = False
                 if do_eval:
-                    report = evaluate(model, detector, val_loader, device, identity['threshold'], args.validation_seed,
-                                      end_to_end=True)
+                    evaluation_loader = milestone_loader if milestone else val_loader
+                    report = evaluate(
+                        model, detector, evaluation_loader, device, identity['threshold'], args.validation_seed,
+                        samples=args.val_samples, end_to_end=True,
+                        sample_angles=args.val_sample_angles, angle_temperature=args.val_angle_temperature,
+                    )
                     model.train()
+                    record = dict(step=step, clips=len(evaluation_loader.dataset), milestone=milestone, **report)
                     with (args.output / 'validation.jsonl').open('a', encoding='utf-8') as stream:
-                        _write_json_line(stream, dict(step=step, **report))
-                    median = report['oracle']['median_m']
-                    if median is not None and (best is None or median < best):
-                        best, improved = median, True
+                        _write_json_line(stream, record)
+                    if milestone:
+                        _json_write(args.output / f'validation_{step}.json', record)
+                        f1 = report['predicted']['sequence_macro']['f1_10cm']['mean']
+                        if f1 is not None and (best_pred is None or f1 > best_pred):
+                            best_pred, improved_pred = f1, True
+                        if detector_active and f1 is not None and (best_joint_pred is None or f1 > best_joint_pred):
+                            best_joint_pred, improved_joint_pred = f1, True
+                    if milestone or milestone_loader is None:
+                        median = report['oracle']['median_m']
+                        if median is not None and (best is None or median < best):
+                            best, improved = median, True
                 if do_eval or step % args.save_every == 0:
                     state = dict(protocol=PROTOCOL, identity=identity, step=step, schedule_steps=schedule_steps,
                                  model=model.state_dict(), optimizer=optimizer.state_dict(), sampler=sampler.state_dict(),
-                                 rng=_rng_snapshot(), best=best)
-                    _atomic_torch_save(state, args.output / 'last.pt')
+                                 rng=_rng_snapshot(), best=best, best_pred=best_pred, initialized_from=initialized_from)
+                    if has_detector_backup:
+                        state['detector_model'] = detector.state_dict()
+                    if joint:
+                        state['best_joint_pred'] = best_joint_pred
+                    if milestone:
+                        _atomic_torch_save(state, args.output / f'milestone_{step}.pt')
+                    if improved_pred:
+                        _atomic_torch_save(state, args.output / 'best_pred_f1_10cm.pt')
+                    if improved_joint_pred:
+                        _atomic_torch_save(state, args.output / 'best_joint_pred_f1_10cm.pt')
                     if improved:
                         _atomic_torch_save(state, args.output / 'best_oracle.pt')
+                    if has_detector_backup:
+                        det_state = detector_meta | {
+                            'model_state_dict': detector.state_dict(),
+                            'finetuned_from_rd_angle_step': step,
+                        }
+                        _atomic_torch_save(det_state, args.output / 'detector_finetuned_last.pt')
+                        if improved_pred:
+                            _atomic_torch_save(det_state, args.output / 'detector_finetuned_best_pred.pt')
+                        if improved_joint_pred:
+                            _atomic_torch_save(det_state, args.output / 'detector_finetuned_best_joint.pt')
+                    _atomic_torch_save(state, args.output / 'last.pt')
                 if step >= args.steps:
                     break
     return 0

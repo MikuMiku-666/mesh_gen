@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 from pathlib import Path, PurePosixPath
+import re
 
 import numpy as np
 
@@ -45,8 +46,12 @@ def prepare_cache(root, split_path, output, limit_per_split=None, max_gap=.25,
         raise ValueError('A sequence occurs in multiple splits')
     for name in names:
         path = PurePosixPath(name)
-        if (path.as_posix() != name or path.parts[:-1] not in ((), ('1radar', 'dataset'))
-                or '\\' in name or ':' in name or '_people1_' not in path.name):
+        if manifest.get('dataset') == 'mmfi':
+            valid_name = re.fullmatch(r'E0[1-4]/S(?:0[1-9]|[1-3][0-9]|40)/A(?:0[1-9]|1[0-9]|2[0-7])', name)
+        else:
+            valid_name = (path.as_posix() == name and path.parts[:-1] in ((), ('1radar', 'dataset'))
+                          and '\\' not in name and ':' not in name and '_people1_' in path.name)
+        if not valid_name:
             raise ValueError(f'Unsafe/non-single-person sequence: {name}')
     radar_file = Path(manifest['radar_file'])
     if radar_file.is_absolute() or '..' in radar_file.parts:

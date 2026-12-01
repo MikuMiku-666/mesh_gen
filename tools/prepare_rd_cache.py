@@ -254,6 +254,7 @@ def _process_chunk(task: tuple[str, int, int]) -> tuple[str, int, int, dict]:
             ground_bounce=raycast['ground_bounce'],
             ground_supersample=raycast['ground_supersample'],
             floor_z=raycast['floor_z'],
+            ground_plane_normal=raycast.get('ground_plane_normal'),
             antenna_cosine_exponent=raycast['antenna_cosine_exponent'],
             specular_power=raycast['specular_power'],
             specular_weight=raycast['specular_weight'],
@@ -518,6 +519,8 @@ def _arguments(argv=None) -> argparse.Namespace:
     parser.add_argument('--ground-supersample', type=int, default=1,
                         help='Floor mirror angular sub-beams per degree (default: 1 -> 1.0 deg)')
     parser.add_argument('--floor-z', type=float, default=0.0)
+    parser.add_argument('--ground-plane-normal', type=float, nargs=3,
+                        help='Unit upward normal for a floor using a different vertical axis')
     parser.add_argument('--angle-limit-deg', type=float, default=80.0)
     parser.add_argument('--angle-step-deg', type=float, default=1.0)
     parser.add_argument('--antenna-cosine-exponent', type=float, default=2.0)
@@ -527,6 +530,8 @@ def _arguments(argv=None) -> argparse.Namespace:
     parser.add_argument('--native-cache-dir', type=Path, default=None)
     parser.add_argument('--overwrite', action='store_true')
     args = parser.parse_args(argv)
+    if args.ground_plane_normal is not None and not np.isclose(np.linalg.norm(args.ground_plane_normal), 1.):
+        parser.error('--ground-plane-normal must be a unit vector')
     if (args.workers < 1 or args.chunk_frames < 1 or args.supersample < 1
             or args.ground_supersample < 1
             or not all(math.isfinite(x) for x in (
@@ -592,6 +597,8 @@ def main(argv=None) -> int:
         specular_power=float(args.specular_power),
         specular_weight=float(args.specular_weight),
     )
+    if args.ground_plane_normal is not None:
+        raycast['ground_plane_normal'] = args.ground_plane_normal
     grid_spec = dict(
         range_bins=RD_RANGE_BINS,
         doppler_bins=RD_DOPPLER_BINS,

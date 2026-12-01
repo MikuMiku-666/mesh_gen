@@ -257,6 +257,7 @@ def compute_frame_rd_init(
     ground_bounce: bool = True,
     ground_supersample: int = 1,
     floor_z: float = 0.0,
+    ground_plane_normal: np.ndarray | None = None,
     range_min_m: float = 0.2,
     range_max_m: float = 8.0,
     range_step: float = RANGE_STEP,
@@ -353,13 +354,25 @@ def compute_frame_rd_init(
                 direct_vr_sp = vr_sp
                 direct_rel_pos = pos - th[None, :]
 
-    # 2. Optional 1-bounce human-ground reflection via floor Z = floor_z mirror.
+    # 2. Optional 1-bounce reflection. The mounted radar's local axes need not be level.
     ground_cells = np.empty(0, dtype=np.uint16)
-    if ground_bounce and radar[2] > floor_z + 0.05:
-        image = np.array([radar[0], radar[1], 2.0 * floor_z - radar[2]], dtype=np.float64)
+    ground_normal = None
+    if ground_plane_normal is not None:
+        ground_normal = np.asarray(ground_plane_normal, dtype=np.float64).reshape(3)
+        norm = np.linalg.norm(ground_normal)
+        if not np.isfinite(norm) or norm <= 1e-12:
+            raise ValueError('Ground plane normal must be finite and nonzero')
+        ground_normal = ground_normal / norm
+    height = radar[2] - floor_z if ground_normal is None else radar @ ground_normal - floor_z
+    if ground_bounce and height > 0.05:
+        if ground_normal is None:
+            image = np.array([radar[0], radar[1], 2.0 * floor_z - radar[2]], dtype=np.float64)
+            verts_m = vertices.copy()
+            verts_m[:, 2] = 2.0 * floor_z - vertices[:, 2]
+        else:
+            image = radar - 2. * height * ground_normal
+            verts_m = vertices - 2. * (vertices @ ground_normal - floor_z)[:, None] * ground_normal
         front_g = valid_face & (np.einsum('ij,ij->i', normals, image - centers) > 0.0)
-        verts_m = vertices.copy()
-        verts_m[:, 2] = 2.0 * floor_z - vertices[:, 2]
         image_m = np.array([radar[0], radar[1], radar[2]], dtype=np.float64)
         in_front_g = ((verts_m - image_m)[:, 2] < -1e-6)[faces]
         g_pixels = _cached_angular_pixels(
@@ -373,11 +386,16 @@ def compute_frame_rd_init(
         if g_hit.any():
             gf_id = g_face[g_hit]
             r_img = g_depth[g_hit].astype(np.float64)
-            d_img = g_pixels['directions'][g_hit] * np.array([1.0, 1.0, -1.0])
+            directions = g_pixels['directions'][g_hit]
+            if ground_normal is None:
+                d_img = directions * np.array([1.0, 1.0, -1.0])
+            else:
+                d_img = directions - 2. * (directions @ ground_normal)[:, None] * ground_normal
             g_omega = g_pixels['solid_angle'][g_hit]
             pos_g = image[None, :] + r_img[:, None] * d_img
             cos_inc_g = np.einsum('ij,ij->i', normals[gf_id], -d_img)
-            keep_g = (pos_g[:, 2] > floor_z + 1e-3) & (cos_inc_g >= 0.025)
+            pos_height = pos_g[:, 2] if ground_normal is None else pos_g @ ground_normal
+            keep_g = (pos_height > floor_z + 1e-3) & (cos_inc_g >= 0.025)
             if keep_g.any():
                 gf_id, r_img, d_img, g_omega, pos_g, cos_inc_g = (
                     arr[keep_g] for arr in (gf_id, r_img, d_img, g_omega, pos_g, cos_inc_g)

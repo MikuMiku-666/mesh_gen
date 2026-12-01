@@ -10,6 +10,9 @@ from .fmcw import RANGE_STEP, VELOCITY_STEP
 from .rd_init import PairedRDClips, RD_DOPPLER_BINS, RD_RANGE_BINS, RD_TOTAL_CELLS, RD_ZERO_DOPPLER
 
 
+RD_NEIGHBOR_OFFSETS = ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1))
+
+
 def aligned_points(attributes, origin, expected_cells):
     """Recreate the sparse GT cell ordering while keeping each source point."""
     points = np.asarray(attributes, dtype=np.float64)
@@ -89,9 +92,37 @@ def pack_query_cells(mask):
     return torch.where(mask, ids, RD_TOTAL_CELLS).topk(width, largest=False).values
 
 
-def lookup_cells(ids, values, queries):
-    """Gather sorted sparse rows, supplying zeros and a mask for misses."""
+def _lookup_cell_indices(ids, queries):
     loc = torch.searchsorted(ids.contiguous(), queries.contiguous()).clamp_max(ids.shape[-1] - 1)
     known = (ids.gather(-1, loc) == queries) & (queries < RD_TOTAL_CELLS)
+    return loc, known
+
+
+def lookup_cells(ids, values, queries):
+    """Gather sorted sparse rows, supplying zeros and a mask for misses."""
+    loc, known = _lookup_cell_indices(ids, queries)
     rows = values.gather(-2, loc[..., None].expand(*loc.shape, values.shape[-1]))
     return rows.masked_fill(~known[..., None], 0), known
+
+
+def match_angle_targets(queries, gt_ids, gt_xyzv):
+    """Reserve exact matches, then assign unused adjacent GT cells one-to-one."""
+    loc, exact = _lookup_cell_indices(gt_ids, queries)
+    missing = gt_ids.shape[-1]
+    matched = loc.masked_fill(~exact, missing)
+    used = torch.zeros_like(gt_ids)
+    used.scatter_add_(-1, loc, exact.long())
+    row, col = queries // RD_DOPPLER_BINS, queries % RD_DOPPLER_BINS
+    for dr, dv in RD_NEIGHBOR_OFFSETS:
+        r, v = row + dr, col + dv
+        inside = ((queries < RD_TOTAL_CELLS) & (r >= 0) & (r < RD_RANGE_BINS)
+                  & (v >= 0) & (v < RD_DOPPLER_BINS))
+        neighbor = (r * RD_DOPPLER_BINS + v).masked_fill(~inside, RD_TOTAL_CELLS)
+        loc, found = _lookup_cell_indices(gt_ids, neighbor)
+        take = (matched == missing) & found & (used.gather(-1, loc) == 0)
+        # A fixed offset maps distinct queries to distinct GT cells.
+        matched = torch.where(take, loc, matched)
+        used.scatter_add_(-1, loc, take.long())
+    valid = matched != missing
+    xyz = gt_xyzv[..., :3].gather(-2, matched.clamp_max(missing - 1)[..., None].expand(*matched.shape, 3))
+    return xyz.masked_fill(~valid[..., None], 0), valid, exact

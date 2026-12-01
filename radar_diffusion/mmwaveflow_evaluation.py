@@ -75,8 +75,11 @@ class Fixed512Comparison:
     def _score(self, reference, generated, center):
         if generated is None:
             return dict(cd_l2_m2=None, emd_m2=None)
-        ref = torch.from_numpy(reference - center).unsqueeze(0).to(self.device)
-        gen = torch.from_numpy(generated - center).unsqueeze(0).to(self.device)
+        return self.score_centered(reference - center, generated - center)
+
+    def score_centered(self, reference, generated):
+        ref = torch.from_numpy(reference).unsqueeze(0).to(self.device)
+        gen = torch.from_numpy(generated).unsqueeze(0).to(self.device)
         if self.emd is not None:
             with torch.cuda.device(self.device):
                 return published_metrics(ref, gen, self.emd)

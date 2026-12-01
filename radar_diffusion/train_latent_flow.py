@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+import os
 from pathlib import Path
 
 import numpy as np
@@ -200,6 +201,9 @@ def _arguments(argv):
     parser.add_argument('--preload-data', action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument('--stage-a-budget-aug', action=argparse.BooleanOptionalAction, default=True,
                         help='inherit point-budget augmentation from the Stage A checkpoint')
+    parser.add_argument('--milestone-validation-every', type=int, default=0,
+                        help='save and evaluate a separate checkpoint at this stage-step interval')
+    parser.add_argument('--milestone-validation-fraction', type=float, default=.5)
     for key, default in dict(batch_size=32, width=256, heads=8, depth=4, joint_steps=2, val_steps=8,
                              validation_clips=32, eval_every=1000, save_every=1000, log_every=50,
                              seed=1234, validation_seed=20261116).items():
@@ -221,6 +225,7 @@ def _arguments(argv):
             setattr(args, key, default)
     if (min(args.steps, args.batch_size, args.width, args.heads, args.depth, args.joint_steps,
             args.val_steps, args.validation_clips, args.eval_every, args.save_every, args.log_every) < 1
+            or args.milestone_validation_every < 0 or not 0 < args.milestone_validation_fraction <= 1
             or args.width % args.heads or not all(math.isfinite(x) for x in (args.lr, args.min_lr, args.decoder_lr))
             or not 0 < args.min_lr <= args.lr or not 0 <= args.decoder_lr <= args.lr
             or joint != bool(args.decoder_lr)):
@@ -298,6 +303,13 @@ def main(argv=None):
                         generator=torch.Generator().manual_seed(args.seed))
     val_loader = DataLoader(validation, batch_size=args.batch_size, collate_fn=collate_clips,
                             generator=torch.Generator().manual_seed(args.validation_seed))
+    if args.milestone_validation_every:
+        fraction = args.milestone_validation_fraction
+        limit = 0 if fraction == 1 else math.ceil(len(val) * fraction)
+        milestone_ids = cohort_indices(val, limit, args.validation_seed)
+        milestone_loader = DataLoader(Subset(val, milestone_ids), batch_size=min(args.batch_size, 8),
+                                      collate_fn=collate_clips,
+                                      generator=torch.Generator().manual_seed(args.validation_seed))
     groups = [{'params': list(flow.parameters()), 'lr': args.lr}]
     if joint:
         groups.append({'params': list(codec.decoder.parameters()), 'lr': args.decoder_lr})
@@ -365,6 +377,7 @@ def main(argv=None):
                 counters['phase_step'] += 1
                 step = counters['phase_step']
                 done = step == args.steps
+                milestone = args.milestone_validation_every and (done or step % args.milestone_validation_every == 0)
                 if step == 1 or step % args.log_every == 0 or done:
                     stats = {key: float(value.detach()) for key, value in values.items()}
                     with (args.output / 'train.jsonl').open('a', encoding='utf-8') as stream:
@@ -380,11 +393,26 @@ def main(argv=None):
                         _write_json_line(stream, dict(**counters, stage=args.stage,
                                                      velocity_reference='canonical', **report))
                     progress.set_description_str(f'XYZV {args.stage}')
-                if step % args.save_every == 0 or done:
+                if step % args.save_every == 0 or done or milestone:
                     _atomic_torch_save(dict(
                         protocol=PROTOCOL, stage=args.stage, **counters, identity=identity, schedule=schedule,
                         flow=flow.state_dict(), decoder=codec.decoder.state_dict() if joint else None,
                         optimizer=optimizer.state_dict(), sampler=sampler.state_dict(), rng=_rng_snapshot()), latest)
+                if milestone:
+                    archive = args.output / 'validation_milestones' / f'{step:06d}.pt'
+                    archive.parent.mkdir(exist_ok=True)
+                    os.link(latest, archive)
+                    progress.set_description_str(f'XYZV {args.stage} large validation')
+                    batches = tqdm(milestone_loader, desc='Milestone validation', unit='batch', leave=False, disable=None)
+                    report = validate(codec, flow, batches, device, args.val_steps, args.validation_seed,
+                                      index.get('radar_position_m', [0, 0, 2.1]), sequences=index['sequences'],
+                                      detector=detector)
+                    with (args.output / 'validation_milestones.jsonl').open('a', encoding='utf-8') as stream:
+                        _write_json_line(stream, dict(**counters, stage=args.stage, split='val',
+                                                     evaluated_clips=len(milestone_ids), available_clips=len(val),
+                                                     fraction=fraction, checkpoint=str(archive),
+                                                     velocity_reference='canonical', **report))
+                    progress.set_description_str(f'XYZV {args.stage}')
                 if done:
                     return 0
 

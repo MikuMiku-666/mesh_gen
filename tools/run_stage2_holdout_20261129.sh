@@ -137,13 +137,14 @@ echo "Training XYZV PTv2 and $conditioning Flow with frozen AE (30000 steps, bat
 "$python" -u -m radar_diffusion.train_latent_flow "${common[@]}" \
     --stage flow --output "$flow" --steps 30000 --lr 2e-4 --min-lr 2e-5
 
-finetune=(--stage finetune --output "$joint" --lr 2e-5 --min-lr 2e-6 --decoder-lr 2e-6 --joint-steps 2)
+finetune=(--stage finetune --output "$joint" --lr 2e-5 --min-lr 2e-6 --decoder-lr 2e-6 --joint-steps 2
+          --milestone-validation-every 10000 --milestone-validation-fraction 0.5)
 echo 'Joint fine-tuning with original cosine schedule (10000 steps, batch 32)'
 "$python" -u -m radar_diffusion.train_latent_flow "${common[@]}" "${finetune[@]}" \
     --steps 10000 --resume "$flow/last.pt"
 ln -- "$joint/last.pt" "$joint/finetune_10000.pt" || cp -- "$joint/last.pt" "$joint/finetune_10000.pt"
 
-echo 'Extending joint fine-tuning to 30000 steps at the minimum learning rate'
+echo 'Extending joint fine-tuning to 50000 total steps at the minimum learning rate'
 "$python" -u -m radar_diffusion.train_latent_flow "${common[@]}" "${finetune[@]}" \
-    --steps 30000 --resume "$joint/last.pt"
+    --steps 50000 --resume "$joint/last.pt"
 echo "$conditioning baseline training complete"
