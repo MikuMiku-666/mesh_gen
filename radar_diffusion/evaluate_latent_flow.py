@@ -32,6 +32,8 @@ def main(argv=None):
     parser.add_argument('--fraction', type=float, help='Defaults to 0.5 for val and 1.0 for test')
     parser.add_argument('--batch-size', type=int, default=8)
     parser.add_argument('--device', default='auto')
+    parser.add_argument('--compare-rd-velocity', action='store_true',
+                        help='Compare AE Doppler and two RD assignments on the same generated XYZ')
     args = parser.parse_args(argv)
     if args.fraction is None:
         args.fraction = 1. if args.split == 'test' else .5
@@ -39,6 +41,8 @@ def main(argv=None):
         parser.error('Expected an evaluation fraction in (0, 1] and a positive batch size')
     if (args.detector is None) != (args.rd_cache is None):
         parser.error('--detector and --rd-cache must be provided together')
+    if args.compare_rd_velocity and args.rd_cache is None:
+        parser.error('--compare-rd-velocity requires --rd-cache and --detector')
     for path in (args.cache, args.codec, args.rf_root, args.rd_cache, args.detector, args.checkpoint):
         if path is not None:
             _outside_source(path, args.output)
@@ -49,6 +53,9 @@ def main(argv=None):
     if saved.get('protocol') != PROTOCOL:
         raise ValueError('Expected a Stage 2 XYZV Flow checkpoint')
     identity = saved['identity']
+    uses_rd = identity['flow'].get('source_encoder') == 'rd_2d'
+    if args.compare_rd_velocity and not uses_rd:
+        parser.error('--compare-rd-velocity requires an RD-pred Flow checkpoint')
     index = json.loads((args.cache / 'index.json').read_text(encoding='utf-8'))
     fingerprint = cache_manifest(args.cache, index)['fingerprint']
     if identity['cache'] != fingerprint or identity['codec'] != _file_hash(args.codec):
@@ -68,17 +75,24 @@ def main(argv=None):
                           stride=config.clip_frames, preload=True, memory_sequences=8)
     detector = None
     options = {}
-    if identity['flow'].get('source_encoder') == 'rd_2d':
+    comparison = None
+    if uses_rd:
         from .evaluate_rd_angle import check_sources, load_detector
 
         if args.rd_cache is None or identity['detector'] != _file_hash(args.detector):
             raise ValueError('Evaluation requires the original Stage 1 detector and RD cache')
         detector, _, rd_identity = load_detector(args.detector, device)
-        data = PairedRDClips(clips, args.rd_cache, preload=True)
+        data = PairedRDClips(clips, args.rd_cache, preload=True,
+                             include_velocity_reference=args.compare_rd_velocity)
         check_sources(data, rd_identity, args.split)
         if args.split == 'val' and data.identities != identity['val_rd']:
             raise ValueError('Validation RD cache differs from checkpoint provenance')
         options['detector'] = detector
+        if args.compare_rd_velocity:
+            from .rd_flow_velocity import RDFlowVelocityComparison
+
+            comparison = RDFlowVelocityComparison()
+            options['rd_velocity_comparison'] = comparison
     else:
         if args.rf_root is None:
             raise ValueError('Evaluation requires the original simulated point clouds')
@@ -97,6 +111,8 @@ def main(argv=None):
                   evaluated_clips=len(indices), available_clips=len(data), fraction=args.fraction,
                   sampling_steps=identity['val_steps'], seed=identity['validation_seed'],
                   velocity_reference='canonical')
+    if comparison is not None:
+        report['rd_velocity_comparison'] = comparison.report()
     _json_write(args.output, report)
     return 0
 

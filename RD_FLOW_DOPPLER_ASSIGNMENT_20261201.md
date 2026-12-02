@@ -1,6 +1,6 @@
 # Flow 点云回投与 RD 多普勒赋值
 
-整理日期 2026-12-01。本文记录待验证的阶段二设计。
+整理日期 2026-12-01。离线对照已接入评测入口，待在服务器验证。
 
 ## 目标
 
@@ -36,7 +36,7 @@ $$
 
 ## 验证
 
-在同一冻结检出器、同一 Flow checkpoint 和同一批留出片段上缓存一份生成 XYZ。对这份 XYZ 比较原解码器的速度头与 RD 回投赋速，并用距离最近的合法格作为简单对照，检验 SMPL 先验和整帧匹配的收益。
+用同一冻结检出器、同一 Flow checkpoint 和同一批片段，每个片段只生成一次最终 XYZ。对这份 XYZ 比较 AE 速度头、距离加 RD 置信度的一对一匹配、加入 SMPL 速度先验的一对一匹配。脚本同时记录预测 RD 对实测 RD 的结果。
 
 | 指标 | 计算口径 |
 |---|---|
@@ -47,3 +47,24 @@ $$
 | XYZ 一致性 | 两个赋速版本使用同一份 XYZ 与点掩码，空间 F1、Chamfer、局部点数分布和总点数应一致。 |
 
 RD 评测时根据输出 XYZ 重新计算距离格，用已赋速度回投多普勒格。来源格的使用率与最终点云回投的命中率分别统计。速度直方图只能说明峰的数量和幅值是否保住，同帧的位置与速度联合指标才能识别把左右手速度互换的情况。整体评测遵循 [真实雷达分布标准](EVALUATION_STANDARD.md)。
+
+### 评测入口
+
+首版采用检出阈值 0.25 和正负 1 个距离格的搜索范围。代价由连续距离误差、检出概率和可用的 SMPL 软先验组成。径向速度使用雷达指向表面的单位射线投影，远离雷达为正。若替换为闲置格或两点互换的代价接近，且速度差相隔至少两个 Doppler bin，则将这些点标为速度未知。SMPL 运动无效的帧使用距离和 RD 置信度。
+
+同步后先在固定 50% 验证集运行以下命令。
+
+```bash
+cd /mnt/data/lzy/workspace/mesh_gen
+python -m pytest -q tests/test_rd_flow_velocity.py tests/test_rd_flow_encoder.py
+CUDA_VISIBLE_DEVICES=0 python -m radar_diffusion.evaluate_latent_flow \
+  --cache data_cache/single_person_smpl_holdout_20261129/training \
+  --codec runs/stage2_xyzv_smpl_pooled_b32_holdout_20261129_ae/last.pt \
+  --checkpoint runs/stage2_xyzv_rd_pred_xattn_b32_holdout_20261129_joint/last.pt \
+  --rd-cache data_cache/rd_first_hit_compact_holdout_20261129 \
+  --detector runs/rd_detector_f6_c30_b16_20261129/best_loss.pt \
+  --split val --fraction .5 --compare-rd-velocity --device cuda:0 \
+  --output runs/validation/rd_flow_velocity_assignment_val.json
+```
+
+报告的新增对照在 `rd_velocity_comparison.methods`，使用原始实测 XYZV。主指标读各方法的 `point_pooled.fast_joint_recall_5cm` 和 `point_pooled.generated_velocity_coverage`。前者的分母为所有实测高速点，后者的分母为所有生成点。报告同时保留逐序列指标、最近点速度误差、速度分布、RD 精确格指标和来源格的使用情况。参数在验证集确定后，用 `--split test --fraction 1` 和新的输出路径评估留出测试集。

@@ -99,6 +99,10 @@ def losses(codec, flow, batch, joint_steps):
 def _rd_projection_metrics(points, velocity, gt, radar):
     generated = backproject_gt_rd(torch.cat((points, velocity[:, None]), dim=-1).numpy(), radar)['cells']
     measured = np.flatnonzero(gt.numpy().reshape(-1) > 0)
+    return _rd_cell_metrics(generated, measured)
+
+
+def _rd_cell_metrics(generated, measured):
     intersection = np.intersect1d(generated, measured, assume_unique=True)
     total = len(generated) + len(measured)
     fast = np.abs((measured % RD_DOPPLER_BINS - RD_ZERO_DOPPLER) * VELOCITY_STEP) >= 1.
@@ -114,7 +118,10 @@ def _rd_projection_metrics(points, velocity, gt, radar):
 
 
 @torch.inference_mode()
-def validate(codec, flow, loader, device, steps, seed, position, *, sequences=None, detector=None):
+def validate(codec, flow, loader, device, steps, seed, position, *, sequences=None, detector=None,
+             rd_velocity_comparison=None):
+    if rd_velocity_comparison is not None and detector is None:
+        raise ValueError('Doppler assignment comparison requires a Stage 1 RD detector')
     flow.eval()
     generator = torch.Generator().manual_seed(seed)
     anchor_generator = torch.Generator().manual_seed(seed)
@@ -125,6 +132,8 @@ def validate(codec, flow, loader, device, steps, seed, position, *, sequences=No
         batch = to_device(raw, device)
         if detector is not None:
             batch['rd_probability'] = _rd_probabilities(detector, batch)
+        if rd_velocity_comparison is not None:
+            rd_probability = batch['rd_probability'].cpu().numpy()
         anchor, context, count_logits, presence_logits, memory = _flow_inputs(codec, flow, batch)
         tier = count_logits.argmax(-1)
         presence = presence_logits >= 0
@@ -162,6 +171,15 @@ def validate(codec, flow, loader, device, steps, seed, position, *, sequences=No
                                                          raw['rd_gt'][b, f], radar_position)
                     metrics.update({f'anchor_{k}': starting_geo[k] for k in ('f1_10cm', 'chamfer_m')})
                     metrics.update({f'anchor_{k}': value for k, value in starting_rd.items()})
+                if rd_velocity_comparison is not None:
+                    surface = raw['surface_features'][b, f]
+                    world_velocity = (surface[:, 18:21].numpy()
+                                      if raw['surface_velocity_valid'][b, f] else None)
+                    rd_velocity_comparison.add(
+                        sequence=seq, points=points.numpy(), ae_velocity=v.numpy(), reference=reference.numpy(),
+                        reference_velocity=raw['raw_velocity'][b][f].numpy(), anchors=anchors.numpy(),
+                        surface_velocity=world_velocity, radar=radar_position,
+                        probability=rd_probability[b, f], rd_gt=raw['rd_gt'][b, f].numpy())
                 metrics.update(sequence=seq, count_abs_error=abs(len(points) - len(reference)),
                                presence_match=int(bool(len(points)) == bool(len(reference))),
                                generated_fast_fraction=float((v.abs() >= 1.).float().mean()) if len(v) else None,

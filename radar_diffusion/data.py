@@ -218,6 +218,8 @@ class RadarFrameDataset(Dataset):
                 with np.load(self.root/geometry_file, allow_pickle=False) as z:
                     for k in ('joint_features', 'surface_features', 'geometry_valid'):
                         self.loaded[name][k] = z[k]
+                    if 'surface_velocity_valid' in z:
+                        self.loaded[name]['surface_velocity_valid'] = z['surface_velocity_valid']
             if self.index.get('physics'):
                 from .physics_condition import digest, checked_visibility
                 record = self.index['sequences'][name]
