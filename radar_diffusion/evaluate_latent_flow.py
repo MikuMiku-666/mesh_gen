@@ -34,6 +34,8 @@ def main(argv=None):
     parser.add_argument('--device', default='auto')
     parser.add_argument('--compare-rd-velocity', action='store_true',
                         help='Compare AE Doppler and two RD assignments on the same generated XYZ')
+    parser.add_argument('--rd-assignment', action='append', default=[], metavar='LABEL:KEY=VALUE,...',
+                        help='Repeatable post-hoc RD assignment override, e.g. loose:reject_ambiguous=false')
     args = parser.parse_args(argv)
     if args.fraction is None:
         args.fraction = 1. if args.split == 'test' else .5
@@ -43,6 +45,8 @@ def main(argv=None):
         parser.error('--detector and --rd-cache must be provided together')
     if args.compare_rd_velocity and args.rd_cache is None:
         parser.error('--compare-rd-velocity requires --rd-cache and --detector')
+    if args.rd_assignment and not args.compare_rd_velocity:
+        parser.error('--rd-assignment requires --compare-rd-velocity')
     for path in (args.cache, args.codec, args.rf_root, args.rd_cache, args.detector, args.checkpoint):
         if path is not None:
             _outside_source(path, args.output)
@@ -89,9 +93,9 @@ def main(argv=None):
             raise ValueError('Validation RD cache differs from checkpoint provenance')
         options['detector'] = detector
         if args.compare_rd_velocity:
-            from .rd_flow_velocity import RDFlowVelocityComparison
+            from .rd_flow_velocity import RDFlowVelocityComparison, assignment_configs
 
-            comparison = RDFlowVelocityComparison()
+            comparison = RDFlowVelocityComparison(assignment_configs(args.rd_assignment))
             options['rd_velocity_comparison'] = comparison
     else:
         if args.rf_root is None:

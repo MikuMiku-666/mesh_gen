@@ -1,6 +1,6 @@
 """Assign Doppler bins to generated XYZ and compare velocity sources on fixed points."""
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields, replace
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
@@ -27,6 +27,7 @@ class AssignmentConfig:
     smpl_weight: float = .75
     ambiguity_margin: float = .05
     ambiguity_min_velocity_bins: int = 2
+    reject_ambiguous: bool = True
 
 
 @dataclass(frozen=True)
@@ -35,10 +36,36 @@ class VelocityAssignment:
     source_cells: np.ndarray
     source_probability: np.ndarray
     range_bin_offset: np.ndarray
+    eligible_points: int = 0
+    affordable_points: int = 0
+    matched_before_ambiguity: int = 0
+    ambiguous_rejected: int = 0
 
     @property
     def valid(self):
         return self.source_cells >= 0
+
+
+def assignment_configs(specs):
+    """Parse ``label:key=value,...`` overrides into named AssignmentConfig instances."""
+    types = {field.name: field.type for field in fields(AssignmentConfig)}
+    configs = {}
+    for spec in specs or ['default:']:
+        label, _, overrides = spec.partition(':')
+        if not label:
+            raise ValueError(f'Expected a configuration label in {spec!r}')
+        values = {}
+        for item in filter(None, overrides.split(',')):
+            key, _, raw = item.partition('=')
+            if key not in types:
+                raise ValueError(f'Unknown assignment option: {key}')
+            kind = types[key]
+            if kind is bool:
+                values[key] = raw.strip().lower() in ('1', 'true', 'yes')
+            else:
+                values[key] = kind(raw)
+        configs[label] = AssignmentConfig(**values)
+    return configs
 
 
 def predicted_rd_cells(probability, threshold):
@@ -112,19 +139,26 @@ def assign_rd_velocity(points, probability, radar, *, anchors=None, surface_velo
         cost += _smpl_motion_cost(points[active], np.asarray(anchors), np.asarray(surface_velocity),
                                   radar, cell_velocity, config)
     cost = np.where(eligible[np.ix_(active, reachable)] & (cost < config.unmatched_cost), cost, np.inf)
+    affordable = int(np.isfinite(cost).any(axis=1).sum())
     # Each row gets its own unmatched option. Real columns are shared between rows.
     dummy = np.full((len(active), len(active)), np.inf)
     np.fill_diagonal(dummy, config.unmatched_cost)
     rows, cols = linear_sum_assignment(np.concatenate((cost, dummy), axis=1))
     matched = cols < len(cells)
     rows, cols = rows[matched], cols[matched]
-    distinct = ~_ambiguous_matches(cost, rows, cols, doppler_id, config)
-    rows, cols = active[rows[distinct]], cols[distinct]
+    before = len(rows)
+    rejected = 0
+    if config.reject_ambiguous:
+        distinct = ~_ambiguous_matches(cost, rows, cols, doppler_id, config)
+        rejected = int((~distinct).sum())
+        rows, cols = rows[distinct], cols[distinct]
+    rows, cols = active[rows], cols
     result.velocity_mps[rows] = cell_velocity[cols]
     result.source_cells[rows] = cells[cols]
     result.source_probability[rows] = cell_probability[cols]
     result.range_bin_offset[rows] = distance_id[cols] - rounded[rows]
-    return result
+    return replace(result, eligible_points=len(active), affordable_points=affordable,
+                   matched_before_ambiguity=before, ambiguous_rejected=rejected)
 
 
 def _paired_velocity_metrics(distance, velocity, reference_v):
@@ -163,56 +197,136 @@ def _paired_velocity_metrics(distance, velocity, reference_v):
     return metrics
 
 
+def _same_point_control(distance, ae_velocity, method_velocity, reference_v):
+    """Compare the AE and the assigned velocity on exactly the same points and GT pairs."""
+    metrics = dict(same_point_points=0, same_point_ae_error_sum=0., same_point_method_error_sum=0.,
+                   same_point_ae_sign_hits=0, same_point_method_sign_hits=0,
+                   same_point_ae_bin_hits=0, same_point_method_bin_hits=0)
+    metrics.update({f'same_point_{name}': None for name in (
+        'ae_mae_mps', 'method_mae_mps', 'ae_sign_accuracy', 'method_sign_accuracy',
+        'ae_within_1_bin', 'method_within_1_bin')})
+    valid = np.isfinite(method_velocity)
+    if not len(reference_v) or not len(method_velocity) or not valid.any():
+        return metrics
+    nearest = distance.argmin(axis=1)
+    within = distance[np.arange(len(reference_v)), nearest] <= .05
+    selected = within & valid[nearest]
+    if not selected.any():
+        return metrics
+    index = nearest[selected]
+    one_bin = VELOCITY_STEP + 1.e-6
+    for prefix, velocity in (('ae', ae_velocity), ('method', method_velocity)):
+        error = np.abs(reference_v[selected] - velocity[index])
+        sign = np.sign(reference_v[selected]) == np.sign(velocity[index])
+        close = error <= one_bin
+        metrics[f'same_point_{prefix}_error_sum'] = float(error.sum())
+        metrics[f'same_point_{prefix}_sign_hits'] = int(sign.sum())
+        metrics[f'same_point_{prefix}_bin_hits'] = int(close.sum())
+        metrics[f'same_point_{prefix}_mae_mps'] = float(error.mean())
+        metrics[f'same_point_{prefix}_sign_accuracy'] = float(sign.mean())
+        metrics[f'same_point_{prefix}_within_1_bin'] = float(close.mean())
+    metrics['same_point_points'] = int(selected.sum())
+    return metrics
+
+
 class RDFlowVelocityComparison:
-    def __init__(self, config=AssignmentConfig()):
-        self.config = config
-        self.rows = {name: [] for name in ('ae_head', 'rd_range_confidence', 'rd_smpl', 'rd_pred')}
+    """Compare the AE Doppler head with post-hoc RD assignment on identical generated points."""
+
+    def __init__(self, configs=None):
+        self.configs = dict(configs or {'default': AssignmentConfig()})
+        self.rows = {'ae_head': []}
+        for label in self.configs:
+            for name in ('rd_range_confidence', 'rd_smpl', 'rd_range_hybrid', 'rd_smpl_hybrid', 'rd_pred'):
+                self.rows[self._key(name, label)] = []
         self.smpl_frames = 0
+
+    @staticmethod
+    def _key(name, label):
+        return name if label == 'default' else f'{name}:{label}'
+
+    @staticmethod
+    def _metrics(points, velocity, reference, reference_velocity, anchors, radar, distance, measured, *,
+                 ae_velocity=None, assignment=None, predicted=None, assigned=None):
+        metrics = evaluate_xyzv_pair(points, velocity, reference, reference_velocity, anchors, radar,
+                                     include_groups=False)
+        metrics.update(_paired_velocity_metrics(distance, velocity, reference_velocity))
+        valid = np.isfinite(velocity)
+        xyzv = np.column_stack((points[valid], velocity[valid]))
+        metrics.update(_rd_cell_metrics(backproject_gt_rd(xyzv, radar)['cells'], measured))
+        if ae_velocity is not None:
+            metrics.update(_same_point_control(distance, ae_velocity, velocity, reference_velocity))
+        if assignment is not None:
+            count = int(valid.sum())
+            used_fast = int((np.abs(velocity[valid]) >= 1.).sum())
+            shifted = int((assignment.range_bin_offset[valid] != 0).sum())
+            fast_predicted = np.abs((predicted % RD_DOPPLER_BINS - RD_ZERO_DOPPLER) * VELOCITY_STEP) >= 1.
+            metrics.update(unmatched_xyz_points=len(points) - count, unused_rd_cells=len(predicted) - count,
+                           used_fast_rd_cells=used_fast, unused_fast_rd_cells=int(fast_predicted.sum()) - used_fast,
+                           shifted_rd_matches=shifted, shifted_rd_match_fraction=shifted / count if count else None,
+                           eligible_points=assignment.eligible_points,
+                           affordable_points=assignment.affordable_points,
+                           lsa_matched_points=assignment.matched_before_ambiguity,
+                           ambiguous_rejected_points=assignment.ambiguous_rejected)
+        if assigned is not None:
+            metrics.update(rd_assigned_points=assigned)
+        return metrics
 
     def add(self, *, sequence, points, ae_velocity, reference, reference_velocity,
             anchors, surface_velocity, radar, probability, rd_gt):
         distance = cdist(reference, points)
         measured = np.flatnonzero(rd_gt)
-        predicted = predicted_rd_cells(probability, self.config.threshold)
-        self.rows['rd_pred'].append(dict(sequence=sequence, **_rd_cell_metrics(predicted, measured)))
         self.smpl_frames += int(surface_velocity is not None)
-        range_match = assign_rd_velocity(points, probability, radar, config=self.config)
-        smpl_match = range_match if surface_velocity is None else assign_rd_velocity(
-            points, probability, radar, anchors=anchors, surface_velocity=surface_velocity, config=self.config)
-        fast_predicted = np.abs((predicted % RD_DOPPLER_BINS - RD_ZERO_DOPPLER) * VELOCITY_STEP) >= 1.
-        methods = (('ae_head', ae_velocity, None), ('rd_range_confidence', range_match.velocity_mps, range_match),
-                   ('rd_smpl', smpl_match.velocity_mps, smpl_match))
-        for name, velocity, assignment in methods:
-            metrics = evaluate_xyzv_pair(points, velocity, reference, reference_velocity, anchors, radar,
-                                         include_groups=False)
-            metrics.update(_paired_velocity_metrics(distance, velocity, reference_velocity))
-            valid = np.isfinite(velocity)
-            xyzv = np.column_stack((points[valid], velocity[valid]))
-            cells = backproject_gt_rd(xyzv, radar)['cells']
-            metrics.update(_rd_cell_metrics(cells, measured))
-            if assignment is not None:
-                count = int(valid.sum())
-                used_fast = int((np.abs(velocity[valid]) >= 1.).sum())
-                shifted = int((assignment.range_bin_offset[valid] != 0).sum())
-                metrics.update(unmatched_xyz_points=len(points) - count, unused_rd_cells=len(predicted) - count,
-                               used_fast_rd_cells=used_fast, unused_fast_rd_cells=int(fast_predicted.sum()) - used_fast,
-                               shifted_rd_matches=shifted, shifted_rd_match_fraction=shifted / count if count else None)
-            self.rows[name].append(dict(sequence=sequence, **metrics))
+        self.rows['ae_head'].append(dict(sequence=sequence, **self._metrics(
+            points, ae_velocity, reference, reference_velocity, anchors, radar, distance, measured)))
+        for label, config in self.configs.items():
+            predicted = predicted_rd_cells(probability, config.threshold)
+            self.rows[self._key('rd_pred', label)].append(
+                dict(sequence=sequence, **_rd_cell_metrics(predicted, measured)))
+            range_match = assign_rd_velocity(points, probability, radar, config=config)
+            smpl_match = range_match if surface_velocity is None else assign_rd_velocity(
+                points, probability, radar, anchors=anchors, surface_velocity=surface_velocity, config=config)
+            for name, hybrid, assignment in (('rd_range_confidence', 'rd_range_hybrid', range_match),
+                                             ('rd_smpl', 'rd_smpl_hybrid', smpl_match)):
+                self.rows[self._key(name, label)].append(dict(sequence=sequence, **self._metrics(
+                    points, assignment.velocity_mps, reference, reference_velocity, anchors, radar, distance,
+                    measured, ae_velocity=ae_velocity, assignment=assignment, predicted=predicted)))
+                # Keep the AE velocity wherever the RD map could not be assigned, so the RD metrics
+                # measure the assignment itself instead of the number of refused points.
+                fallback = np.where(assignment.valid, assignment.velocity_mps, ae_velocity)
+                self.rows[self._key(hybrid, label)].append(dict(sequence=sequence, **self._metrics(
+                    points, fallback, reference, reference_velocity, anchors, radar, distance, measured,
+                    ae_velocity=ae_velocity, assigned=int(assignment.valid.sum()))))
 
     def report(self):
         methods = {}
         for name, rows in self.rows.items():
             methods[name] = summarize(rows, metric_keys=tuple(k for k in rows[0] if k != 'sequence'))
-            if name != 'rd_pred':
-                totals = {k: sum(row[k] for row in rows) for k in (
-                    'fast_gt_points', 'fast_joint_hits', 'fast_xyz_hits', 'generated_points', 'generated_valid_v_points')}
-                for key, num, den in (
-                    ('fast_joint_recall_5cm', 'fast_joint_hits', 'fast_gt_points'),
-                    ('fast_gt_xyz_coverage_5cm', 'fast_xyz_hits', 'fast_gt_points'),
-                    ('generated_velocity_coverage', 'generated_valid_v_points', 'generated_points'),
-                ):
-                    totals[key] = totals[num] / totals[den] if totals[den] else None
-                methods[name]['point_pooled'] = totals
-        return dict(protocol='rd_flow_velocity_comparison_v1', assignment=asdict(self.config),
+            if name.startswith('rd_pred'):
+                continue
+            totals = {k: sum(row[k] for row in rows) for k in (
+                'fast_gt_points', 'fast_joint_hits', 'fast_xyz_hits', 'generated_points', 'generated_valid_v_points')}
+            for key, num, den in (
+                ('fast_joint_recall_5cm', 'fast_joint_hits', 'fast_gt_points'),
+                ('fast_gt_xyz_coverage_5cm', 'fast_xyz_hits', 'fast_gt_points'),
+                ('generated_velocity_coverage', 'generated_valid_v_points', 'generated_points'),
+            ):
+                totals[key] = totals[num] / totals[den] if totals[den] else None
+            if 'same_point_points' in rows[0]:
+                control = {k: sum(row[k] for row in rows) for k in (
+                    'same_point_points', 'same_point_ae_error_sum', 'same_point_method_error_sum',
+                    'same_point_ae_sign_hits', 'same_point_method_sign_hits',
+                    'same_point_ae_bin_hits', 'same_point_method_bin_hits')}
+                totals.update(control)
+                points = control['same_point_points']
+                if points:
+                    totals.update(same_point_ae_mae_mps=control['same_point_ae_error_sum'] / points,
+                                  same_point_method_mae_mps=control['same_point_method_error_sum'] / points,
+                                  same_point_ae_sign_accuracy=control['same_point_ae_sign_hits'] / points,
+                                  same_point_method_sign_accuracy=control['same_point_method_sign_hits'] / points,
+                                  same_point_ae_within_1_bin=control['same_point_ae_bin_hits'] / points,
+                                  same_point_method_within_1_bin=control['same_point_method_bin_hits'] / points)
+            methods[name]['point_pooled'] = totals
+        return dict(protocol='rd_flow_velocity_comparison_v2',
+                    assignment={label: asdict(config) for label, config in self.configs.items()},
                     velocity_reference='raw', smpl_motion_frames=self.smpl_frames,
                     frames=len(self.rows['ae_head']), methods=methods)
