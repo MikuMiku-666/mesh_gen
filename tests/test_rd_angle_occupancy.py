@@ -1,0 +1,154 @@
+import copy
+
+import pytest
+import torch
+
+from radar_diffusion.rd_angle_model import ANGLE_BINS, RadarRDAngleModel, RDAngleConfig
+from radar_diffusion.rd_angle_parts import (
+    OCCUPANCY_LOSS_PROTOCOL, PART_NAMES, BodyPartCoverage, balanced_part_mean,
+    occupancy_losses, part_membership,
+)
+from radar_diffusion.rd_init import RD_DOPPLER_BINS, RD_TOTAL_CELLS
+from radar_diffusion.train_rd_angle import _check_resume_identity, _part_query_pool
+from test_rd_angle import _angle_batch
+
+
+def _skeleton():
+    joints = torch.zeros(1, 1, 24, 3)
+    joints[0, 0, [3, 12]] = torch.tensor([[0., 0., .2], [0., 0., .6]])
+    joints[0, 0, [20, 22]] = torch.tensor([[-.6, 0., .42], [-.75, 0., .42]])
+    return joints
+
+
+def test_poisson_count_distinguishes_empty_part_errors_and_trains_existence():
+    skeleton = _skeleton()
+    torso = PART_NAMES.index('torso')
+    hand = PART_NAMES.index('left_hand')
+    truth = torch.tensor([0., 0., .42]).expand(1, 1, 10, 3)
+    truth_mask = torch.ones(1, 1, 10, dtype=torch.bool)
+    query_mask = torch.ones(1, 1, 20, dtype=torch.bool)
+    results = []
+    for fraction in (.1, .4):
+        parts = torch.zeros(1, 1, 20, len(PART_NAMES))
+        parts[..., torso] = 1. - fraction
+        parts[..., hand] = fraction
+        existence = torch.ones(1, 1, 20, requires_grad=True)
+        loss = occupancy_losses(parts, existence, query_mask, torch.zeros(1, 1), truth, truth_mask, skeleton)
+        loss['part_count'].backward()
+        assert (existence.grad > 0).all()
+        results.append(loss['part_count'].item())
+    assert results[1] > results[0]
+
+
+def test_empty_gt_and_residual_occupancy_have_positive_gradients():
+    parts = torch.zeros(1, 1, 1, len(PART_NAMES))
+    parts[..., PART_NAMES.index('torso')] = 1.
+    existence = torch.tensor([[[.7]]], requires_grad=True)
+    residual = torch.tensor([[.8]], requires_grad=True)
+    loss = occupancy_losses(parts, existence, torch.ones(1, 1, 1, dtype=torch.bool), residual,
+                            torch.zeros(1, 1, 1, 3), torch.zeros(1, 1, 1, dtype=torch.bool), _skeleton())
+    loss['part_count'].backward()
+    assert loss['part_count'] > 0
+    assert existence.grad.item() > 0 and residual.grad.item() > 0
+    assert torch.isfinite(loss['part_mass'])
+
+
+def test_prethreshold_pool_recovers_missed_gt_and_accounts_for_all_rd_mass():
+    n = RD_DOPPLER_BINS
+    gt = torch.tensor([[[20 * n + 10]]])
+    logits = torch.full((1, 1, n, n), -8., requires_grad=True)
+    probs = logits.sigmoid()
+    batch = dict(gt_ids=gt)
+    no_prediction = torch.full((1, 1, 1), RD_TOTAL_CELLS)
+    pool, _, target_mask, context, existence, residual = _part_query_pool(
+        batch, dict(probs=probs), no_prediction, torch.zeros(1, 1, 1, 3),
+        torch.zeros(1, 1, 1, dtype=torch.bool), .25, 2)
+    assert (pool == gt.item()).any()
+    assert not context.any() and not target_mask.any()
+    torch.testing.assert_close(existence.sum(-1) + residual, probs.sum((-1, -2)))
+    parts = torch.zeros(*pool.shape, len(PART_NAMES))
+    parts[..., PART_NAMES.index('torso')] = 1.
+    truth = torch.tensor([0., 0., .42]).reshape(1, 1, 1, 3)
+    losses = occupancy_losses(parts, existence, pool < RD_TOTAL_CELLS, residual,
+                             truth, torch.ones(1, 1, 1, dtype=torch.bool), _skeleton())
+    losses['part_count'].backward()
+    # Even though the decoder selected nothing, the GT cell is encouraged to appear.
+    assert logits.grad.flatten()[gt.item()] < 0
+    omitted = torch.ones_like(probs, dtype=torch.bool).flatten()
+    omitted[pool[pool < RD_TOTAL_CELLS]] = False
+    assert (logits.grad.flatten()[omitted] > 0).all()
+
+
+@pytest.mark.parametrize('temperature', [1., .5])
+def test_full_part_mass_and_gradients_match_exhaustive_angle_grid(temperature):
+    torch.manual_seed(11)
+    model = RadarRDAngleModel(RDAngleConfig(8, 4, 1., width=16, mode='logits'))
+    features = torch.randn(1, 1, 2, 16, requires_grad=True)
+    azimuth = model.azimuth_head(features)
+    mask = torch.ones(1, 1, 2, dtype=torch.bool)
+    origin = torch.tensor([[[[0., 0., 1.4]]]])
+    radius = torch.tensor([[[1., 1.1]]])
+    skeleton = _skeleton()
+    exact = model._part_probabilities(features, azimuth, mask, origin, radius, skeleton, temperature)
+    az_grid = torch.arange(ANGLE_BINS).repeat_interleave(ANGLE_BINS)
+    el_grid = torch.arange(ANGLE_BINS).repeat(ANGLE_BINS)
+    direction = model._grid_direction(az_grid, el_grid)
+    points = origin[..., None, :] + radius[..., None, None] * direction
+    labels = part_membership(points.flatten(2, 3), skeleton).argmax(-1).reshape(1, 1, 2, -1)
+    elevations = model._elevation_logits(features[..., None, :], torch.arange(ANGLE_BINS))
+    joint = ((azimuth / temperature).softmax(-1)[..., :, None]
+             * (elevations / temperature).softmax(-1)).flatten(-2)
+    brute = joint.new_zeros((*mask.shape, len(PART_NAMES))).scatter_add(-1, labels, joint)
+    torch.testing.assert_close(exact, brute, atol=2e-6, rtol=2e-5)
+    torch.testing.assert_close(exact.sum(-1), torch.ones_like(radius))
+    coefficients = torch.arange(len(PART_NAMES), dtype=torch.float32)
+    exact_grad, = torch.autograd.grad((exact * coefficients).sum(), features, retain_graph=True)
+    brute_grad, = torch.autograd.grad((brute * coefficients).sum(), features)
+    torch.testing.assert_close(exact_grad, brute_grad, atol=2e-6, rtol=2e-4)
+    assert exact_grad.abs().sum() > 0
+
+
+def test_auxiliary_queries_preserve_main_context_and_balanced_ce():
+    torch.manual_seed(3)
+    model = RadarRDAngleModel(RDAngleConfig(8, 4, 1., width=16, mode='logits'))
+    batch, detector, cells = _angle_batch()
+    batch['gt_ids'] = cells
+    batch['gt_xyzv'] = torch.cat((batch['center'][:, :, None], torch.zeros(1, 2, 1, 1)), -1)
+    target = batch['center'][:, :, None]
+    original = model(batch, detector, cells, target_xyz=target, return_angle_candidates=True)
+    pool = torch.cat((cells, (cells + RD_DOPPLER_BINS).clamp_max(RD_TOTAL_CELLS)), -1)
+    context = torch.zeros_like(pool, dtype=torch.bool)
+    context[..., 0] = cells[..., 0] < RD_TOTAL_CELLS
+    target_mask = context.clone()
+    augmented = model(batch, detector, pool, target_xyz=target.expand(-1, -1, 2, -1),
+                      target_mask=target_mask, context_mask=context, return_angle_candidates=True)
+    torch.testing.assert_close(original['losses']['loss'], augmented['losses']['loss'])
+    torch.testing.assert_close(original['angle_weights'][..., 0, :], augmented['angle_weights'][..., 0, :])
+    errors = torch.tensor([[[1., 1., 1., 9.]]])
+    labels = torch.tensor([[[0, 0, 0, 1]]])
+    assert balanced_part_mean(errors, torch.ones_like(labels, dtype=torch.bool), labels) == 5.
+
+
+def test_loss_migration_only_allows_body_loss_changes():
+    identity = dict(model={'width': 16}, cache='abc', batch_size=8,
+                    body_parts={'loss_protocol': OCCUPANCY_LOSS_PROTOCOL})
+    saved = dict(protocol='radar_rd_angle_v2', identity=identity | {'body_parts': {'candidate_pool': 'old'}})
+    _check_resume_identity(saved, identity, True)
+    with pytest.raises(ValueError):
+        _check_resume_identity(saved, identity, False)
+    changed = copy.deepcopy(identity)
+    changed['batch_size'] = 4
+    with pytest.raises(ValueError):
+        _check_resume_identity(saved, changed, True)
+
+
+def test_empty_gt_metrics_count_false_positives_conditionally():
+    report = BodyPartCoverage()
+    torso = PART_NAMES.index('torso')
+    point = torch.zeros(1, 3)
+    label = torch.tensor([torso])
+    report.add('sequence', point, label, point[:0], label[:0])
+    report.add('sequence', point, label, point, label)
+    row = report.report()['per_part']['torso']['sequence_macro']
+    assert row['empty_gt_pred_points']['mean'] == 1.
+    assert row['empty_gt_false_positive_rate']['mean'] == 1.
