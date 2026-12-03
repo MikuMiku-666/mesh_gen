@@ -17,6 +17,7 @@ from .physics_condition import digest
 from .prepare import _json_write, _outside_source
 from .rd_angle_data import RDAngleClips, collate_angles, match_angle_targets, pack_query_cells
 from .rd_angle_model import RadarRDAngleModel, RDAngleConfig
+from .rd_angle_parts import PART_PROTOCOL, PRIORITY_PART_WEIGHTS, distribution_losses, world_joints
 from .rd_init import RD_DOPPLER_BINS, RD_RANGE_BINS, RD_TOTAL_CELLS
 from .sampling import FullEpochBatchSampler
 from .train import (_atomic_torch_save, _restore_rng, _rng_snapshot, _write_json_line,
@@ -35,6 +36,8 @@ def _arguments(argv):
     p.add_argument('--device', default='auto')
     p.add_argument('--mode', choices=('deterministic', 'body', 'two_level', 'logits'), default='two_level')
     p.add_argument('--preload-data', action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument('--preload-angle-targets', action='store_true',
+                   help='Cache aligned per-frame measured XYZV and RD IDs in CPU memory')
     p.add_argument('--allow-partial-rd', action='store_true')
     p.add_argument('--lr-schedule', choices=('cosine', 'constant'), default='cosine')
     p.add_argument('--rd-pred-start', type=float, default=0., help='Initial probability of a detector-query clip')
@@ -56,6 +59,10 @@ def _arguments(argv):
                    help='Sampling temperature during validation when --val-sample-angles is set')
     p.add_argument('--val-samples', type=int, default=1,
                    help='Number of samples per validation condition')
+    p.add_argument('--part-mass-weight', type=float, default=0., help='Weight for matching SMPL part point shares')
+    p.add_argument('--part-count-weight', type=float, default=0., help='Weight for per-part absolute point count error')
+    p.add_argument('--part-coverage-weight', type=float, default=0., help='Weight for region-balanced measured XYZ coverage')
+    p.add_argument('--report-body-parts', action='store_true', help='Include per-part metrics on validation')
     defaults = dict(batch_size=8, width=128, heads=4, seed=1234, validation_seed=20261116,
                     validation_clips=128, eval_every=1000, save_every=1000, log_every=50,
                     kl_warmup_steps=5000, warmup_steps=1000, lr=3e-4, min_lr=2e-5,
@@ -99,6 +106,11 @@ def _arguments(argv):
         p.error('--val-angle-temperature requires --val-sample-angles')
     if a.mode == 'logits' and a.val_samples > 1 and not a.val_sample_angles:
         p.error('Use --val-sample-angles when --val-samples > 1 in logits mode')
+    part_weights = (a.part_mass_weight, a.part_count_weight, a.part_coverage_weight)
+    if any(not isfinite(w) or w < 0 for w in part_weights):
+        p.error('Body-part loss weights must be finite and nonnegative')
+    if any(part_weights) and a.mode != 'logits':
+        p.error('Body-part losses require --mode logits')
     if not a.preload_data and a.steps > 100:
         p.error('Long shuffled runs require --preload-data')
     return a
@@ -154,6 +166,8 @@ def _detector_modules(detector, scope):
 
 def main(argv=None):
     args = _arguments(argv)
+    use_part_loss = any((args.part_mass_weight, args.part_count_weight, args.part_coverage_weight))
+    report_parts = use_part_loss or args.report_body_parts
     for source in (args.cache, args.rd_cache, args.detector):
         _outside_source(source, args.output)
     if args.output.exists() and any(args.output.iterdir()) and (
@@ -176,11 +190,15 @@ def main(argv=None):
     if cache_id != rd_identity['cache_fingerprint']:
         raise ValueError('Training cache differs from the original detector checkpoint')
     print('Loading aligned SMPL, visibility, RD and raw XYZV data', flush=True)
-    options = dict(seed=args.seed, preload=args.preload_data, allow_partial=args.allow_partial_rd)
+    options = dict(seed=args.seed, preload=args.preload_data, allow_partial=args.allow_partial_rd,
+                   preload_targets=args.preload_angle_targets)
     dataset = RDAngleClips(args.cache, args.rd_cache, 'train', rd_config, stride=1, **options)
     val = RDAngleClips(args.cache, args.rd_cache, 'val', rd_config, stride=rd_config.clip_frames, **options)
     check_sources(dataset, rd_identity, 'train')
     check_sources(val, rd_identity, 'val')
+    print(f'CPU preload: train {dataset.preloaded_bytes / 2**30:.2f} GiB, '
+          f'val {val.preloaded_bytes / 2**30:.2f} GiB; '
+          f'aligned targets {(dataset.target_cache_bytes + val.target_cache_bytes) / 2**30:.2f} GiB', flush=True)
     indices = cohort_indices(val, args.validation_clips, args.validation_seed)
     rd_width = rd_config.base_channels * rd_config.channel_mults[0]
     config = RDAngleConfig(rd_config.feature_dim, rd_width, index['normalization']['xyz_scale'],
@@ -212,6 +230,8 @@ def main(argv=None):
                     val_rd=val.identities, batch_size=args.batch_size, seed=args.seed, validation_ids=indices,
                     validation_seed=args.validation_seed, threshold=args.threshold, lr=lr_data,
                     beta=args.beta, free_bits=args.free_bits, kl_warmup_steps=args.kl_warmup_steps)
+    if args.preload_angle_targets:
+        identity['preload_angle_targets'] = True
     if args.rd_pred_end > 0:
         identity['rd_pred_curriculum'] = dict(start=args.rd_pred_start, end=args.rd_pred_end,
                                               ramp_steps=args.rd_pred_ramp_steps)
@@ -228,9 +248,18 @@ def main(argv=None):
         identity['val_sampling'] = dict(sample_angles=args.val_sample_angles,
                                         temperature=args.val_angle_temperature,
                                         samples=args.val_samples)
+    if report_parts:
+        identity['body_parts'] = dict(protocol=PART_PROTOCOL, mass_weight=args.part_mass_weight,
+                                      coverage_weight=args.part_coverage_weight,
+                                      priority_part_weights=PRIORITY_PART_WEIGHTS)
+        if args.part_count_weight:
+            identity['body_parts']['count_weight'] = args.part_count_weight
+        if use_part_loss:
+            identity['body_parts']['candidate_pool'] = 'peak_and_gt_unnormalized'
     step = 0
     schedule_steps = args.steps
     best = best_pred = best_joint_pred = initialized_from = None
+    best_priority_recall = None
     has_detector_backup = False
     ramp_excludes_endpoints = args.rd_gt_only_steps > 0
     if args.init_angle:
@@ -259,6 +288,7 @@ def main(argv=None):
             has_detector_backup = True
         best_pred, initialized_from = saved.get('best_pred'), saved.get('initialized_from')
         best_joint_pred = saved.get('best_joint_pred')
+        best_priority_recall = saved.get('best_priority_recall_10cm')
         optimizer.load_state_dict(saved['optimizer'])
         sampler.load_state_dict(saved['sampler'])
         _restore_rng(saved['rng'])
@@ -302,12 +332,23 @@ def main(argv=None):
                     has_detector_backup = True
                 elif joint:
                     optimizer.param_groups[1]['lr'] = 0.0
-                out = model(batch, rd, cells, target_xyz=xyz, target_mask=target_mask, beta=beta, free_bits=args.free_bits)
+                out = model(batch, rd, cells, target_xyz=xyz, target_mask=target_mask, beta=beta,
+                            free_bits=args.free_bits, return_angle_candidates=use_part_loss)
                 losses = out['losses']
+                if use_part_loss:
+                    part = distribution_losses(
+                        out['angle_candidates'], out['angle_weights'], out['mask'],
+                        batch['gt_xyzv'][..., :3], batch['gt_ids'] < RD_TOTAL_CELLS,
+                        world_joints(batch, config.xyz_scale), coverage=args.part_coverage_weight > 0,
+                        candidate_mask=out['angle_candidate_mask'])
+                    losses = losses | part
+                    losses['loss'] = (losses['loss'] + args.part_mass_weight * part['part_mass']
+                                      + args.part_count_weight * part['part_count']
+                                      + args.part_coverage_weight * part['part_coverage'])
                 if detector_active:
                     stage1 = rd['losses']
                     losses = losses | {f'rd_{name}': value for name, value in stage1.items()}
-                    losses['loss'] = out['losses']['loss'] + args.joint_rd_weight * stage1['loss']
+                    losses['loss'] = losses['loss'] + args.joint_rd_weight * stage1['loss']
                 if not bool(torch.isfinite(losses['loss'])):
                     raise RuntimeError(f'Nonfinite RD angle loss at step {step + 1}')
                 losses['loss'].backward()
@@ -331,23 +372,26 @@ def main(argv=None):
                     else:
                         progress.set_postfix(xyz_mse=f'{stats["xyz_mse"]:.4f}', beta=f'{beta:.4f}')
                     with (args.output / 'train.jsonl').open('a', encoding='utf-8') as stream:
-                        _write_json_line(stream, dict(step=step, lr=lr, beta=beta, **stats))
+                        _write_json_line(stream, dict(step=step, epoch=step / sampler.batches_per_epoch,
+                                                     lr=lr, beta=beta, **stats))
                 milestone = milestone_loader is not None and (
                     step == args.steps
                     or step % args.milestone_validation_every == 0
                     or step in (args.rd_gt_only_steps, ramp_end, joint_start)
                 )
                 do_eval = milestone or step % args.eval_every == 0 or step == args.steps
-                improved = improved_pred = improved_joint_pred = False
+                improved = improved_pred = improved_joint_pred = improved_parts = False
                 if do_eval:
                     evaluation_loader = milestone_loader if milestone else val_loader
                     report = evaluate(
                         model, detector, evaluation_loader, device, identity['threshold'], args.validation_seed,
                         samples=args.val_samples, end_to_end=True,
                         sample_angles=args.val_sample_angles, angle_temperature=args.val_angle_temperature,
+                        report_body_parts=report_parts,
                     )
                     model.train()
-                    record = dict(step=step, clips=len(evaluation_loader.dataset), milestone=milestone, **report)
+                    record = dict(step=step, epoch=step / sampler.batches_per_epoch,
+                                  clips=len(evaluation_loader.dataset), milestone=milestone, **report)
                     with (args.output / 'validation.jsonl').open('a', encoding='utf-8') as stream:
                         _write_json_line(stream, record)
                     if milestone:
@@ -357,6 +401,10 @@ def main(argv=None):
                             best_pred, improved_pred = f1, True
                         if detector_active and f1 is not None and (best_joint_pred is None or f1 > best_joint_pred):
                             best_joint_pred, improved_joint_pred = f1, True
+                        if report_parts:
+                            recall = report['predicted']['body_parts']['priority_recall_10cm']
+                            if recall is not None and (best_priority_recall is None or recall > best_priority_recall):
+                                best_priority_recall, improved_parts = recall, True
                     if milestone or milestone_loader is None:
                         median = report['oracle']['median_m']
                         if median is not None and (best is None or median < best):
@@ -369,12 +417,16 @@ def main(argv=None):
                         state['detector_model'] = detector.state_dict()
                     if joint:
                         state['best_joint_pred'] = best_joint_pred
+                    if report_parts:
+                        state['best_priority_recall_10cm'] = best_priority_recall
                     if milestone:
                         _atomic_torch_save(state, args.output / f'milestone_{step}.pt')
                     if improved_pred:
                         _atomic_torch_save(state, args.output / 'best_pred_f1_10cm.pt')
                     if improved_joint_pred:
                         _atomic_torch_save(state, args.output / 'best_joint_pred_f1_10cm.pt')
+                    if improved_parts:
+                        _atomic_torch_save(state, args.output / 'best_pred_part_recall_10cm.pt')
                     if improved:
                         _atomic_torch_save(state, args.output / 'best_oracle.pt')
                     if has_detector_backup:

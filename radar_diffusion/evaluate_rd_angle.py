@@ -17,6 +17,7 @@ from .physics_condition import digest
 from .prepare import _json_write, _outside_source
 from .rd_angle_data import RD_NEIGHBOR_OFFSETS, RDAngleClips, collate_angles, pack_query_cells
 from .rd_angle_model import RadarRDAngleModel, RDAngleConfig
+from .rd_angle_parts import BodyPartCoverage, part_membership, world_joints
 from .rd_detector import RadarRDDetector, RadarRDDetectorConfig
 from .rd_init import RD_DOPPLER_BINS, RD_RANGE_BINS, RD_TOTAL_CELLS
 from .train import cache_manifest, load_checkpoint_file, resolve_device
@@ -79,7 +80,7 @@ def _pair_neighbors(pred, truth):
 
 @torch.inference_mode()
 def evaluate(model, detector, loader, device, threshold, seed, *, samples=1, end_to_end=False,
-             sample_angles=False, angle_temperature=1.0):
+             sample_angles=False, angle_temperature=1.0, report_body_parts=False):
     if not math.isfinite(angle_temperature) or angle_temperature <= 0:
         raise ValueError('angle_temperature must be finite and positive')
     model.eval()
@@ -94,6 +95,7 @@ def evaluate(model, detector, loader, device, threshold, seed, *, samples=1, end
         oracle_errors, angular_errors, azimuth_errors, elevation_errors = [], [], [], []
         fast_errors, exact_errors, shifted_errors = [], [], []
         pred_rows, gt_count, pred_count, fast_count = [], 0, 0, 0
+        body_parts = BodyPartCoverage() if end_to_end and report_body_parts else None
         for raw in tqdm(loader, desc='Angle validation', unit='batch', leave=False, disable=None):
             batch = to_device(raw, device)
             features = detect(detector, batch, threshold)
@@ -104,6 +106,9 @@ def evaluate(model, detector, loader, device, threshold, seed, *, samples=1, end
             origins = raw['radar_origin'][:, None, None, :]
             gt_direction = torch.nn.functional.normalize(raw['gt_xyzv'][..., :3] - origins, dim=-1)
             gt_xy_deg = gt_direction[..., :2].clamp(-1., 1.).asin().rad2deg()
+            if body_parts is not None:
+                joints = world_joints(batch, model.config.xyz_scale)
+                ref_parts = part_membership(batch['gt_xyzv'][..., :3], joints).argmax(-1).cpu()
             for _ in range(samples):
                 decoded = model(batch, features, batch['gt_ids'], **decode)
                 distances = (decoded['xyz'].cpu() - raw['gt_xyzv'][..., :3]).norm(dim=-1)
@@ -118,6 +123,8 @@ def evaluate(model, detector, loader, device, threshold, seed, *, samples=1, end
                 if not end_to_end:
                     continue
                 output = model(batch, features, pred_ids, **decode)
+                if body_parts is not None:
+                    pred_parts = part_membership(output['xyz'], joints).argmax(-1).cpu()
                 xyz, velocity, mask, cells = (t.cpu() for t in (output['xyz'], output['velocity'], output['mask'], pred_ids))
                 pred_count += int(mask.sum())
                 for b, f in np.ndindex(gt_mask.shape[:2]):
@@ -131,6 +138,9 @@ def evaluate(model, detector, loader, device, threshold, seed, *, samples=1, end
                         i, j = zip(*nearby)
                         shifted_errors.append((generated[list(i)] - real[list(j), :3]).norm(dim=-1).numpy())
                     stats = evaluate_cloud_pair(generated, real[:, :3], raw['radar_origin'][b])
+                    if body_parts is not None:
+                        body_parts.add(raw['sequence'][b], generated, pred_parts[b, f, mask[b, f]],
+                                       real[:, :3], ref_parts[b, f, gt_mask[b, f]])
                     stats.update(velocity_metrics(vg, real[:, 3]))
                     fast = real[real[:, 3].abs() >= 1., :3]
                     coverage = None if not len(fast) else (
@@ -174,6 +184,8 @@ def evaluate(model, detector, loader, device, threshold, seed, *, samples=1, end
         macro = [{key: metric['mean'] for key, metric in summarize_metric_rows(rows, METRIC_KEYS).items()}
                  for rows in group_rows.values()]
         report['predicted']['sequence_macro'] = summarize_metric_rows(macro, METRIC_KEYS)
+        if body_parts is not None:
+            report['predicted']['body_parts'] = body_parts.report()
     return report
 
 
@@ -200,6 +212,7 @@ def main(argv=None):
                         help='Sampling temperature for --sample-angles on the logits model')
     parser.add_argument('--batch-size', type=int, default=8)
     parser.add_argument('--oracle-only', action='store_true')
+    parser.add_argument('--report-body-parts', action='store_true', help='Report end-to-end counts and coverage per SMPL part')
     args = parser.parse_args(argv)
     if min(args.samples, args.batch_size) < 1 or args.max_clips < 0:
         parser.error('Invalid evaluation sizes')
@@ -209,6 +222,8 @@ def main(argv=None):
         parser.error('--angle-temperature must be finite and positive')
     if args.angle_temperature != 1.0 and not args.sample_angles:
         parser.error('--angle-temperature requires --sample-angles')
+    if args.oracle_only and args.report_body_parts:
+        parser.error('--report-body-parts requires end-to-end evaluation')
     for root in (args.cache, args.rd_cache):
         _outside_source(root.resolve(), args.output.resolve())
     saved = load_checkpoint_file(args.checkpoint)
@@ -238,7 +253,8 @@ def main(argv=None):
     model.load_state_dict(saved['model'])
     report = evaluate(model, detector, loader, device, identity['threshold'], identity['validation_seed'],
                       samples=args.samples, end_to_end=not args.oracle_only,
-                      sample_angles=args.sample_angles, angle_temperature=args.angle_temperature)
+                      sample_angles=args.sample_angles, angle_temperature=args.angle_temperature,
+                      report_body_parts=args.report_body_parts or (not args.oracle_only and 'body_parts' in identity))
     report.update(split=args.split, step=saved['step'], clips=len(cohort), threshold=identity['threshold'],
                   detector_finetuned='detector_model' in saved)
     _json_write(args.output, report)

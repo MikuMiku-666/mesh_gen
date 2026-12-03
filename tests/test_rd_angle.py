@@ -24,6 +24,26 @@ def test_exact_alignment_keeps_raw_rows_and_rejects_ambiguous_cells():
         aligned_points([far, close, close], origin, ids)
 
 
+def test_epoch_budget_keeps_partial_batches_and_three_joint_pred_epochs():
+    from tools.run_rd_angle_parts_epochs import epoch_budget
+    from radar_diffusion.sampling import FullEpochBatchSampler
+
+    budget = epoch_budget(5, 2, 1, 1, 3)
+    assert budget['steps_per_epoch'] == 3
+    assert budget['gt_steps'] == budget['ramp_steps'] == 3
+    assert budget['joint_start_step'] == 6
+    assert budget['total_steps'] == 15
+    sampler = FullEpochBatchSampler(5, 2, seed=1234)
+    seen = 0
+    for _ in range(5):
+        for batch in sampler:
+            seen += len(batch)
+            sampler.advance()
+    assert seen == 25
+    assert sampler.epoch == 5
+    assert epoch_budget(311157, 2, 1, 1, 3)['total_steps'] == 777895
+
+
 def test_sparse_queries_keep_empty_frames_and_mask_misses():
     grid = torch.zeros(1, 2, 128, 128, dtype=torch.bool)
     grid[0, 0, 1, 2] = True
@@ -137,6 +157,232 @@ def test_logits_teacher_forcing_and_valid_directions():
             torch.testing.assert_close(result['velocity'][valid], torch.tensor([12 * VELOCITY_STEP]))
 
 
+def test_part_candidate_weights_reach_both_angle_heads_without_a_matched_label():
+    torch.manual_seed(9)
+    model = RadarRDAngleModel(RDAngleConfig(feature_dim=8, rd_width=4, xyz_scale=1., width=16, mode='logits'))
+    batch, detector, cells = _angle_batch()
+    output = model(batch, detector, cells, target_xyz=batch['center'][:, :, None],
+                   target_mask=torch.zeros_like(cells, dtype=torch.bool), return_angle_candidates=True)
+    assert output['losses']['loss'] == 0.
+    candidates = output['angle_candidates'][output['mask']]
+    weights = output['angle_weights'][output['mask']]
+    assert output['angle_candidate_mask'][output['mask']].all()
+    assert (weights.sum(-1) > 0.).all() and (weights.sum(-1) <= 1. + 1e-6).all()
+    direction = candidates - batch['radar_origin'][:, None, :]
+    torch.testing.assert_close(direction.norm(dim=-1), torch.full_like(weights, 30 * RANGE_STEP))
+    (weights * (direction @ direction.new_tensor([.3, 1., .1]))).sum().backward()
+    for head in (model.azimuth_head, model.elevation_head[-1]):
+        assert head.bias.grad.isfinite().all()
+        assert head.bias.grad.abs().sum() > 0.
+
+
+def test_gt_part_candidates_rescue_sharp_peak_without_duplicate_double_counting():
+    from radar_diffusion.rd_angle_parts import PART_NAMES, distribution_losses, part_membership
+
+    torch.manual_seed(4)
+    model = RadarRDAngleModel(RDAngleConfig(feature_dim=8, rd_width=4, xyz_scale=1., width=16, mode='logits'))
+    with torch.no_grad():
+        model.azimuth_head.weight.zero_()
+        model.azimuth_head.bias.zero_()
+        model.azimuth_head.bias[ANGLE_MAX_DEGREES - 3:ANGLE_MAX_DEGREES + 1] = torch.tensor([3., 4., 5., 6.])
+        model.elevation_head[-1].weight.zero_()
+        model.elevation_head[-1].bias.zero_()
+        model.elevation_head[-1].bias[ANGLE_MAX_DEGREES - 3:ANGLE_MAX_DEGREES + 1] = torch.tensor([2.8, 3., 3.5, 4.])
+        model.elevation_head[-1].bias[25 + ANGLE_MAX_DEGREES] = 2.5
+
+    batch, detector, cells = _angle_batch()
+    origin = batch['radar_origin'][:, None, None, :]
+    r_query = 30 * RANGE_STEP
+    torso_dir = torch.tensor([0., 0., -1.])
+    hand_az_deg, hand_el_deg = -45, 25
+    hand_az_id = hand_az_deg + ANGLE_MAX_DEGREES
+    hand_el_id = hand_el_deg + ANGLE_MAX_DEGREES
+    sx, sy = math.sin(math.radians(hand_az_deg)), math.sin(math.radians(hand_el_deg))
+    hand_dir = torch.tensor([sx, sy, -math.sqrt(1. - sx * sx - sy * sy)])
+
+    torso_xyz = origin[0, 0, 0] + r_query * torso_dir
+    hand_xyz = origin[0, 0, 0] + (32 * RANGE_STEP) * hand_dir
+    far_xyz = origin[0, 0, 0] + (35 * RANGE_STEP) * torch.tensor([math.sin(math.radians(55)), 0., -math.cos(math.radians(55))])
+
+    gt_ids = torch.tensor([[
+        [30 * RD_DOPPLER_BINS + RD_ZERO_DOPPLER,
+         32 * RD_DOPPLER_BINS + RD_ZERO_DOPPLER + 3,
+         35 * RD_DOPPLER_BINS + RD_ZERO_DOPPLER],
+        [RD_TOTAL_CELLS, RD_TOTAL_CELLS, RD_TOTAL_CELLS],
+    ]])
+    gt_xyz = torch.stack((torso_xyz, hand_xyz, far_xyz)).expand(1, 2, 3, 3)
+    batch['gt_ids'] = gt_ids
+    batch['gt_xyzv'] = torch.cat((gt_xyz, torch.zeros(1, 2, 3, 1)), dim=-1)
+
+    joints = torch.full((1, 2, 24, 3), 10.)
+    joints[:, :, 3] = torso_xyz + torch.tensor([0., 0., -.2])
+    joints[:, :, 12] = torso_xyz + torch.tensor([0., 0., .2])
+    joints[:, :, [20, 22]] = torch.stack((hand_xyz + torch.tensor([-.08, 0., 0.]), hand_xyz + torch.tensor([.08, 0., 0.])))
+    assert PART_NAMES[int(part_membership(hand_xyz[None, None, None], joints).argmax(-1)[0, 0, 0])] == 'left_hand'
+
+    output = model(batch, detector, cells, target_xyz=batch['center'][:, :, None],
+                   target_mask=torch.zeros_like(cells, dtype=torch.bool), return_angle_candidates=True)
+    cand_mask = output['angle_candidate_mask'][0, 0, 0]
+    cand_xyz = output['angle_candidates'][0, 0, 0]
+    cand_weights = output['angle_weights'][0, 0, 0]
+    assert cand_weights.sum() <= 1. + 1e-6
+    assert torch.equal(cand_weights[~cand_mask], torch.zeros_like(cand_weights[~cand_mask]))
+
+    cand_dir = torch.nn.functional.normalize(cand_xyz - origin[0, 0, 0], dim=-1)
+    # Peak (0, 0) appears in model Top-4x4; duplicate GT (0, 0) must be masked out.
+    is_peak = cand_dir.sub(torso_dir).norm(dim=-1) < 1e-4
+    assert int((is_peak & cand_mask).sum()) == 1
+    # Nearby GT hand angle enters with exact unnormalized joint probability.
+    is_hand = cand_dir.sub(hand_dir).norm(dim=-1) < 1e-4
+    assert int((is_hand & cand_mask).sum()) == 1
+    # Out-of-window GT (|dr| = 5 > 3) is excluded.
+    far_dir = torch.nn.functional.normalize(far_xyz - origin[0, 0, 0], dim=-1)
+    assert not ((cand_dir.sub(far_dir).norm(dim=-1) < 1e-4) & cand_mask).any()
+
+    az_prob = model.azimuth_head.bias.float().softmax(-1)[hand_az_id]
+    feat = torch.zeros(1, 1, 1, 16)
+    el_prob = model._elevation_logits(feat, torch.tensor([[[hand_az_id]]])).float().softmax(-1)[0, 0, 0, hand_el_id]
+    torch.testing.assert_close(cand_weights[is_hand & cand_mask][0], az_prob * el_prob)
+
+    output['angle_weights'].retain_grad()
+    losses = distribution_losses(
+        output['angle_candidates'], output['angle_weights'], output['mask'],
+        batch['gt_xyzv'][..., :3], batch['gt_ids'] < RD_TOTAL_CELLS,
+        joints, coverage=True, candidate_mask=output['angle_candidate_mask'])
+    sum(losses.values()).backward()
+    assert model.azimuth_head.bias.grad.isfinite().all()
+    assert model.elevation_head[-1].bias.grad.isfinite().all()
+    assert model.azimuth_head.bias.grad[hand_az_id] < 0.
+    # The elevation bias is shared across azimuths, including competing torso candidates.
+    # Check the rescued hand probability directly and both heads' gradient connection.
+    assert output['angle_weights'].grad[0, 0, 0, is_hand & cand_mask].item() < 0.
+    assert model.elevation_head[-1].weight.grad.abs().sum() > 0.
+
+
+def test_unnormalized_part_weights_preserve_mass_count_sign_and_raw_coverage():
+    from radar_diffusion.rd_angle_parts import PART_NAMES, distribution_losses, part_membership
+
+    joints = torch.full((1, 1, 24, 3), 10.)
+    joints[0, 0, [3, 12]] = torch.tensor([[0., 0., .2], [0., 0., .6]])
+    joints[0, 0, [20, 22]] = torch.tensor([[-.6, 0., .42], [-.75, 0., .42]])
+    torso = torch.tensor([0., 0., .42])
+    hand = torch.tensor([-.70, 0., .42])
+    labels = part_membership(torch.stack((torso, hand))[None, None], joints).argmax(-1)[0, 0]
+    assert [PART_NAMES[i] for i in labels.tolist()] == ['torso', 'left_hand']
+
+    # GT: 1 torso, 2 hand (shares 1/3 torso, 2/3 hand).
+    reference = torch.stack((torso, hand, hand))[None, None]
+    reference_mask = torch.ones(1, 1, 3, dtype=torch.bool)
+    # 3 queries, each capturing 0.4 total unnormalized probability (0.35 torso + 0.05 hand -> 7/8 torso, 1/8 hand).
+    candidates = torch.stack((torso, hand)).expand(1, 1, 3, 2, 3)
+    raw = torch.tensor([[[[0.35, 0.05], [0.35, 0.05], [0.35, 0.05]]]], requires_grad=True)
+    losses = distribution_losses(candidates, raw, torch.ones(1, 1, 3, dtype=torch.bool),
+                                 reference, reference_mask, joints, coverage=True)
+
+    # Mass and count must push over-represented torso DOWN (+grad) and under-represented hand UP (-grad).
+    mass_grad, = torch.autograd.grad(losses['part_mass'], raw, retain_graph=True)
+    count_grad, = torch.autograd.grad(losses['part_count'], raw, retain_graph=True)
+    assert (mass_grad[0, 0, :, 0] > 0.).all() and (mass_grad[0, 0, :, 1] < 0.).all()
+    assert (count_grad[0, 0, :, 0] > 0.).all() and (count_grad[0, 0, :, 1] < 0.).all()
+
+    # Coverage must use raw unnormalized weights (not normalized to 1.0).
+    expected_cov = (1. * torch.exp(torch.tensor(-3 * 0.35)) + 3. * torch.exp(torch.tensor(-3 * 0.05))) / 4.
+    torch.testing.assert_close(losses['part_coverage'], expected_cov)
+
+
+def test_part_losses_reward_hand_returns_and_ignore_padding():
+    from radar_diffusion.rd_angle_parts import BodyPartCoverage, PART_NAMES, distribution_losses, part_membership
+
+    joints = torch.full((1, 2, 24, 3), 10.)
+    joints[..., [16, 18, 20, 22], :] = torch.tensor([[-.8, 0., 0.], [-.6, 0., 0.], [-.4, 0., 0.], [-.2, 0., 0.]])
+    hand = torch.tensor([-.25, 0., 0.])
+    far = torch.tensor([0., 0., -1.])
+    reference = hand.expand(1, 2, 1, 3)
+    candidates = torch.stack((far, hand)).expand(1, 2, 2, 2, 3)
+    query_mask = torch.tensor([[[True, False], [False, False]]])
+    reference_mask = torch.ones(1, 2, 1, dtype=torch.bool)
+    scores = torch.zeros(1, 2, 2, 2, requires_grad=True)
+    losses = distribution_losses(candidates, scores.softmax(-1), query_mask, reference, reference_mask,
+                                 joints, coverage=True)
+    improved = distribution_losses(candidates, torch.tensor([.1, .9]).expand_as(scores), query_mask,
+                                   reference, reference_mask, joints, coverage=True)
+    assert all(improved[key] < value for key, value in losses.items())
+    count_grad, = torch.autograd.grad(losses['part_count'], scores, retain_graph=True)
+    assert count_grad[0, 0, 0, 1] < 0.
+    assert count_grad[~query_mask].count_nonzero() == 0
+    sum(losses.values()).backward()
+    assert scores.grad[0, 0, 0, 1] < 0.
+    assert scores.grad[~query_mask].count_nonzero() == 0
+
+    label = part_membership(reference, joints).argmax(-1)[0, 0]
+    assert PART_NAMES[int(label)] == 'left_hand'
+    report = BodyPartCoverage()
+    report.add('empty_prediction', far[None][:0], label[:0], hand[None], label)
+    report.add('hit_and_empty_gt', hand[None], label, hand[None], label)
+    report.add('hit_and_empty_gt', far[None][:0], label[:0], hand[None][:0], label[:0])
+    assert report.report()['distal_recall_10cm'] == .5
+
+
+def test_part_count_detects_excess_points_at_matching_shares():
+    from radar_diffusion.rd_angle_parts import PART_NAMES, distribution_losses
+
+    joints = torch.full((1, 1, 24, 3), 10.)
+    joints[..., [20, 22], :] = torch.tensor([[-.4, 0., 0.], [-.2, 0., 0.]])
+    hand = torch.tensor([-.25, 0., 0.])
+    reference = hand.expand(1, 1, 1, 3)
+    candidates = hand.expand(1, 1, 2, 1, 3)
+    weights = torch.ones(candidates.shape[:-1])
+    reference_mask = torch.ones(reference.shape[:-1], dtype=torch.bool)
+
+    matched = distribution_losses(candidates, weights, torch.tensor([[[True, False]]]),
+                                  reference, reference_mask, joints, coverage=False)
+    excess = distribution_losses(candidates, weights, torch.tensor([[[True, True]]]),
+                                 reference, reference_mask, joints, coverage=False)
+    torch.testing.assert_close(excess['part_mass'], matched['part_mass'])
+    assert matched['part_count'] == 0.
+    torch.testing.assert_close(excess['part_count'], torch.tensor(1. / len(PART_NAMES)))
+
+
+def test_part_coverage_weights_hand_pelvis_arms_legs_and_torso():
+    from radar_diffusion.rd_angle_parts import BodyPartCoverage, PART_NAMES, distribution_losses, part_membership
+
+    joints = torch.full((1, 1, 24, 3), 10.)
+    joints[0, 0, [0, 1, 2, 3, 12, 15]] = torch.tensor([
+        [0., 0., 0.], [-.12, 0., 0.], [.12, 0., 0.], [0., 0., .20], [0., 0., .60], [0., 0., .8],
+    ])
+    joints[0, 0, [4, 5, 16, 18, 20, 22]] = torch.tensor([
+        [-.12, 0., -.40], [.12, 0., -.40], [-.2, 0., .50], [-.4, 0., .45], [-.6, 0., .42], [-.75, 0., .42],
+    ])
+    joints[0, 0, [7, 8, 10, 11]] = torch.tensor([
+        [-.12, 0., -.80], [.12, 0., -.80], [-.12, .08, -.82], [.12, .08, -.82],
+    ])
+    points = torch.tensor([
+        [-.7, 0., .42], [0., -.07, 0.], [0., 0., .42], [-.50, 0., .435],
+        [-.30, 0., .475], [-.12, 0., -.20], [-.12, 0., -.60],
+    ])
+    labels = part_membership(points[None, None], joints).argmax(-1)[0, 0]
+    assert [PART_NAMES[i] for i in labels.tolist()] == [
+        'left_hand', 'pelvis', 'torso', 'left_forearm', 'left_upper_arm', 'left_thigh', 'left_shin',
+    ]
+
+    # One GT point in each sparse part, ten torso points, and one eligible candidate per part.
+    reference = points.repeat_interleave(torch.tensor([1, 1, 10, 1, 1, 1, 1]), dim=0)[None, None]
+    candidates = torch.stack((points, torch.full_like(points, -3.)), dim=1)[None, None]
+    probs = torch.tensor([.1, .5, .9, .2, .3, .4, .6])
+    weights = torch.stack((probs, 1. - probs), dim=-1)[None, None]
+    losses = distribution_losses(candidates, weights, torch.ones(candidates.shape[:3], dtype=torch.bool),
+                                 reference, torch.ones(reference.shape[:3], dtype=torch.bool), joints, coverage=True)
+    part_weights = torch.tensor([3., 2., 1., 1.5, 1.25, 1.25, 1.5])
+    torch.testing.assert_close(losses['part_coverage'], ((-probs).exp() * part_weights).sum() / part_weights.sum())
+
+    report = BodyPartCoverage()
+    report.add('mixed', points[1:5], labels[1:5], points, labels)
+    summary = report.report()
+    assert summary['per_part']['pelvis']['sequence_macro']['recall_10cm']['mean'] == 1.
+    assert summary['priority_parts_with_gt'] == 6
+    assert summary['priority_recall_10cm'] == (2. + 1.5 + 1.25) / (3. + 2. + 1.5 + 1.25 + 1.25 + 1.5)
+
+
 def test_logits_angle_temperature_bounds_and_cli_validation():
     from radar_diffusion.evaluate_rd_angle import main as eval_angle_main
 
@@ -197,10 +443,11 @@ def test_delayed_joint_unfreeze_and_cli_validation():
     base = ['--cache', 'c', '--rd-cache', 'r', '--detector', 'd', '--output', 'o', '--steps', '20', '--mode', 'logits']
     args = _arguments([
         *base, '--rd-pred-start', '0', '--rd-pred-end', '1', '--rd-pred-ramp-steps', '10',
-        '--joint-detector-lr', '1e-5',
+        '--joint-detector-lr', '1e-5', '--part-count-weight', '0.1',
     ])
     assert args.joint_detector_start_step == -1
     assert args.joint_detector_scope == 'full'
+    assert args.part_count_weight == .1
 
     for bad in (
         [*base, '--rd-pred-start', '0', '--rd-pred-end', '1', '--rd-pred-ramp-steps', '0'],
@@ -214,6 +461,8 @@ def test_delayed_joint_unfreeze_and_cli_validation():
          '--joint-detector-lr', '1e-5'],
         [*base, '--val-angle-temperature', '0.5'],
         [*base, '--val-samples', '2'],
+        [*base, '--part-count-weight', '-.1'],
+        [*base, '--mode', 'body', '--part-count-weight', '0.1'],
     ):
         with pytest.raises(SystemExit):
             _arguments(bad)

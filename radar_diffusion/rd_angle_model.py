@@ -16,6 +16,10 @@ ANGLE_MAX_DEGREES = 80
 ANGLE_LIMIT = radians(ANGLE_MAX_DEGREES)
 ANGLE_BINS = 2 * ANGLE_MAX_DEGREES + 1
 ANGLE_PEAK_CANDIDATES = 4
+ANGLE_LOSS_ELEVATION_CANDIDATES = 4
+ANGLE_LOSS_GT_CANDIDATES = 8
+ANGLE_LOSS_GT_RANGE_BINS = 3
+ANGLE_LOSS_GT_DOPPLER_BINS = 4
 BODY_SLOTS = 12
 JOINT_SLOTS = (0, 1, 2, 0, 1, 2, 0, 3, 4, 0, 3, 4, 5, 6, 7, 5, 8, 9, 8, 9, 10, 11, 10, 11)
 
@@ -183,8 +187,10 @@ class RadarRDAngleModel(nn.Module):
 
     def forward(self, batch, detector, cells, *, target_xyz=None, target_mask=None,
                 beta=0., free_bits=.15, generator=None, body_generator=None, cell_generator=None,
-                sample_angles=False, angle_temperature=1.0):
+                sample_angles=False, angle_temperature=1.0, return_angle_candidates=False):
         c = self.config
+        if return_angle_candidates and (c.mode != 'logits' or target_xyz is None):
+            raise ValueError('Angle candidates require logits training with direction labels')
         mask = cells < RD_TOTAL_CELLS
         ids = cells.masked_fill(~mask, 0)
         r_bin, v_bin = ids // RD_DOPPLER_BINS, ids % RD_DOPPLER_BINS
@@ -231,8 +237,11 @@ class RadarRDAngleModel(nn.Module):
         h = self.cell_norm(self.cell_attention(h, mask, rd_bias + 2. * neighborhood))
 
         if c.mode == 'logits':
-            return self._discrete_angles(h, mask, origin, radius, velocity, target_xyz, target_mask,
-                                         sample_angles, generator, angle_temperature=angle_temperature)
+            return self._discrete_angles(h, mask, origin, radius, velocity, r_bin, v_bin, target_xyz, target_mask,
+                                         sample_angles, generator, angle_temperature=angle_temperature,
+                                         return_angle_candidates=return_angle_candidates,
+                                         gt_ids=batch.get('gt_ids'),
+                                         gt_xyz=batch['gt_xyzv'][..., :3] if 'gt_xyzv' in batch else None)
 
         surface_slots = self.joint_slots[torch.cdist(xyz_body[..., :-24, :], xyz_body[..., -24:, :]).argmin(-1)]
         joint_slots = self.joint_slots.expand(*surface_slots.shape[:2], -1, -1)
@@ -297,18 +306,87 @@ class RadarRDAngleModel(nn.Module):
         logits = self.elevation_head(features + self.azimuth_embedding(azimuth)).float()
         return logits.masked_fill(~self.angle_valid[azimuth], -torch.inf)
 
-    def _discrete_angles(self, features, mask, origin, radius, velocity, target_xyz, target_mask,
-                         sample_angles, generator, angle_temperature=1.0):
+    def _grid_direction(self, azimuth, elevation):
+        return torch.stack((self.angle_sine[azimuth], self.angle_sine[elevation],
+                            self.angle_z[azimuth, elevation]), dim=-1)
+
+    def _xyz_to_angle_bins(self, xyz, origin):
+        delta = (xyz - origin).float()
+        xy = F.normalize(delta, dim=-1)[..., :2]
+        degrees = xy.clamp(-1., 1.).asin().rad2deg().round().long()
+        angle_ids = degrees.clamp(-ANGLE_MAX_DEGREES, ANGLE_MAX_DEGREES) + ANGLE_MAX_DEGREES
+        azimuth, elevation = angle_ids.unbind(-1)
+        valid = (degrees.abs() <= ANGLE_MAX_DEGREES).all(-1) & self.angle_valid[azimuth, elevation]
+        return azimuth, elevation, valid, delta[..., 2] < 0
+
+    @torch.no_grad()
+    def _gt_angle_candidates(self, r_bin, v_bin, mask, gt_ids, gt_xyz, origin):
+        gt_mask = gt_ids < RD_TOTAL_CELLS
+        gt_safe = gt_ids.masked_fill(~gt_mask, 0)
+        gt_r, gt_v = gt_safe // RD_DOPPLER_BINS, gt_safe % RD_DOPPLER_BINS
+        gt_az_all, gt_el_all, gt_grid_valid, gt_lower = self._xyz_to_angle_bins(gt_xyz, origin)
+        gt_valid_all = gt_mask & gt_grid_valid & gt_lower
+        dr = (r_bin[..., :, None] - gt_r[..., None, :]).abs()
+        dv = (v_bin[..., :, None] - gt_v[..., None, :]).abs()
+        eligible = (mask[..., :, None] & gt_valid_all[..., None, :]
+                    & (dr <= ANGLE_LOSS_GT_RANGE_BINS) & (dv <= ANGLE_LOSS_GT_DOPPLER_BINS))
+        score = (dr.square() + .5 * dv.square()).float().masked_fill(~eligible, torch.inf)
+        k = min(ANGLE_LOSS_GT_CANDIDATES, gt_ids.shape[-1])
+        best_score, idx = score.topk(k, dim=-1, largest=False)
+        cand_valid = torch.isfinite(best_score)
+        gt_az = gt_az_all.unsqueeze(-2).expand(*mask.shape, gt_ids.shape[-1]).gather(-1, idx)
+        gt_el = gt_el_all.unsqueeze(-2).expand(*mask.shape, gt_ids.shape[-1]).gather(-1, idx)
+        gt_az = gt_az.masked_fill(~cand_valid, ANGLE_MAX_DEGREES)
+        gt_el = gt_el.masked_fill(~cand_valid, ANGLE_MAX_DEGREES)
+        return gt_az, gt_el, cand_valid
+
+    def _angle_candidates(self, features, azimuth_logits, origin, radius, mask, r_bin, v_bin,
+                          gt_ids=None, gt_xyz=None):
+        az_log_probs = azimuth_logits.log_softmax(-1)
+        az_scores, az = az_log_probs.topk(ANGLE_PEAK_CANDIDATES, dim=-1)
+        if gt_ids is not None and gt_xyz is not None and gt_ids.shape[-1] > 0:
+            gt_az, gt_el, gt_valid = self._gt_angle_candidates(r_bin, v_bin, mask, gt_ids, gt_xyz, origin)
+            all_az = torch.cat((az, gt_az), dim=-1)
+            all_el_lp = self._elevation_logits(features.unsqueeze(-2), all_az).log_softmax(-1)
+            model_el_lp, gt_el_lp = all_el_lp.split((ANGLE_PEAK_CANDIDATES, gt_az.shape[-1]), dim=-2)
+            el_scores, el = model_el_lp.topk(ANGLE_LOSS_ELEVATION_CANDIDATES, dim=-1)
+            model_az = az[..., None].expand_as(el).flatten(-2)
+            model_el = el.flatten(-2)
+            model_log_joint = (az_scores[..., None] + el_scores).flatten(-2)
+            model_valid = mask[..., None] & self.angle_valid[model_az, model_el]
+            gt_az_scores = az_log_probs.gather(-1, gt_az)
+            gt_el_scores = gt_el_lp.gather(-1, gt_el[..., None]).squeeze(-1)
+            gt_log_joint = gt_az_scores + gt_el_scores
+            cand_az = torch.cat((model_az, gt_az), dim=-1)
+            cand_el = torch.cat((model_el, gt_el), dim=-1)
+            cand_log_joint = torch.cat((model_log_joint, gt_log_joint), dim=-1)
+            cand_valid = torch.cat((model_valid, gt_valid), dim=-1)
+            with torch.no_grad():
+                pair_id = (cand_az * ANGLE_BINS + cand_el).masked_fill(~cand_valid, -1)
+                same = (pair_id[..., :, None] == pair_id[..., None, :]) & cand_valid[..., :, None]
+                cand_valid = cand_valid & ~same.tril(diagonal=-1).any(-1)
+        else:
+            model_el_lp = self._elevation_logits(features.unsqueeze(-2), az).log_softmax(-1)
+            el_scores, el = model_el_lp.topk(ANGLE_LOSS_ELEVATION_CANDIDATES, dim=-1)
+            cand_az = az[..., None].expand_as(el).flatten(-2)
+            cand_el = el.flatten(-2)
+            cand_log_joint = (az_scores[..., None] + el_scores).flatten(-2)
+            cand_valid = mask[..., None] & self.angle_valid[cand_az, cand_el]
+        safe_log_joint = cand_log_joint.masked_fill(~cand_valid, 0.)
+        weights = safe_log_joint.exp().masked_fill(~cand_valid, 0.)
+        directions = self._grid_direction(cand_az, cand_el)
+        candidates = origin.unsqueeze(-2) + radius[..., None, None] * directions
+        return candidates, weights, cand_valid
+
+    def _discrete_angles(self, features, mask, origin, radius, velocity, r_bin, v_bin, target_xyz, target_mask,
+                         sample_angles, generator, angle_temperature=1.0, return_angle_candidates=False,
+                         gt_ids=None, gt_xyz=None):
         if not isfinite(angle_temperature) or angle_temperature <= 0:
             raise ValueError('angle_temperature must be finite and positive')
         azimuth_logits = self.azimuth_head(features).float()
         if target_xyz is not None:
             target_mask = mask & target_mask if target_mask is not None else mask
-            xy = F.normalize((target_xyz - origin).float(), dim=-1)[..., :2]
-            degrees = xy.clamp(-1., 1.).asin().rad2deg().round().long()
-            angle_ids = degrees.clamp(-ANGLE_MAX_DEGREES, ANGLE_MAX_DEGREES) + ANGLE_MAX_DEGREES
-            azimuth, elevation = angle_ids.unbind(-1)
-            valid = (degrees.abs() <= ANGLE_MAX_DEGREES).all(-1) & self.angle_valid[azimuth, elevation]
+            azimuth, elevation, valid, _ = self._xyz_to_angle_bins(target_xyz, origin)
             if (target_mask & ~valid).any():
                 raise ValueError('Measured direction falls outside the radar angle grid')
             elevation_logits = self._elevation_logits(features, azimuth)
@@ -317,8 +395,14 @@ class RadarRDAngleModel(nn.Module):
                                          azimuth.masked_fill(~target_mask, -100).flatten(), reduction='sum') / count
             elevation_ce = F.cross_entropy(elevation_logits.flatten(0, -2),
                                            elevation.masked_fill(~target_mask, -100).flatten(), reduction='sum') / count
-            return dict(mask=mask, losses=dict(loss=azimuth_ce + elevation_ce, azimuth_ce=azimuth_ce,
-                                              elevation_ce=elevation_ce))
+            result = dict(mask=mask, losses=dict(loss=azimuth_ce + elevation_ce, azimuth_ce=azimuth_ce,
+                                                elevation_ce=elevation_ce))
+            if return_angle_candidates:
+                (result['angle_candidates'], result['angle_weights'],
+                 result['angle_candidate_mask']) = self._angle_candidates(
+                    features, azimuth_logits, origin, radius, mask, r_bin, v_bin,
+                    gt_ids=gt_ids, gt_xyz=gt_xyz)
+            return result
 
         if sample_angles:
             azimuth = _sample_angle_bins(azimuth_logits, generator, angle_temperature)
@@ -330,8 +414,7 @@ class RadarRDAngleModel(nn.Module):
             best = (scores + elevation_score).argmax(-1, keepdim=True)
             azimuth = candidates.gather(-1, best).squeeze(-1)
             elevation = elevations.gather(-1, best).squeeze(-1)
-        direction = torch.stack((self.angle_sine[azimuth], self.angle_sine[elevation],
-                                 self.angle_z[azimuth, elevation]), dim=-1)
+        direction = self._grid_direction(azimuth, elevation)
         xyz = origin + radius[..., None] * direction
         return dict(xyz=xyz, velocity=velocity, direction=direction, mask=mask)
 
