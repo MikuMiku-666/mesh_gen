@@ -254,7 +254,7 @@ def collate_clips(items):
     width = max(x['points'].shape[1] for x in items)
     batch = {}
     for key in items[0]:
-        if key in ('sequence', 'raw_points'):
+        if key in ('sequence', 'raw_points', 'raw_velocity'):
             batch[key] = [x[key] for x in items]
         elif key in ('points', 'mask', 'source_rows', 'velocity'):
             shape = (len(items), items[0]['points'].shape[0], width)

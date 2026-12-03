@@ -536,10 +536,12 @@ class PairedRDClips(Dataset):
         memory_sequences: int = 16,
         allow_partial: bool = False,
         include_anchors: bool = False,
+        include_velocity_reference: bool = False,
     ):
         self.clips = clips
         self.rd_root = Path(rd_root)
         self.include_anchors = bool(include_anchors)
+        self.include_velocity_reference = include_velocity_reference
         self.memory_sequences = max(1, int(memory_sequences))
         self.loaded: OrderedDict[str, dict[str, np.ndarray]] = OrderedDict()
 
@@ -673,6 +675,18 @@ class PairedRDClips(Dataset):
         clip['rd_gt_cell_count'] = torch.from_numpy(gt_cell_counts)
         clip['rd_raw_point_count'] = torch.from_numpy(raw_point_counts)
         clip['radar_origin'] = torch.from_numpy(rd['radar_origin_m'].astype(np.float32).copy())
+
+        if self.include_velocity_reference:
+            base = self.clips.base._load(seq)
+            frames = base['centers'][local:local + f_count]
+            attributes, offsets = base['attributes'], base['offsets']
+            if attributes.shape[1] != 4:
+                raise ValueError(f'RD velocity evaluation requires raw XYZV for {seq}')
+            clip['raw_velocity'] = [torch.from_numpy(attributes[offsets[i]:offsets[i + 1], 3].copy())
+                                    for i in frames]
+            surface_valid = base.get('surface_velocity_valid')
+            clip['surface_velocity_valid'] = (torch.from_numpy(surface_valid[frames].astype(bool))
+                                              if surface_valid is not None else torch.zeros(f_count, dtype=torch.bool))
 
         if self.include_anchors:
             anchors_list = []
