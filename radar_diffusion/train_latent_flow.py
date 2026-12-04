@@ -119,7 +119,7 @@ def _rd_cell_metrics(generated, measured):
 
 @torch.inference_mode()
 def validate(codec, flow, loader, device, steps, seed, position, *, sequences=None, detector=None,
-             rd_velocity_comparison=None):
+             rd_velocity_comparison=None, sampling_grid_comparison=None):
     if rd_velocity_comparison is not None and detector is None:
         raise ValueError('Doppler assignment comparison requires a Stage 1 RD detector')
     flow.eval()
@@ -162,6 +162,10 @@ def validate(codec, flow, loader, device, steps, seed, position, *, sequences=No
                 metrics = evaluate_xyzv_pair(points, v, canonical, ref_v, anchors, radar_position, include_groups=False)
                 geo = evaluate_cloud_pair(points, reference, radar_position)
                 metrics.update({k: geo[k] for k in ('f1_5cm', 'f1_10cm', 'chamfer_m', 'voxel_mass_tv_10cm')})
+                if sampling_grid_comparison is not None:
+                    sampling_grid_comparison.add(
+                        points.numpy(), reference, radar_position, sequence=seq,
+                        frame=int(raw['frame_index'][b, f]), original_metrics=geo)
                 if detector is not None:
                     metrics.update(_rd_projection_metrics(points, v, raw['rd_gt'][b, f], radar_position))
                     keep = base_mask[b, f]

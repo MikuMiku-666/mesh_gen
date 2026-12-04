@@ -34,6 +34,10 @@ def main(argv=None):
     parser.add_argument('--device', default='auto')
     parser.add_argument('--compare-rd-velocity', action='store_true',
                         help='Compare AE Doppler and two RD assignments on the same generated XYZ')
+    parser.add_argument('--compare-sampling-grid', action='store_true',
+                        help='Compare original XYZ with radar-grid projection on the same samples')
+    parser.add_argument('--occupancy-bank', type=Path,
+                        help='Add a grid occupancy comparison using motifs fitted on the current training split')
     args = parser.parse_args(argv)
     if args.fraction is None:
         args.fraction = 1. if args.split == 'test' else .5
@@ -43,7 +47,10 @@ def main(argv=None):
         parser.error('--detector and --rd-cache must be provided together')
     if args.compare_rd_velocity and args.rd_cache is None:
         parser.error('--compare-rd-velocity requires --rd-cache and --detector')
-    for path in (args.cache, args.codec, args.rf_root, args.rd_cache, args.detector, args.checkpoint):
+    if args.occupancy_bank is not None and not args.compare_sampling_grid:
+        parser.error('--occupancy-bank requires --compare-sampling-grid')
+    for path in (args.cache, args.codec, args.rf_root, args.rd_cache, args.detector,
+                 args.checkpoint, args.occupancy_bank):
         if path is not None:
             _outside_source(path, args.output)
     if args.output.exists():
@@ -76,6 +83,21 @@ def main(argv=None):
     detector = None
     options = {}
     comparison = None
+    grid_comparison = None
+    if args.compare_sampling_grid:
+        from .flow_sampling_grid import FlowSamplingGrid
+        from .grid_occupancy import OccupancyBank
+
+        bank = None
+        if args.occupancy_bank is not None:
+            bank = OccupancyBank.load(args.occupancy_bank)
+            fitted = {row['sequence'] for row in bank.metadata.get('accepted_frames', [])}
+            splits = index['splits']
+            held_out = set(splits.get('val', ())) | set(splits.get('test', ()))
+            if not fitted or fitted - set(splits['train']) or fitted & held_out:
+                raise ValueError('Occupancy motifs must come from the checkpoint cache training sequences')
+        grid_comparison = FlowSamplingGrid(seed=identity['validation_seed'], bank=bank)
+        options['sampling_grid_comparison'] = grid_comparison
     if uses_rd:
         from .evaluate_rd_angle import check_sources, load_detector
 
@@ -113,6 +135,10 @@ def main(argv=None):
                   velocity_reference='canonical')
     if comparison is not None:
         report['rd_velocity_comparison'] = comparison.report()
+    if grid_comparison is not None:
+        report['sampling_grid_comparison'] = grid_comparison.report()
+        if args.occupancy_bank is not None:
+            report['sampling_grid_comparison']['occupancy_bank_sha256'] = _file_hash(args.occupancy_bank)
     _json_write(args.output, report)
     return 0
 
