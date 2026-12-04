@@ -5,8 +5,8 @@ import torch
 
 from radar_diffusion.rd_angle_model import ANGLE_BINS, RadarRDAngleModel, RDAngleConfig
 from radar_diffusion.rd_angle_parts import (
-    OCCUPANCY_LOSS_PROTOCOL, PART_NAMES, BodyPartCoverage, arm_consistency_flags, balanced_part_mean,
-    occupancy_losses, part_membership,
+    ARM_GATE_PROTOCOL, OCCUPANCY_LOSS_PROTOCOL, PART_NAMES, BodyPartCoverage, arm_consistency_flags,
+    balanced_part_mean, occupancy_losses, part_membership,
 )
 from radar_diffusion.rd_init import RD_DOPPLER_BINS, RD_TOTAL_CELLS
 from radar_diffusion.train_rd_angle import _check_resume_identity, _part_query_pool
@@ -140,6 +140,16 @@ def test_loss_migration_only_allows_body_loss_changes():
     changed['batch_size'] = 4
     with pytest.raises(ValueError):
         _check_resume_identity(saved, changed, True)
+
+
+def test_resume_rejects_a_checkpoint_trained_without_the_arm_gate():
+    identity = dict(model={'width': 16}, cache='abc', batch_size=8,
+                    body_parts={'loss_protocol': OCCUPANCY_LOSS_PROTOCOL, 'arm_gate': ARM_GATE_PROTOCOL})
+    saved = dict(protocol='radar_rd_angle_v2',
+                 identity=identity | {'body_parts': {'loss_protocol': OCCUPANCY_LOSS_PROTOCOL}})
+    with pytest.raises(ValueError):
+        _check_resume_identity(saved, identity, False)
+    _check_resume_identity(saved, identity, True)
 
 
 def test_empty_gt_metrics_count_false_positives_conditionally():

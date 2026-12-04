@@ -17,9 +17,9 @@ from .physics_condition import digest
 from .prepare import _json_write, _outside_source
 from .rd_angle_data import RDAngleClips, collate_angles, lookup_cells, match_angle_targets, pack_query_cells
 from .rd_angle_model import RadarRDAngleModel, RDAngleConfig
-from .rd_angle_parts import (OCCUPANCY_LOSS_PROTOCOL, PART_PROTOCOL, PRIORITY_PART_WEIGHTS, _coverage_terms,
-                             arm_consistency_flags, distribution_losses, occupancy_losses, part_membership,
-                             world_joints)
+from .rd_angle_parts import (ARM_GATE_PROTOCOL, OCCUPANCY_LOSS_PROTOCOL, PART_PROTOCOL, PRIORITY_PART_WEIGHTS,
+                             _coverage_terms, arm_consistency_flags, distribution_losses, occupancy_losses,
+                             part_membership, world_joints)
 from .rd_init import RD_DOPPLER_BINS, RD_RANGE_BINS, RD_TOTAL_CELLS
 from .sampling import FullEpochBatchSampler
 from .train import (_atomic_torch_save, _restore_rng, _rng_snapshot, _write_json_line,
@@ -298,6 +298,7 @@ def main(argv=None):
             identity['body_parts']['count_weight'] = args.part_count_weight
         if use_part_loss:
             identity['body_parts']['candidate_pool'] = 'peak_and_gt_unnormalized'
+            identity['body_parts']['arm_gate'] = ARM_GATE_PROTOCOL
             if args.part_loss_version == 'occupancy':
                 identity['body_parts'].update(loss_protocol=OCCUPANCY_LOSS_PROTOCOL,
                     candidate_pool='gt_pred_topk_with_negative_residual', pool_topk=args.part_pool_topk,

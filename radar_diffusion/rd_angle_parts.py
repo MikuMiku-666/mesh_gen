@@ -26,6 +26,7 @@ PRIORITY_PART_WEIGHTS = dict.fromkeys(DISTAL_PARTS, 3.) | {
 }
 PART_PROTOCOL = 'smpl_bone_parts_v3'
 OCCUPANCY_LOSS_PROTOCOL = 'rd_part_occupancy_poisson_v1'
+ARM_GATE_PROTOCOL = 'smpl_arm_gate_v1'
 _UNMATCHED = len(PART_NAMES) - 1
 _COVERAGE_PART_WEIGHTS = tuple(PRIORITY_PART_WEIGHTS.get(name, 1.) for name in PART_NAMES)
 _PART_SOFTNESS_M = .04
