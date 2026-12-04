@@ -17,7 +17,7 @@ from .physics_condition import digest
 from .prepare import _json_write, _outside_source
 from .rd_angle_data import RD_NEIGHBOR_OFFSETS, RDAngleClips, collate_angles, pack_query_cells
 from .rd_angle_model import RadarRDAngleModel, RDAngleConfig
-from .rd_angle_parts import BodyPartCoverage, part_membership, world_joints
+from .rd_angle_parts import BodyPartCoverage, arm_consistency_flags, part_membership, world_joints
 from .rd_detector import RadarRDDetector, RadarRDDetectorConfig
 from .rd_init import RD_DOPPLER_BINS, RD_RANGE_BINS, RD_TOTAL_CELLS
 from .train import cache_manifest, load_checkpoint_file, resolve_device
@@ -96,6 +96,7 @@ def evaluate(model, detector, loader, device, threshold, seed, *, samples=1, end
         fast_errors, exact_errors, shifted_errors = [], [], []
         pred_rows, gt_count, pred_count, fast_count = [], 0, 0, 0
         body_parts = BodyPartCoverage() if end_to_end and report_body_parts else None
+        gated_frames = gated_total = 0
         for raw in tqdm(loader, desc='Angle validation', unit='batch', leave=False, disable=None):
             batch = to_device(raw, device)
             features = detect(detector, batch, threshold)
@@ -109,6 +110,7 @@ def evaluate(model, detector, loader, device, threshold, seed, *, samples=1, end
             if body_parts is not None:
                 joints = world_joints(batch, model.config.xyz_scale)
                 ref_parts = part_membership(batch['gt_xyzv'][..., :3], joints).argmax(-1).cpu()
+                arm_flags = arm_consistency_flags(batch['gt_xyzv'][..., :3], gt_mask, joints)[0].cpu()
             for _ in range(samples):
                 decoded = model(batch, features, batch['gt_ids'], **decode)
                 distances = (decoded['xyz'].cpu() - raw['gt_xyzv'][..., :3]).norm(dim=-1)
@@ -139,8 +141,12 @@ def evaluate(model, detector, loader, device, threshold, seed, *, samples=1, end
                         shifted_errors.append((generated[list(i)] - real[list(j), :3]).norm(dim=-1).numpy())
                     stats = evaluate_cloud_pair(generated, real[:, :3], raw['radar_origin'][b])
                     if body_parts is not None:
-                        body_parts.add(raw['sequence'][b], generated, pred_parts[b, f, mask[b, f]],
-                                       real[:, :3], ref_parts[b, f, gt_mask[b, f]])
+                        gated_total += 1
+                        if bool(arm_flags[b, f]):
+                            gated_frames += 1
+                        else:
+                            body_parts.add(raw['sequence'][b], generated, pred_parts[b, f, mask[b, f]],
+                                           real[:, :3], ref_parts[b, f, gt_mask[b, f]])
                     stats.update(velocity_metrics(vg, real[:, 3]))
                     fast = real[real[:, 3].abs() >= 1., :3]
                     coverage = None if not len(fast) else (
@@ -186,6 +192,7 @@ def evaluate(model, detector, loader, device, threshold, seed, *, samples=1, end
         report['predicted']['sequence_macro'] = summarize_metric_rows(macro, METRIC_KEYS)
         if body_parts is not None:
             report['predicted']['body_parts'] = body_parts.report()
+            report['predicted']['arm_gate_fraction'] = gated_frames / max(1, gated_total)
     return report
 
 

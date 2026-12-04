@@ -17,8 +17,9 @@ from .physics_condition import digest
 from .prepare import _json_write, _outside_source
 from .rd_angle_data import RDAngleClips, collate_angles, lookup_cells, match_angle_targets, pack_query_cells
 from .rd_angle_model import RadarRDAngleModel, RDAngleConfig
-from .rd_angle_parts import (OCCUPANCY_LOSS_PROTOCOL, PART_PROTOCOL, PRIORITY_PART_WEIGHTS,
-                             _coverage_terms, distribution_losses, occupancy_losses, part_membership, world_joints)
+from .rd_angle_parts import (OCCUPANCY_LOSS_PROTOCOL, PART_PROTOCOL, PRIORITY_PART_WEIGHTS, _coverage_terms,
+                             arm_consistency_flags, distribution_losses, occupancy_losses, part_membership,
+                             world_joints)
 from .rd_init import RD_DOPPLER_BINS, RD_RANGE_BINS, RD_TOTAL_CELLS
 from .sampling import FullEpochBatchSampler
 from .train import (_atomic_torch_save, _restore_rng, _rng_snapshot, _write_json_line,
@@ -397,19 +398,27 @@ def main(argv=None):
                     has_detector_backup = True
                 elif joint:
                     optimizer.param_groups[1]['lr'] = 0.0
+                reference = batch['gt_xyzv'][..., :3]
+                reference_mask = batch['gt_ids'] < RD_TOTAL_CELLS
+                joints = world_joints(batch, config.xyz_scale)
+                frame_weight = part_frame_mask = gate_fraction = None
+                if use_part_loss:
+                    # Frames whose SMPL arms contradict the measured cloud carry wrong part labels.
+                    flags, _ = arm_consistency_flags(reference, reference_mask, joints)
+                    part_frame_mask = ~flags
+                    frame_weight = part_frame_mask.to(reference.dtype)
+                    gate_fraction = flags.float().mean()
                 out = model(batch, rd, cells, target_xyz=xyz, target_mask=target_mask, beta=beta,
                             free_bits=args.free_bits, return_angle_candidates=use_part_loss,
                             return_part_probabilities=occupancy, context_mask=context_mask,
                             part_balanced_ce=occupancy,
-                            part_angle_temperature=args.val_angle_temperature if args.val_sample_angles else 1.)
+                            part_angle_temperature=args.val_angle_temperature if args.val_sample_angles else 1.,
+                            part_frame_mask=part_frame_mask)
                 losses = out['losses']
                 if use_part_loss:
-                    reference = batch['gt_xyzv'][..., :3]
-                    reference_mask = batch['gt_ids'] < RD_TOTAL_CELLS
-                    joints = world_joints(batch, config.xyz_scale)
                     if occupancy:
                         part = occupancy_losses(out['part_probabilities'], existence, out['mask'], residual,
-                                                reference, reference_mask, joints)
+                                                reference, reference_mask, joints, frame_weight)
                         part['part_coverage'] = out['angle_weights'].sum() * 0.
                         if args.part_coverage_weight:
                             cand_mask = out['angle_candidate_mask'] & out['mask'][..., None]
@@ -421,12 +430,14 @@ def main(argv=None):
                                 out['angle_candidates'].flatten(2, 3).flatten(0, 1),
                                 weights.masked_fill(~cand_mask, 0.).flatten(2, 3).flatten(0, 1),
                                 reference.flatten(0, 1), reference_mask.flatten(0, 1),
-                                labels.flatten(0, 1), ref_labels.flatten(0, 1))
+                                labels.flatten(0, 1), ref_labels.flatten(0, 1),
+                                None if frame_weight is None else frame_weight.flatten(0, 1))
                     else:
                         part = distribution_losses(out['angle_candidates'], out['angle_weights'], out['mask'],
                             reference, reference_mask, joints, coverage=args.part_coverage_weight > 0,
-                            candidate_mask=out['angle_candidate_mask'])
+                            candidate_mask=out['angle_candidate_mask'], frame_weight=frame_weight)
                     losses = losses | part
+                    losses['part_gate_fraction'] = gate_fraction
                     losses['loss'] = (losses['loss'] + args.part_mass_weight * part['part_mass']
                                       + args.part_count_weight * part['part_count']
                                       + args.part_coverage_weight * part['part_coverage'])

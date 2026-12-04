@@ -33,6 +33,13 @@ _MATCH_RADIUS_M = .15
 _COVERAGE_BANDWIDTH_M = .10
 _COVERAGE_CANDIDATES = 24
 _COVERAGE_FRAME_BLOCK = 8
+# EasyMocap loses fast arm motion, so fitted arms can sit far from the returns that come from them.
+ARM_GATE = dict(raised_degrees=20., top_fraction=.1, hand_distance_m=.35,
+                hidden_height_m=.35, hidden_points=10, hands_above_head_m=.15)
+_ARM_SHOULDERS = (16, 17)
+_ARM_WRISTS = (20, 21)
+_ARM_HANDS = (22, 23)
+_HEAD_JOINT = 15
 _COUNT_METRICS = ('gt_points', 'pred_points', 'count_abs_error', 'count_bias',
                   'gt_share', 'pred_share', 'share_abs_error',
                   'empty_gt_pred_points', 'empty_gt_false_positive_rate')
@@ -45,26 +52,61 @@ def world_joints(batch, xyz_scale):
     return joints[:, :, joints.shape[2] // 2, :, :3].float() * xyz_scale + batch['center'].float().unsqueeze(-2)
 
 
-def balanced_part_mean(values, mask, labels):
+def arm_consistency_flags(reference, reference_mask, joints, **thresholds):
+    """Flag frames whose SMPL arms disagree with the measured cloud.
+
+    Two signatures are checked: raised SMPL arms whose hands are far from the highest returns,
+    and hands below the head while many returns sit well above it. Returns the per-frame flags
+    and the measurements behind them.
+    """
+    gate = ARM_GATE | thresholds
+    points = reference.float()
+    valid = reference_mask.bool()
+    count = valid.sum(-1)
+    height = points[..., 2].masked_fill(~valid, -torch.inf)
+    rank = height.argsort(dim=-1, descending=True).argsort(dim=-1)
+    top = valid & (rank < (count * gate['top_fraction']).ceil().clamp_min(1).unsqueeze(-1))
+    hands = joints[..., list(_ARM_HANDS), :].float()
+    head_z = joints[..., _HEAD_JOINT, 2].float()
+    arm = joints[..., list(_ARM_WRISTS), :].float() - joints[..., list(_ARM_SHOULDERS), :].float()
+    elevation = torch.rad2deg(torch.atan2(arm[..., 2], arm[..., :2].norm(dim=-1))).amax(-1)
+    distance = torch.cdist(points, hands).amin(-1)
+    ordered = distance.masked_fill(~top, torch.inf).sort(dim=-1).values
+    median = ordered.gather(-1, ((top.sum(-1) - 1) // 2).clamp_min(0).unsqueeze(-1)).squeeze(-1)
+    above_head = (valid & (points[..., 2] > head_z.unsqueeze(-1) + gate['hidden_height_m'])).sum(-1)
+    hands_above_head = hands[..., 2].amax(-1) - head_z
+    raised = (elevation > gate['raised_degrees']) & (median > gate['hand_distance_m'])
+    hidden = ((hands_above_head < gate['hands_above_head_m']) & (above_head >= gate['hidden_points']))
+    flags = (raised | hidden) & (count > 0)
+    return flags, dict(arm_elevation_deg=elevation, top_to_hand_m=median,
+                       points_above_head=above_head, hands_above_head_m=hands_above_head)
+
+
+def balanced_part_mean(values, mask, labels, frame_mask=None):
     """Average within frame/part first, keeping sparse parts in the CE objective."""
+    if frame_mask is not None:
+        mask = mask & frame_mask.bool().unsqueeze(-1)
     shape = (*values.shape[:-1], len(PART_NAMES))
     counts = values.new_zeros(shape).scatter_add_(-1, labels, mask.to(values.dtype))
     sums = values.new_zeros(shape).scatter_add_(-1, labels, values.masked_fill(~mask, 0.))
     return (sums / counts.clamp_min(1.)).sum() / (counts > 0).sum().clamp_min(1)
 
 
-def occupancy_losses(part_probs, existence, query_mask, residual, reference, reference_mask, joints):
+def occupancy_losses(part_probs, existence, query_mask, residual, reference, reference_mask, joints,
+                     frame_weight=None):
     """Count physical RD existence, including empty frames and omitted negative cells."""
     expected = (part_probs * existence.masked_fill(~query_mask, 0.)[..., None]).sum(-2)
     labels = part_membership(reference, joints).argmax(-1)
     target = expected.new_zeros(expected.shape).scatter_add_(-1, labels, reference_mask.float())
     # Poisson deviance / 2 has the same gradients as Poisson NLL and is zero at target.
     deviance = expected - target + torch.xlogy(target, target) - target * (expected + 1e-8).log()
-    count = (deviance.sum(-1) + residual).mean() / (len(PART_NAMES) + 1)
+    weight = torch.ones_like(residual) if frame_weight is None else frame_weight.to(residual.dtype)
+    count = ((deviance.sum(-1) + residual) * weight).sum() / weight.sum().clamp_min(1.) / (len(PART_NAMES) + 1)
     present = reference_mask.any(-1)
     pred_share = expected / expected.sum(-1, keepdim=True).clamp_min(1e-8)
     gt_share = target / target.sum(-1, keepdim=True).clamp_min(1.)
-    mass = (.5 * (pred_share - gt_share).abs().sum(-1)).masked_fill(~present, 0.).sum() / present.sum().clamp_min(1)
+    kept = present & (weight > 0)
+    mass = (.5 * (pred_share - gt_share).abs().sum(-1)).masked_fill(~kept, 0.).sum() / kept.sum().clamp_min(1)
     empty = target == 0
     return dict(part_mass=mass, part_count=count,
                 part_count_mae=(expected - target).abs().mean(),
@@ -96,7 +138,7 @@ def part_membership(points, joints):
     return torch.cat((inside * relative, 1. - inside), dim=-1)
 
 
-def _coverage_terms(candidates, weights, reference, reference_mask, cand_part, ref_part):
+def _coverage_terms(candidates, weights, reference, reference_mask, cand_part, ref_part, frame_weight=None):
     numerator = weights.sum() * 0.
     denominator = weights.new_zeros(())
     part_weights = weights.new_tensor(_COVERAGE_PART_WEIGHTS)
@@ -113,6 +155,8 @@ def _coverage_terms(candidates, weights, reference, reference_mask, cand_part, r
         # Approximate the uncovered fraction. Multiple near returns have diminishing benefit.
         uncovered = (-(kernel * prob).sum(-1)).exp()
         scored = reference_mask[block] & (ref_part[block] != _UNMATCHED)
+        if frame_weight is not None:
+            scored = scored & (frame_weight[block] > 0).unsqueeze(-1)
         labels = ref_part[block]
         shape = (len(labels), len(PART_NAMES))
         part_count = uncovered.new_zeros(shape).scatter_add_(1, labels, scored.float())
@@ -123,9 +167,11 @@ def _coverage_terms(candidates, weights, reference, reference_mask, cand_part, r
 
 
 def distribution_losses(candidates, weights, query_mask, reference, reference_mask, joints, *, coverage,
-                        candidate_mask=None):
+                        candidate_mask=None, frame_weight=None):
     """Compare point shares, expected counts and coverage using all valid queries."""
     valid = query_mask.any(-1) & reference_mask.any(-1)
+    if frame_weight is not None:
+        valid = valid & (frame_weight > 0)
     zero = weights.sum() * 0.
     if not bool(valid.any()):
         return dict(part_mass=zero, part_count=zero, part_coverage=zero)

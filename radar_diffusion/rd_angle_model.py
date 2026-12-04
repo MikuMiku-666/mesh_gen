@@ -192,7 +192,7 @@ class RadarRDAngleModel(nn.Module):
                 beta=0., free_bits=.15, generator=None, body_generator=None, cell_generator=None,
                 sample_angles=False, angle_temperature=1.0, return_angle_candidates=False,
                 return_part_probabilities=False, context_mask=None, part_balanced_ce=False,
-                part_angle_temperature=1.):
+                part_angle_temperature=1., part_frame_mask=None):
         c = self.config
         if return_angle_candidates and (c.mode != 'logits' or target_xyz is None):
             raise ValueError('Angle candidates require logits training with direction labels')
@@ -251,7 +251,8 @@ class RadarRDAngleModel(nn.Module):
                                              return_part_probabilities or part_balanced_ce) else None,
                                          return_part_probabilities=return_part_probabilities,
                                          part_balanced_ce=part_balanced_ce,
-                                         part_angle_temperature=part_angle_temperature)
+                                         part_angle_temperature=part_angle_temperature,
+                                         part_frame_mask=part_frame_mask)
 
         surface_slots = self.joint_slots[torch.cdist(xyz_body[..., :-24, :], xyz_body[..., -24:, :]).argmin(-1)]
         joint_slots = self.joint_slots.expand(*surface_slots.shape[:2], -1, -1)
@@ -441,7 +442,7 @@ class RadarRDAngleModel(nn.Module):
     def _discrete_angles(self, features, mask, origin, radius, velocity, r_bin, v_bin, target_xyz, target_mask,
                          sample_angles, generator, angle_temperature=1.0, return_angle_candidates=False,
                          gt_ids=None, gt_xyz=None, part_joints=None, return_part_probabilities=False,
-                         part_balanced_ce=False, part_angle_temperature=1.):
+                         part_balanced_ce=False, part_angle_temperature=1., part_frame_mask=None):
         if (not isfinite(angle_temperature) or angle_temperature <= 0
                 or not isfinite(part_angle_temperature) or part_angle_temperature <= 0):
             raise ValueError('angle_temperature must be finite and positive')
@@ -460,8 +461,8 @@ class RadarRDAngleModel(nn.Module):
             azimuth_ce, elevation_ce = az_errors.sum() / count, el_errors.sum() / count
             if part_balanced_ce:
                 labels = part_membership(target_xyz, part_joints).argmax(-1)
-                azimuth_ce = balanced_part_mean(az_errors, target_mask, labels)
-                elevation_ce = balanced_part_mean(el_errors, target_mask, labels)
+                azimuth_ce = balanced_part_mean(az_errors, target_mask, labels, part_frame_mask)
+                elevation_ce = balanced_part_mean(el_errors, target_mask, labels, part_frame_mask)
             result = dict(mask=mask, losses=dict(loss=azimuth_ce + elevation_ce, azimuth_ce=azimuth_ce,
                                                 elevation_ce=elevation_ce))
             if return_angle_candidates:

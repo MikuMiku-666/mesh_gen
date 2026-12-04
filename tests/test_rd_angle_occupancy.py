@@ -5,7 +5,7 @@ import torch
 
 from radar_diffusion.rd_angle_model import ANGLE_BINS, RadarRDAngleModel, RDAngleConfig
 from radar_diffusion.rd_angle_parts import (
-    OCCUPANCY_LOSS_PROTOCOL, PART_NAMES, BodyPartCoverage, balanced_part_mean,
+    OCCUPANCY_LOSS_PROTOCOL, PART_NAMES, BodyPartCoverage, arm_consistency_flags, balanced_part_mean,
     occupancy_losses, part_membership,
 )
 from radar_diffusion.rd_init import RD_DOPPLER_BINS, RD_TOTAL_CELLS
@@ -152,3 +152,78 @@ def test_empty_gt_metrics_count_false_positives_conditionally():
     row = report.report()['per_part']['torso']['sequence_macro']
     assert row['empty_gt_pred_points']['mean'] == 1.
     assert row['empty_gt_false_positive_rate']['mean'] == 1.
+
+
+def _arm_skeleton(raised):
+    joints = torch.zeros(1, 1, 24, 3)
+    joints[0, 0, 15] = torch.tensor([0., 0., 1.6])
+    joints[0, 0, [16, 17]] = torch.tensor([[-.2, 0., 1.4], [.2, 0., 1.4]])
+    wrist_z, hand_z = (1.9, 2.0) if raised else (.9, .85)
+    joints[0, 0, [20, 21]] = torch.tensor([[-.2, 0., wrist_z], [.2, 0., wrist_z]])
+    joints[0, 0, [22, 23]] = torch.tensor([[-.2, 0., hand_z], [.2, 0., hand_z]])
+    return joints
+
+
+def test_arm_gate_flags_raised_arms_that_miss_the_highest_returns():
+    joints = _arm_skeleton(raised=True)
+    far = torch.zeros(1, 1, 10, 3)
+    far[..., 2] = 1.
+    mask = torch.ones(1, 1, 10, dtype=torch.bool)
+    flags, stats = arm_consistency_flags(far, mask, joints)
+    assert flags.item() and stats['arm_elevation_deg'].item() > 20
+    assert stats['top_to_hand_m'].item() > .35
+
+    near = far.clone()
+    near[0, 0, -1] = torch.tensor([.2, 0., 2.])
+    assert not arm_consistency_flags(near, mask, joints)[0].item()
+
+
+def test_arm_gate_flags_returns_above_the_head_when_the_arms_are_down():
+    joints = _arm_skeleton(raised=False)
+    points = torch.zeros(1, 1, 12, 3)
+    points[..., 2] = 2.
+    flags, stats = arm_consistency_flags(points, torch.ones(1, 1, 12, dtype=torch.bool), joints)
+    assert flags.item() and stats['points_above_head'].item() == 12
+    assert not arm_consistency_flags(points[..., :5, :], torch.ones(1, 1, 5, dtype=torch.bool), joints)[0].item()
+    assert not arm_consistency_flags(points, torch.zeros(1, 1, 12, dtype=torch.bool), joints)[0].item()
+
+
+def test_gated_frames_leave_the_part_losses():
+    skeleton = _skeleton().repeat(2, 1, 1, 1)
+    torso = PART_NAMES.index('torso')
+    truth = torch.zeros(2, 1, 4, 3)
+    truth[..., 2] = .42
+    truth_mask = torch.ones(2, 1, 4, dtype=torch.bool)
+    query_mask = torch.ones(2, 1, 6, dtype=torch.bool)
+    parts = torch.zeros(2, 1, 6, len(PART_NAMES))
+    parts[0, ..., torso] = 1.
+    parts[1, ..., PART_NAMES.index('left_hand')] = 1.
+    existence = torch.ones(2, 1, 6)
+    residual = torch.zeros(2, 1)
+    first = occupancy_losses(parts[:1], existence[:1], query_mask[:1], residual[:1],
+                             truth[:1], truth_mask[:1], skeleton[:1])
+    gated = occupancy_losses(parts, existence, query_mask, residual, truth, truth_mask, skeleton,
+                             frame_weight=torch.tensor([[1.], [0.]]))
+    torch.testing.assert_close(gated['part_count'], first['part_count'])
+    torch.testing.assert_close(gated['part_mass'], first['part_mass'])
+
+    errors = torch.tensor([[[1., 1.]], [[9., 9.]]])
+    labels = torch.tensor([[[0, 0]], [[0, 0]]])
+    mask = torch.ones_like(labels, dtype=torch.bool)
+    assert balanced_part_mean(errors, mask, labels) == 5.
+    assert balanced_part_mean(errors, mask, labels, torch.tensor([[True], [False]])) == 1.
+    assert balanced_part_mean(errors, mask, labels, torch.tensor([[False], [False]])) == 0.
+
+
+def test_model_forward_accepts_a_part_frame_mask():
+    torch.manual_seed(3)
+    model = RadarRDAngleModel(RDAngleConfig(8, 4, 1., width=16, mode='logits'))
+    batch, detector, cells = _angle_batch()
+    batch['gt_ids'] = cells
+    batch['gt_xyzv'] = torch.cat((batch['center'][:, :, None], torch.zeros(1, 2, 1, 1)), -1)
+    target = batch['center'][:, :, None]
+    full = model(batch, detector, cells, target_xyz=target, part_balanced_ce=True)
+    gated = model(batch, detector, cells, target_xyz=target, part_balanced_ce=True,
+                  part_frame_mask=torch.zeros(1, 2, dtype=torch.bool))
+    assert full['losses']['loss'] > 0
+    assert gated['losses']['loss'] == 0.
