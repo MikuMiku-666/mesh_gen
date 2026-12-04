@@ -46,6 +46,7 @@ def main(argv=None):
     parser.add_argument('--joint-detector-scope', choices=('full', 'last-block'), default='full')
     parser.add_argument('--part-mass-weight', type=float, default=1.)
     parser.add_argument('--part-count-weight', type=float, default=.1)
+    parser.add_argument('--part-loss-version', choices=('legacy', 'occupancy'), default='occupancy')
     parser.add_argument('--part-coverage-weight', type=float, default=1.)
     parser.add_argument('--eval-every', type=int, default=10000)
     parser.add_argument('--save-every', type=int, default=500)
@@ -80,6 +81,7 @@ def main(argv=None):
         '--joint-rd-weight', '1', '--lr', str(args.lr), '--min-lr', str(args.min_lr),
         '--warmup-steps', '1000', '--part-mass-weight', str(args.part_mass_weight),
         '--part-count-weight', str(args.part_count_weight),
+        '--part-loss-version', args.part_loss_version,
         '--part-coverage-weight', str(args.part_coverage_weight),
         '--milestone-validation-every', str(budget['steps_per_epoch']),
         '--milestone-validation-fraction', '.5',

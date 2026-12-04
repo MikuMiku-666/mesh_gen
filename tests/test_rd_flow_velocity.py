@@ -5,7 +5,8 @@ import pytest
 import torch
 
 from radar_diffusion.fmcw import RANGE_STEP, VELOCITY_STEP
-from radar_diffusion.rd_flow_velocity import RDFlowVelocityComparison, assign_rd_velocity
+from radar_diffusion.rd_flow_velocity import (AssignmentConfig, RDFlowVelocityComparison, assignment_configs,
+                                             assign_rd_velocity)
 from radar_diffusion.train_latent_flow import validate
 
 
@@ -101,3 +102,64 @@ def test_flow_validation_shares_one_geometry_and_uses_raw_velocity(monkeypatch):
     result = comparison.report()
     assert result['smpl_motion_frames'] == 1
     assert result['methods']['rd_smpl']['point_pooled']['fast_joint_recall_5cm'] == 1.
+
+
+def test_ambiguity_rejection_is_reported_and_can_be_disabled():
+    radar, points, _, probability = _opposing_motion()
+    rejected = assign_rd_velocity(points, probability, radar)
+    assert not rejected.valid.any()
+    assert (rejected.eligible_points, rejected.affordable_points) == (2, 2)
+    assert (rejected.matched_before_ambiguity, rejected.ambiguous_rejected) == (2, 2)
+
+    kept = assign_rd_velocity(points, probability, radar, config=AssignmentConfig(reject_ambiguous=False))
+    assert kept.valid.all() and kept.ambiguous_rejected == 0
+    # Same-row cells cost the same for both points, so which point gets which cell is arbitrary.
+    np.testing.assert_array_equal(np.sort(kept.source_cells), [20 * 128 + 44, 20 * 128 + 84])
+
+
+def test_hybrid_falls_back_to_the_ae_velocity_for_unassigned_points():
+    radar, points, motion, probability = _opposing_motion()
+    reference_v = np.array([20., -20.]) * VELOCITY_STEP
+    comparison = RDFlowVelocityComparison()
+    comparison.add(sequence='one', points=points, ae_velocity=reference_v[::-1], reference=points,
+                   reference_velocity=reference_v, anchors=points, surface_velocity=motion,
+                   radar=radar, probability=probability, rd_gt=probability > 0)
+    methods = comparison.report()['methods']
+    assert methods['rd_range_confidence']['point_pooled']['generated_valid_v_points'] == 0
+    assert methods['rd_range_hybrid']['point_pooled']['generated_valid_v_points'] == 2
+    assert methods['rd_range_hybrid']['overall']['rd_assigned_points']['mean'] == 0.
+    assert methods['rd_smpl_hybrid']['overall']['rd_assigned_points']['mean'] == 2.
+    assert methods['rd_smpl_hybrid']['sequence_macro']['rd_exact_f1']['mean'] == 1.
+
+
+def test_named_assignment_configs_are_reported_separately():
+    radar, points, motion, probability = _opposing_motion()
+    reference_v = np.array([20., -20.]) * VELOCITY_STEP
+    comparison = RDFlowVelocityComparison(assignment_configs(
+        ['default:', 'loose:reject_ambiguous=false,unmatched_cost=2.5']))
+    comparison.add(sequence='one', points=points, ae_velocity=reference_v[::-1], reference=points,
+                   reference_velocity=reference_v, anchors=points, surface_velocity=motion,
+                   radar=radar, probability=probability, rd_gt=probability > 0)
+    report = comparison.report()
+    assert set(report['assignment']) == {'default', 'loose'}
+    assert report['assignment']['loose']['reject_ambiguous'] is False
+    assert report['assignment']['loose']['unmatched_cost'] == 2.5
+    methods = report['methods']
+    assert methods['rd_range_confidence']['point_pooled']['generated_valid_v_points'] == 0
+    assert methods['rd_range_confidence:loose']['point_pooled']['generated_valid_v_points'] == 2
+    assert methods['rd_pred:loose']['overall']['rd_exact_f1']['mean'] == 1.
+
+
+def test_same_point_control_compares_ae_and_assignment_on_identical_pairs():
+    points = np.array([[20.1, 0, 0], [19.9, 0, 0], [25., 0, 0], [129., 0, 0]]) * RANGE_STEP
+    probability = np.zeros((128, 128))
+    probability[21, 74] = .9
+    probability[25, 64] = .24
+    comparison = RDFlowVelocityComparison()
+    comparison.add(sequence='one', points=points, ae_velocity=np.zeros(4), reference=points,
+                   reference_velocity=np.array([10., 0., 0., 0.]) * VELOCITY_STEP, anchors=points,
+                   surface_velocity=None, radar=np.zeros(3), probability=probability, rd_gt=probability > .5)
+    pooled = comparison.report()['methods']['rd_range_confidence']['point_pooled']
+    assert pooled['same_point_points'] == 1
+    assert pooled['same_point_ae_mae_mps'] == pytest.approx(10 * VELOCITY_STEP)
+    assert pooled['same_point_method_mae_mps'] == pytest.approx(0.)

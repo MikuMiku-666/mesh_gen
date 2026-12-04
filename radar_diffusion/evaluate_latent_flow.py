@@ -34,6 +34,8 @@ def main(argv=None):
     parser.add_argument('--device', default='auto')
     parser.add_argument('--compare-rd-velocity', action='store_true',
                         help='Compare AE Doppler and two RD assignments on the same generated XYZ')
+    parser.add_argument('--rd-assignment', action='append', default=[], metavar='LABEL:KEY=VALUE,...',
+                        help='Repeatable post-hoc RD assignment override, e.g. loose:reject_ambiguous=false')
     parser.add_argument('--compare-sampling-grid', action='store_true',
                         help='Compare original XYZ with radar-grid projection on the same samples')
     parser.add_argument('--occupancy-bank', type=Path,
@@ -47,6 +49,8 @@ def main(argv=None):
         parser.error('--detector and --rd-cache must be provided together')
     if args.compare_rd_velocity and args.rd_cache is None:
         parser.error('--compare-rd-velocity requires --rd-cache and --detector')
+    if args.rd_assignment and not args.compare_rd_velocity:
+        parser.error('--rd-assignment requires --compare-rd-velocity')
     if args.occupancy_bank is not None and not args.compare_sampling_grid:
         parser.error('--occupancy-bank requires --compare-sampling-grid')
     for path in (args.cache, args.codec, args.rf_root, args.rd_cache, args.detector,
@@ -111,9 +115,9 @@ def main(argv=None):
             raise ValueError('Validation RD cache differs from checkpoint provenance')
         options['detector'] = detector
         if args.compare_rd_velocity:
-            from .rd_flow_velocity import RDFlowVelocityComparison
+            from .rd_flow_velocity import RDFlowVelocityComparison, assignment_configs
 
-            comparison = RDFlowVelocityComparison()
+            comparison = RDFlowVelocityComparison(assignment_configs(args.rd_assignment))
             options['rd_velocity_comparison'] = comparison
     else:
         if args.rf_root is None:

@@ -10,6 +10,7 @@ import torch.nn.functional as F
 from .fmcw import RANGE_STEP, VELOCITY_STEP
 from .rd_init import RD_DOPPLER_BINS, RD_TOTAL_CELLS, RD_ZERO_DOPPLER
 from .rd_angle_data import lookup_cells
+from .rd_angle_parts import PART_NAMES, balanced_part_mean, part_membership, world_joints
 
 
 ANGLE_MAX_DEGREES = 80
@@ -91,7 +92,7 @@ class CellAttention(nn.Module):
         self.out = nn.Linear(width, width)
         self.ff = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, 2 * width), nn.SiLU(), nn.Linear(2 * width, width))
 
-    def forward(self, x, mask, bias):
+    def forward(self, x, mask, bias, key_mask=None):
         b, f, n, width = x.shape
         channels = width // self.heads
         q, k, v = self.qkv(self.norm(x)).reshape(b, f, n, 3, self.heads, channels).unbind(3)
@@ -99,8 +100,10 @@ class CellAttention(nn.Module):
         logits = (q * channels ** -.5) @ k.transpose(-1, -2)
         logits = logits + bias.unsqueeze(-3)
         # A finite sentinel also keeps all-padding frames finite before the output mask.
-        logits = logits.masked_fill(~mask[:, :, None, None, :], -1e4)
+        keys = mask if key_mask is None else key_mask
+        logits = logits.masked_fill(~keys[:, :, None, None, :], -1e4)
         probs = logits.softmax(-1)
+        probs = probs * keys.any(-1)[:, :, None, None, None]
         del logits
         attended = (probs @ v).transpose(-3, -2).reshape(b, f, n, width)
         x = x + self.out(attended)
@@ -187,7 +190,9 @@ class RadarRDAngleModel(nn.Module):
 
     def forward(self, batch, detector, cells, *, target_xyz=None, target_mask=None,
                 beta=0., free_bits=.15, generator=None, body_generator=None, cell_generator=None,
-                sample_angles=False, angle_temperature=1.0, return_angle_candidates=False):
+                sample_angles=False, angle_temperature=1.0, return_angle_candidates=False,
+                return_part_probabilities=False, context_mask=None, part_balanced_ce=False,
+                part_angle_temperature=1.):
         c = self.config
         if return_angle_candidates and (c.mode != 'logits' or target_xyz is None):
             raise ValueError('Angle candidates require logits training with direction labels')
@@ -234,14 +239,19 @@ class RadarRDAngleModel(nn.Module):
                 del psf
         body_kernel = (-.5 * torch.cdist(xyz_body, xyz_body).square() / .15**2).exp()
         neighborhood = weights @ body_kernel @ weights.transpose(-1, -2)
-        h = self.cell_norm(self.cell_attention(h, mask, rd_bias + 2. * neighborhood))
+        h = self.cell_norm(self.cell_attention(h, mask, rd_bias + 2. * neighborhood, key_mask=context_mask))
 
         if c.mode == 'logits':
             return self._discrete_angles(h, mask, origin, radius, velocity, r_bin, v_bin, target_xyz, target_mask,
                                          sample_angles, generator, angle_temperature=angle_temperature,
                                          return_angle_candidates=return_angle_candidates,
                                          gt_ids=batch.get('gt_ids'),
-                                         gt_xyz=batch['gt_xyzv'][..., :3] if 'gt_xyzv' in batch else None)
+                                         gt_xyz=batch['gt_xyzv'][..., :3] if 'gt_xyzv' in batch else None,
+                                         part_joints=world_joints(batch, c.xyz_scale) if (
+                                             return_part_probabilities or part_balanced_ce) else None,
+                                         return_part_probabilities=return_part_probabilities,
+                                         part_balanced_ce=part_balanced_ce,
+                                         part_angle_temperature=part_angle_temperature)
 
         surface_slots = self.joint_slots[torch.cdist(xyz_body[..., :-24, :], xyz_body[..., -24:, :]).argmin(-1)]
         joint_slots = self.joint_slots.expand(*surface_slots.shape[:2], -1, -1)
@@ -378,10 +388,62 @@ class RadarRDAngleModel(nn.Module):
         candidates = origin.unsqueeze(-2) + radius[..., None, None] * directions
         return candidates, weights, cand_valid
 
+    def _part_probabilities(self, features, azimuth_logits, mask, origin, radius, joints, temperature=1.):
+        """Integrate the full angle grid, evaluating conditional logits only over body rays.
+
+        Every other ray is exactly the unmatched region. Its probability is recovered
+        as one minus body mass, so neither angular tails nor empty parts disappear.
+        """
+        from .rd_angle_parts import _MATCH_RADIUS_M
+
+        az_grid, el_grid = self.angle_valid.nonzero(as_tuple=True)
+        directions = self._grid_direction(az_grid, el_grid)
+        frame_shape = mask.shape[:-1]
+        origins = origin.expand(*mask.shape, 3).reshape(-1, mask.shape[-1], 3)
+        frames = zip(features.flatten(0, 1), azimuth_logits.flatten(0, 1), mask.flatten(0, 1),
+                     radius.flatten(0, 1), origins, joints.flatten(0, 1))
+        result = []
+        for feat, az_logits, valid, ranges, radar, skeleton in frames:
+            indices = valid.nonzero(as_tuple=True)[0]
+            frame = az_logits.sum(-1, keepdim=True).expand(-1, len(PART_NAMES)) * 0.
+            if not len(indices):
+                result.append(frame)
+                continue
+            with torch.no_grad():
+                unique_r, inverse = ranges[indices].unique(return_inverse=True)
+                points = radar[0] + unique_r[:, None, None] * directions[None]
+                low = skeleton.amin(0) - _MATCH_RADIUS_M
+                high = skeleton.amax(0) + _MATCH_RADIUS_M
+                inside = ((points >= low) & (points <= high)).all(-1)
+                range_id, ray_id = inside.nonzero(as_tuple=True)
+                labels = torch.full((len(unique_r), ANGLE_BINS, ANGLE_BINS), len(PART_NAMES) - 1,
+                                    device=feat.device, dtype=torch.long)
+                # Geometry is shared by all Doppler cells at the same range.
+                for start in range(0, len(ray_id), 32768):
+                    block = slice(start, start + 32768)
+                    label = part_membership(points[range_id[block], ray_id[block]][None], skeleton[None]).argmax(-1)[0]
+                    labels[range_id[block], az_grid[ray_id[block]], el_grid[ray_id[block]]] = label
+                body_az = (labels != len(PART_NAMES) - 1).any(-1)
+                query_id, az_id = body_az[inverse].nonzero(as_tuple=True)
+            body = az_logits[indices].sum(-1, keepdim=True).expand(-1, len(PART_NAMES) - 1) * 0.
+            az_probs = (az_logits[indices] / temperature).softmax(-1)
+            for start in range(0, len(query_id), 1024):
+                block = slice(start, start + 1024)
+                q, a = query_id[block], az_id[block]
+                elev = (self._elevation_logits(feat[indices[q]], a) / temperature).softmax(-1)
+                joint = elev * az_probs[q, a, None]
+                part = joint.new_zeros((len(q), len(PART_NAMES))).scatter_add_(1, labels[inverse[q], a], joint)
+                body = body.index_add(0, q, part[:, :-1])
+            complete = torch.cat((body, (1. - body.sum(-1, keepdim=True)).clamp_min(0.)), dim=-1)
+            result.append(frame.index_copy(0, indices, complete))
+        return torch.stack(result).reshape(*frame_shape, mask.shape[-1], len(PART_NAMES))
+
     def _discrete_angles(self, features, mask, origin, radius, velocity, r_bin, v_bin, target_xyz, target_mask,
                          sample_angles, generator, angle_temperature=1.0, return_angle_candidates=False,
-                         gt_ids=None, gt_xyz=None):
-        if not isfinite(angle_temperature) or angle_temperature <= 0:
+                         gt_ids=None, gt_xyz=None, part_joints=None, return_part_probabilities=False,
+                         part_balanced_ce=False, part_angle_temperature=1.):
+        if (not isfinite(angle_temperature) or angle_temperature <= 0
+                or not isfinite(part_angle_temperature) or part_angle_temperature <= 0):
             raise ValueError('angle_temperature must be finite and positive')
         azimuth_logits = self.azimuth_head(features).float()
         if target_xyz is not None:
@@ -391,10 +453,15 @@ class RadarRDAngleModel(nn.Module):
                 raise ValueError('Measured direction falls outside the radar angle grid')
             elevation_logits = self._elevation_logits(features, azimuth)
             count = target_mask.sum().clamp_min(1)
-            azimuth_ce = F.cross_entropy(azimuth_logits.flatten(0, -2),
-                                         azimuth.masked_fill(~target_mask, -100).flatten(), reduction='sum') / count
-            elevation_ce = F.cross_entropy(elevation_logits.flatten(0, -2),
-                                           elevation.masked_fill(~target_mask, -100).flatten(), reduction='sum') / count
+            az_errors = F.cross_entropy(azimuth_logits.flatten(0, -2),
+                                       azimuth.masked_fill(~target_mask, -100).flatten(), reduction='none').reshape_as(mask)
+            el_errors = F.cross_entropy(elevation_logits.flatten(0, -2),
+                                       elevation.masked_fill(~target_mask, -100).flatten(), reduction='none').reshape_as(mask)
+            azimuth_ce, elevation_ce = az_errors.sum() / count, el_errors.sum() / count
+            if part_balanced_ce:
+                labels = part_membership(target_xyz, part_joints).argmax(-1)
+                azimuth_ce = balanced_part_mean(az_errors, target_mask, labels)
+                elevation_ce = balanced_part_mean(el_errors, target_mask, labels)
             result = dict(mask=mask, losses=dict(loss=azimuth_ce + elevation_ce, azimuth_ce=azimuth_ce,
                                                 elevation_ce=elevation_ce))
             if return_angle_candidates:
@@ -402,6 +469,9 @@ class RadarRDAngleModel(nn.Module):
                  result['angle_candidate_mask']) = self._angle_candidates(
                     features, azimuth_logits, origin, radius, mask, r_bin, v_bin,
                     gt_ids=gt_ids, gt_xyz=gt_xyz)
+            if return_part_probabilities:
+                result['part_probabilities'] = self._part_probabilities(
+                    features, azimuth_logits, mask, origin, radius, part_joints, part_angle_temperature)
             return result
 
         if sample_angles:

@@ -15,11 +15,11 @@ from tqdm import tqdm
 from .data_v5 import collate_clips
 from .evaluate_v5 import cohort_indices, summarize, to_device
 from .evaluate_vqvae2 import PROTOCOL as CODEC_PROTOCOL, codec_dataset
-from .fmcw import SLOW, VELOCITY_STEP
+from .fmcw import RANGE_STEP, SLOW, VELOCITY_STEP
 from .latent_flow import LatentFlow, PairedClips, _file_hash, source_conditions
 from .metrics import evaluate_cloud_pair
 from .prepare import _outside_source
-from .rd_init import PairedRDClips, RD_DOPPLER_BINS, RD_ZERO_DOPPLER, backproject_gt_rd
+from .rd_init import PairedRDClips, RD_DOPPLER_BINS, RD_RANGE_BINS, RD_ZERO_DOPPLER, backproject_gt_rd
 from .sampling import FullEpochBatchSampler
 from .train import (_atomic_torch_save, _restore_rng, _rng_snapshot, _write_json_line,
                     cache_manifest, load_checkpoint_file, resolve_device, seed_everything)
@@ -99,7 +99,7 @@ def losses(codec, flow, batch, joint_steps):
 def _rd_projection_metrics(points, velocity, gt, radar):
     generated = backproject_gt_rd(torch.cat((points, velocity[:, None]), dim=-1).numpy(), radar)['cells']
     measured = np.flatnonzero(gt.numpy().reshape(-1) > 0)
-    return _rd_cell_metrics(generated, measured)
+    return _rd_cell_metrics(generated, measured) | _rd_range_row_metrics(points, measured, radar)
 
 
 def _rd_cell_metrics(generated, measured):
@@ -115,6 +115,41 @@ def _rd_cell_metrics(generated, measured):
         tv = float(.5 * np.abs(g / len(generated) - r / len(measured)).sum())
     return dict(rd_exact_f1=2. * len(intersection) / total if total else None,
                 rd_fast_recall=fast_hits / fast_count if fast_count else None, rd_doppler_mass_tv=tv)
+
+
+def _rd_range_row_metrics(points, measured_cells, radar):
+    """Range-row agreement per point, independent of any velocity.
+
+    Reading a Doppler bin from the RD map for a generated point only needs its range row,
+    so the +-1 recall is the coverage upper bound of a post-hoc RD Doppler assignment.
+    Out-of-grid points are counted as misses rather than dropped.
+    """
+    measured = np.asarray(measured_cells, dtype=np.int64) // RD_DOPPLER_BINS
+    measured_rows = np.zeros(RD_RANGE_BINS, dtype=bool)
+    if len(measured):
+        measured_rows[np.unique(measured)] = True
+    result = dict(rd_range_row_recall_0=None, rd_range_row_recall_1=None, rd_range_row_measured_recall_1=None)
+    if not measured_rows.any():
+        return result
+    generated_rows = np.zeros(RD_RANGE_BINS, dtype=bool)
+    if len(points):
+        delta = points.detach().double().numpy() - np.asarray(radar, dtype=np.float64).reshape(3)
+        rows = np.rint(np.linalg.norm(delta, axis=-1) / RANGE_STEP).astype(np.int64)
+        in_grid = (rows >= 0) & (rows < RD_RANGE_BINS)
+        safe = np.clip(rows, 0, RD_RANGE_BINS - 1)
+        result['rd_range_row_recall_0'] = float((in_grid & measured_rows[safe]).mean())
+        result['rd_range_row_recall_1'] = float((in_grid & _adjacent(measured_rows)[safe]).mean())
+        generated_rows[np.unique(rows[in_grid])] = True
+    result['rd_range_row_measured_recall_1'] = float(
+        _adjacent(generated_rows)[np.flatnonzero(measured_rows)].mean())
+    return result
+
+
+def _adjacent(rows):
+    out = rows.copy()
+    out[1:] |= rows[:-1]
+    out[:-1] |= rows[1:]
+    return out
 
 
 @torch.inference_mode()

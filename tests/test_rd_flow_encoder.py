@@ -1,3 +1,4 @@
+import pytest
 import torch
 
 from radar_diffusion.fmcw import RANGE_STEP, VELOCITY_STEP
@@ -37,4 +38,32 @@ def test_rd_projection_uses_raw_rd_cells_and_measured_high_speed_recall():
     gt = torch.zeros(128, 128)
     gt[20, 64] = gt[40, 44] = 1.
     values = _rd_projection_metrics(points, v, gt, radar)
-    assert values == {'rd_exact_f1': 1., 'rd_fast_recall': 1., 'rd_doppler_mass_tv': 0.}
+    assert values == {'rd_exact_f1': 1., 'rd_fast_recall': 1., 'rd_doppler_mass_tv': 0.,
+                      'rd_range_row_recall_0': 1., 'rd_range_row_recall_1': 1.,
+                      'rd_range_row_measured_recall_1': 1.}
+
+
+def test_range_row_recall_ignores_velocity_and_counts_out_of_grid_points_as_misses():
+    radar = [0, 0, 2.4]
+    # Range rows match measured cells but every velocity is wrong: exact-cell F1 collapses
+    # while a post-hoc RD Doppler readout could still serve most points.
+    points = torch.tensor([[0., 0., 2.4 - 20 * RANGE_STEP], [0., 0., 2.4 - 41 * RANGE_STEP],
+                           [0., 0., 2.4 - 200 * RANGE_STEP]])
+    v = torch.tensor([20 * VELOCITY_STEP, 20 * VELOCITY_STEP, 0.])
+    gt = torch.zeros(128, 128)
+    gt[20, 64] = gt[40, 44] = gt[127, 70] = 1.
+    values = _rd_projection_metrics(points, v, gt, radar)
+    assert values['rd_exact_f1'] == 0.
+    assert values['rd_range_row_recall_0'] == pytest.approx(1 / 3)
+    assert values['rd_range_row_recall_1'] == pytest.approx(2 / 3)
+    assert values['rd_range_row_measured_recall_1'] == pytest.approx(2 / 3)
+
+
+def test_range_row_metrics_handle_empty_inputs():
+    gt = torch.zeros(128, 128)
+    gt[20, 64] = 1.
+    empty = _rd_projection_metrics(torch.zeros(0, 3), torch.zeros(0), gt, [0, 0, 2.4])
+    assert empty['rd_range_row_recall_0'] is None and empty['rd_range_row_recall_1'] is None
+    assert empty['rd_range_row_measured_recall_1'] == 0.
+    blank = _rd_projection_metrics(torch.zeros(1, 3), torch.zeros(1), torch.zeros(128, 128), [0, 0, 2.4])
+    assert all(value is None for value in blank.values())

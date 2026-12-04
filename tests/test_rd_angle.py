@@ -468,7 +468,8 @@ def test_delayed_joint_unfreeze_and_cli_validation():
             _arguments(bad)
 
 
-def test_logits_curriculum_delayed_joint_train_and_eval_end_to_end(tmp_path: Path):
+@pytest.mark.parametrize('part_version', ['legacy', 'occupancy'])
+def test_logits_curriculum_delayed_joint_train_and_eval_end_to_end(tmp_path: Path, part_version):
     import json
     from radar_diffusion.evaluate_rd_angle import main as eval_angle_main
     from radar_diffusion.evaluate_rd_detector import main as eval_rd_main
@@ -544,6 +545,9 @@ def test_logits_curriculum_delayed_joint_train_and_eval_end_to_end(tmp_path: Pat
         '--lr-schedule', 'constant', '--warmup-steps', '0', '--eval-every', '2', '--save-every', '2',
         '--log-every', '1', '--threshold', '0.01',
     ]
+    if part_version == 'occupancy':
+        common.extend(['--part-loss-version', 'occupancy', '--part-pool-topk', '2',
+                       '--part-mass-weight', '1', '--part-count-weight', '.1', '--part-coverage-weight', '1'])
     assert train_angle_main([*common, '--output', str(init_dir), '--steps', '2']) == 0
 
     curr_dir = tmp_path / 'angle_curr'
@@ -591,6 +595,28 @@ def test_logits_curriculum_delayed_joint_train_and_eval_end_to_end(tmp_path: Pat
     rep = json.loads(ang_eval.read_text(encoding='utf-8'))
     assert rep['detector_finetuned'] is True
     assert 'rd_exact_f1' in rep['predicted']
+
+    migrated_dir = tmp_path / 'migrated'
+    source_state = load_checkpoint_file(curr_dir / 'last.pt')
+    source_hash = digest(curr_dir / 'last.pt')
+    assert train_angle_main([
+        *common, '--part-loss-version', 'occupancy', '--part-pool-topk', '2',
+        '--part-mass-weight', '1', '--part-count-weight', '.1', '--part-coverage-weight', '1',
+        '--resume-with-new-part-loss', str(curr_dir / 'last.pt'), '--output', str(migrated_dir),
+        '--steps', '8', '--rd-gt-only-steps', '2', '--rd-pred-end', '1.0', '--rd-pred-ramp-steps', '2',
+        '--joint-detector-lr', '1e-4', '--joint-detector-start-step', '5', '--joint-detector-warmup-steps', '1',
+        '--joint-detector-scope', 'last-block', '--milestone-validation-every', '6',
+        '--milestone-validation-fraction', '1.0', '--val-sample-angles', '--val-angle-temperature', '0.5',
+    ]) == 0
+    migrated = load_checkpoint_file(migrated_dir / 'last.pt')
+    assert migrated['step'] == source_state['step'] + 1
+    assert migrated['schedule_steps'] == source_state['schedule_steps']
+    assert migrated['loss_migration']['step'] == 7
+    assert digest(curr_dir / 'last.pt') == source_hash
+    for key, before in source_state['optimizer']['state'].items():
+        after = migrated['optimizer']['state'][key]
+        assert int(after['step']) == int(before['step']) + 1
+    assert (migrated_dir / 'best_pred_part_count_mae.pt').exists()
 
 
 def test_training_queries_avoids_gt_padding_when_all_pred_and_trims_mixed():

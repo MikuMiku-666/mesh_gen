@@ -25,6 +25,7 @@ PRIORITY_PART_WEIGHTS = dict.fromkeys(DISTAL_PARTS, 3.) | {
     'left_thigh': 1.25, 'right_thigh': 1.25,
 }
 PART_PROTOCOL = 'smpl_bone_parts_v3'
+OCCUPANCY_LOSS_PROTOCOL = 'rd_part_occupancy_poisson_v1'
 _UNMATCHED = len(PART_NAMES) - 1
 _COVERAGE_PART_WEIGHTS = tuple(PRIORITY_PART_WEIGHTS.get(name, 1.) for name in PART_NAMES)
 _PART_SOFTNESS_M = .04
@@ -33,7 +34,8 @@ _COVERAGE_BANDWIDTH_M = .10
 _COVERAGE_CANDIDATES = 24
 _COVERAGE_FRAME_BLOCK = 8
 _COUNT_METRICS = ('gt_points', 'pred_points', 'count_abs_error', 'count_bias',
-                  'gt_share', 'pred_share', 'share_abs_error')
+                  'gt_share', 'pred_share', 'share_abs_error',
+                  'empty_gt_pred_points', 'empty_gt_false_positive_rate')
 _RECALL_METRICS = ('recall_5cm', 'recall_10cm')
 _METRICS = _COUNT_METRICS + _RECALL_METRICS
 
@@ -41,6 +43,34 @@ _METRICS = _COUNT_METRICS + _RECALL_METRICS
 def world_joints(batch, xyz_scale):
     joints = batch['joint_features']
     return joints[:, :, joints.shape[2] // 2, :, :3].float() * xyz_scale + batch['center'].float().unsqueeze(-2)
+
+
+def balanced_part_mean(values, mask, labels):
+    """Average within frame/part first, keeping sparse parts in the CE objective."""
+    shape = (*values.shape[:-1], len(PART_NAMES))
+    counts = values.new_zeros(shape).scatter_add_(-1, labels, mask.to(values.dtype))
+    sums = values.new_zeros(shape).scatter_add_(-1, labels, values.masked_fill(~mask, 0.))
+    return (sums / counts.clamp_min(1.)).sum() / (counts > 0).sum().clamp_min(1)
+
+
+def occupancy_losses(part_probs, existence, query_mask, residual, reference, reference_mask, joints):
+    """Count physical RD existence, including empty frames and omitted negative cells."""
+    expected = (part_probs * existence.masked_fill(~query_mask, 0.)[..., None]).sum(-2)
+    labels = part_membership(reference, joints).argmax(-1)
+    target = expected.new_zeros(expected.shape).scatter_add_(-1, labels, reference_mask.float())
+    # Poisson deviance / 2 has the same gradients as Poisson NLL and is zero at target.
+    deviance = expected - target + torch.xlogy(target, target) - target * (expected + 1e-8).log()
+    count = (deviance.sum(-1) + residual).mean() / (len(PART_NAMES) + 1)
+    present = reference_mask.any(-1)
+    pred_share = expected / expected.sum(-1, keepdim=True).clamp_min(1e-8)
+    gt_share = target / target.sum(-1, keepdim=True).clamp_min(1.)
+    mass = (.5 * (pred_share - gt_share).abs().sum(-1)).masked_fill(~present, 0.).sum() / present.sum().clamp_min(1)
+    empty = target == 0
+    return dict(part_mass=mass, part_count=count,
+                part_count_mae=(expected - target).abs().mean(),
+                part_empty_count=expected.masked_fill(~empty, 0.).sum() / empty.sum().clamp_min(1),
+                part_rd_residual=residual.mean(),
+                part_expected_count=expected.sum(-1).mean())
 
 
 @torch.no_grad()
@@ -143,7 +173,9 @@ class BodyPartCoverage:
         pred_share, gt_share = pred / max(1, len(generated)), gt / max(1, len(reference))
         has_gt = gt > 0
         has_gt[_UNMATCHED] = False
-        count_rows = (gt, pred, abs(pred - gt), pred - gt, gt_share, pred_share, abs(pred_share - gt_share))
+        empty = gt == 0
+        count_rows = (gt, pred, abs(pred - gt), pred - gt, gt_share, pred_share, abs(pred_share - gt_share),
+                      pred * empty, (pred > 0) * empty)
         recall_rows = np.asarray(hits) / np.maximum(gt, 1) * has_gt
         shape = (len(_METRICS), len(PART_NAMES))
         if sequence not in self.rows:
@@ -151,7 +183,8 @@ class BodyPartCoverage:
         total, counts = self.rows[sequence]
         total[:len(_COUNT_METRICS)] += count_rows
         total[len(_COUNT_METRICS):] += recall_rows
-        counts[:len(_COUNT_METRICS)] += 1
+        counts[:len(_COUNT_METRICS) - 2] += 1
+        counts[len(_COUNT_METRICS) - 2:len(_COUNT_METRICS)] += empty
         counts[len(_COUNT_METRICS):] += has_gt
 
     def report(self):
@@ -166,7 +199,10 @@ class BodyPartCoverage:
         distal = [recall[name] for name in DISTAL_PARTS if recall[name] is not None]
         priority = [(recall[name], weight) for name, weight in PRIORITY_PART_WEIGHTS.items()
                     if recall[name] is not None]
+        count_mae = [row['sequence_macro']['count_abs_error']['mean'] for name, row in per_part.items()
+                     if name != 'unmatched' and row['sequence_macro']['count_abs_error']['mean'] is not None]
         return dict(protocol=PART_PROTOCOL, per_part=per_part,
+                    part_count_mae=sum(count_mae) / len(count_mae) if count_mae else None,
                     distal_recall_10cm=sum(distal) / len(distal) if distal else None,
                     distal_parts_with_gt=len(distal),
                     priority_part_weights=PRIORITY_PART_WEIGHTS,
