@@ -110,7 +110,8 @@ def evaluate(model, detector, loader, device, threshold, seed, *, samples=1, end
             if body_parts is not None:
                 joints = world_joints(batch, model.config.xyz_scale)
                 ref_parts = part_membership(batch['gt_xyzv'][..., :3], joints).argmax(-1).cpu()
-                arm_flags = arm_consistency_flags(batch['gt_xyzv'][..., :3], gt_mask, joints)[0].cpu()
+                arm_flags = arm_consistency_flags(
+                    batch['gt_xyzv'][..., :3], batch['gt_ids'] < RD_TOTAL_CELLS, joints)[0].cpu()
             for _ in range(samples):
                 decoded = model(batch, features, batch['gt_ids'], **decode)
                 distances = (decoded['xyz'].cpu() - raw['gt_xyzv'][..., :3]).norm(dim=-1)
