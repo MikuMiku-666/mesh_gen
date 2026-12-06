@@ -347,10 +347,14 @@ class RadarRDAngleModel(nn.Module):
         target_azimuth = azimuth_logits.new_zeros((*mask.shape, ANGLE_BINS))
         target_azimuth.scatter_add_(-1, gt_azimuth.unsqueeze(-2).expand(weight.shape), weight)
         # Elevation is conditioned on azimuth, so condition on the dominant azimuth of the mixture.
-        elevation_logits = self._elevation_logits(features, target_azimuth.argmax(-1))
+        dominant = target_azimuth.argmax(-1)
+        elevation_logits = self._elevation_logits(features, dominant)
         target_elevation = elevation_logits.new_zeros((*mask.shape, ANGLE_BINS))
         target_elevation.scatter_add_(-1, gt_elevation.unsqueeze(-2).expand(weight.shape), weight)
-        return target_azimuth / scale, target_elevation / scale, elevation_logits, usable
+        # The elevation head masks bins that are invalid for the conditioning azimuth.
+        target_elevation = target_elevation * self.angle_valid[dominant]
+        target_elevation = target_elevation / target_elevation.sum(-1, keepdim=True).clamp_min(1e-8)
+        return target_azimuth / scale, target_elevation, elevation_logits, usable
 
     def _grid_direction(self, azimuth, elevation):
         return torch.stack((self.angle_sine[azimuth], self.angle_sine[elevation],
@@ -508,8 +512,8 @@ class RadarRDAngleModel(nn.Module):
                     unmatched_soft_sigma, unmatched_soft_min_mass)
                 if soft is not None:
                     target_azimuth, target_elevation, soft_elevation_logits, usable = soft
-                    log_azimuth = azimuth_logits.log_softmax(-1)
-                    log_elevation = soft_elevation_logits.log_softmax(-1)
+                    log_azimuth = azimuth_logits.log_softmax(-1).clamp_min(-1e4)
+                    log_elevation = soft_elevation_logits.log_softmax(-1).clamp_min(-1e4)
                     soft_azimuth = -torch.where(target_azimuth > 0, target_azimuth * log_azimuth,
                                                 torch.zeros_like(target_azimuth)).sum(-1)
                     soft_elevation = -torch.where(target_elevation > 0, target_elevation * log_elevation,

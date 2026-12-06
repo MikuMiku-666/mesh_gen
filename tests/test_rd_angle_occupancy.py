@@ -177,6 +177,28 @@ def test_unmatched_soft_targets_supervise_cells_without_a_one_to_one_target():
     assert 'unmatched_soft_az_ce' not in far['losses']
 
 
+def test_unmatched_soft_targets_stay_finite_for_bins_invalid_under_the_conditioning_azimuth():
+    torch.manual_seed(3)
+    model = RadarRDAngleModel(RDAngleConfig(8, 4, 1., width=16, mode='logits'))
+    batch, detector, _ = _angle_batch()
+    cell = 30 * RD_DOPPLER_BINS
+    ids = torch.tensor([[[cell + 10, cell + 11], [cell + 10, cell + 11]]])
+    batch['gt_ids'] = torch.tensor([[[cell + 11, cell + 13], [cell + 11, cell + 13]]])
+    origin = batch['radar_origin'][0]
+    # (azimuth 40, elevation 10) dominates; (azimuth 10, elevation 55) is valid on its own but
+    # invalid once the elevation head is conditioned on azimuth 40.
+    near = origin + 1.5 * torch.tensor([.643, .174, -.746])
+    far = origin + 1.5 * torch.tensor([.174, .819, -.547])
+    gt = torch.stack((near, far))[None, None].expand(1, 2, 2, 3).contiguous()
+    batch['gt_xyzv'] = torch.cat((gt, torch.zeros(1, 2, 2, 1)), -1)
+    target_mask = torch.tensor([[[True, False], [True, False]]])
+    out = model(batch, detector, ids, target_xyz=gt[:, :, :1].expand(-1, -1, 2, -1), target_mask=target_mask,
+                unmatched_soft_weight=.5)
+    assert out['unmatched_soft_cells'] == 2
+    assert torch.isfinite(out['losses']['unmatched_soft_el_ce'])
+    assert torch.isfinite(out['losses']['loss'])
+
+
 def test_empty_gt_metrics_count_false_positives_conditionally():
     report = BodyPartCoverage()
     torso = PART_NAMES.index('torso')
