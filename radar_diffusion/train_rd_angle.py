@@ -69,6 +69,13 @@ def _arguments(argv):
     p.add_argument('--part-pool-topk', type=int, default=32,
                    help='Extra pre-threshold RD queries in addition to all GT and selected detector cells')
     p.add_argument('--part-coverage-weight', type=float, default=0., help='Weight for region-balanced measured XYZ coverage')
+    p.add_argument('--unmatched-soft-weight', type=float, default=0.,
+                   help='Weight for soft angle targets on query cells without a one-to-one GT target')
+    p.add_argument('--unmatched-soft-sigma', type=float, nargs=2, default=(1.5, 1.5),
+                   metavar=('RANGE_CELLS', 'DOPPLER_CELLS'),
+                   help='Range/Doppler kernel widths in RD cells for the unmatched soft targets')
+    p.add_argument('--unmatched-soft-min-mass', type=float, default=.05,
+                   help='Minimum kernel mass before a cell receives a soft target')
     p.add_argument('--report-body-parts', action='store_true', help='Include per-part metrics on validation')
     defaults = dict(batch_size=8, width=128, heads=4, seed=1234, validation_seed=20261116,
                     validation_clips=128, eval_every=1000, save_every=1000, log_every=50,
@@ -414,7 +421,10 @@ def main(argv=None):
                             return_part_probabilities=occupancy, context_mask=context_mask,
                             part_balanced_ce=occupancy,
                             part_angle_temperature=args.val_angle_temperature if args.val_sample_angles else 1.,
-                            part_frame_mask=part_frame_mask)
+                            part_frame_mask=part_frame_mask,
+                            unmatched_soft_weight=args.unmatched_soft_weight,
+                            unmatched_soft_sigma=tuple(args.unmatched_soft_sigma),
+                            unmatched_soft_min_mass=args.unmatched_soft_min_mass)
                 losses = out['losses']
                 if use_part_loss:
                     if occupancy:

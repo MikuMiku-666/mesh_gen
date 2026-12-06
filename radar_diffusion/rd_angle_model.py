@@ -192,7 +192,8 @@ class RadarRDAngleModel(nn.Module):
                 beta=0., free_bits=.15, generator=None, body_generator=None, cell_generator=None,
                 sample_angles=False, angle_temperature=1.0, return_angle_candidates=False,
                 return_part_probabilities=False, context_mask=None, part_balanced_ce=False,
-                part_angle_temperature=1., part_frame_mask=None):
+                part_angle_temperature=1., part_frame_mask=None, unmatched_soft_weight=0.,
+                unmatched_soft_sigma=(1.5, 1.5), unmatched_soft_min_mass=.05):
         c = self.config
         if return_angle_candidates and (c.mode != 'logits' or target_xyz is None):
             raise ValueError('Angle candidates require logits training with direction labels')
@@ -252,7 +253,10 @@ class RadarRDAngleModel(nn.Module):
                                          return_part_probabilities=return_part_probabilities,
                                          part_balanced_ce=part_balanced_ce,
                                          part_angle_temperature=part_angle_temperature,
-                                         part_frame_mask=part_frame_mask)
+                                         part_frame_mask=part_frame_mask,
+                                         unmatched_soft_weight=unmatched_soft_weight,
+                                         unmatched_soft_sigma=unmatched_soft_sigma,
+                                         unmatched_soft_min_mass=unmatched_soft_min_mass)
 
         surface_slots = self.joint_slots[torch.cdist(xyz_body[..., :-24, :], xyz_body[..., -24:, :]).argmin(-1)]
         joint_slots = self.joint_slots.expand(*surface_slots.shape[:2], -1, -1)
@@ -316,6 +320,37 @@ class RadarRDAngleModel(nn.Module):
     def _elevation_logits(self, features, azimuth):
         logits = self.elevation_head(features + self.azimuth_embedding(azimuth)).float()
         return logits.masked_fill(~self.angle_valid[azimuth], -torch.inf)
+
+    def _unmatched_soft_targets(self, azimuth_logits, features, mask, target_mask, r_bin, v_bin,
+                                origin, gt_ids, gt_xyz, sigma, min_mass):
+        """Soft angle targets for query cells that received no one-to-one GT target.
+
+        Weights every GT point by its range/Doppler distance to the query cell, so a cell that
+        missed its exact match still learns where the nearby measured returns actually are.
+        """
+        usable = mask & ~target_mask
+        if gt_ids is None or gt_xyz is None or not bool(usable.any()):
+            return None
+        gt_valid = gt_ids < RD_TOTAL_CELLS
+        gt_azimuth, gt_elevation, gt_angle_valid, _ = self._xyz_to_angle_bins(gt_xyz, origin)
+        gt_row = (gt_ids // RD_DOPPLER_BINS).masked_fill(~gt_valid, 0)
+        gt_col = (gt_ids % RD_DOPPLER_BINS).masked_fill(~gt_valid, 0)
+        delta_r = (r_bin.unsqueeze(-1) - gt_row.unsqueeze(-2)) / sigma[0]
+        delta_v = (v_bin.unsqueeze(-1) - gt_col.unsqueeze(-2)) / sigma[1]
+        weight = torch.exp(-.5 * (delta_r.square() + delta_v.square()))
+        weight = weight.masked_fill(~(gt_valid & gt_angle_valid).unsqueeze(-2), 0.)
+        mass = weight.sum(-1)
+        usable = usable & (mass > min_mass)
+        if not bool(usable.any()):
+            return None
+        scale = mass.clamp_min(1e-8).unsqueeze(-1)
+        target_azimuth = azimuth_logits.new_zeros((*mask.shape, ANGLE_BINS))
+        target_azimuth.scatter_add_(-1, gt_azimuth.unsqueeze(-2).expand(weight.shape), weight)
+        # Elevation is conditioned on azimuth, so condition on the dominant azimuth of the mixture.
+        elevation_logits = self._elevation_logits(features, target_azimuth.argmax(-1))
+        target_elevation = elevation_logits.new_zeros((*mask.shape, ANGLE_BINS))
+        target_elevation.scatter_add_(-1, gt_elevation.unsqueeze(-2).expand(weight.shape), weight)
+        return target_azimuth / scale, target_elevation / scale, elevation_logits, usable
 
     def _grid_direction(self, azimuth, elevation):
         return torch.stack((self.angle_sine[azimuth], self.angle_sine[elevation],
@@ -442,7 +477,9 @@ class RadarRDAngleModel(nn.Module):
     def _discrete_angles(self, features, mask, origin, radius, velocity, r_bin, v_bin, target_xyz, target_mask,
                          sample_angles, generator, angle_temperature=1.0, return_angle_candidates=False,
                          gt_ids=None, gt_xyz=None, part_joints=None, return_part_probabilities=False,
-                         part_balanced_ce=False, part_angle_temperature=1., part_frame_mask=None):
+                         part_balanced_ce=False, part_angle_temperature=1., part_frame_mask=None,
+                         unmatched_soft_weight=0., unmatched_soft_sigma=(1.5, 1.5),
+                         unmatched_soft_min_mass=.05):
         if (not isfinite(angle_temperature) or angle_temperature <= 0
                 or not isfinite(part_angle_temperature) or part_angle_temperature <= 0):
             raise ValueError('angle_temperature must be finite and positive')
@@ -465,6 +502,25 @@ class RadarRDAngleModel(nn.Module):
                 elevation_ce = balanced_part_mean(el_errors, target_mask, labels, part_frame_mask)
             result = dict(mask=mask, losses=dict(loss=azimuth_ce + elevation_ce, azimuth_ce=azimuth_ce,
                                                 elevation_ce=elevation_ce))
+            if unmatched_soft_weight > 0:
+                soft = self._unmatched_soft_targets(
+                    azimuth_logits, features, mask, target_mask, r_bin, v_bin, origin, gt_ids, gt_xyz,
+                    unmatched_soft_sigma, unmatched_soft_min_mass)
+                if soft is not None:
+                    target_azimuth, target_elevation, soft_elevation_logits, usable = soft
+                    log_azimuth = azimuth_logits.log_softmax(-1)
+                    log_elevation = soft_elevation_logits.log_softmax(-1)
+                    soft_azimuth = -torch.where(target_azimuth > 0, target_azimuth * log_azimuth,
+                                                torch.zeros_like(target_azimuth)).sum(-1)
+                    soft_elevation = -torch.where(target_elevation > 0, target_elevation * log_elevation,
+                                                  torch.zeros_like(target_elevation)).sum(-1)
+                    azimuth_soft = soft_azimuth[usable].mean()
+                    elevation_soft = soft_elevation[usable].mean()
+                    result['losses']['unmatched_soft_az_ce'] = azimuth_soft
+                    result['losses']['unmatched_soft_el_ce'] = elevation_soft
+                    result['losses']['loss'] = (result['losses']['loss']
+                                                + unmatched_soft_weight * (azimuth_soft + elevation_soft))
+                    result['unmatched_soft_cells'] = int(usable.sum())
             if return_angle_candidates:
                 (result['angle_candidates'], result['angle_weights'],
                  result['angle_candidate_mask']) = self._angle_candidates(

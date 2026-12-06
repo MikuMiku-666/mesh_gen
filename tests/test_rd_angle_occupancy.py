@@ -152,6 +152,31 @@ def test_resume_rejects_a_checkpoint_trained_without_the_arm_gate():
     _check_resume_identity(saved, identity, True)
 
 
+def test_unmatched_soft_targets_supervise_cells_without_a_one_to_one_target():
+    torch.manual_seed(3)
+    model = RadarRDAngleModel(RDAngleConfig(8, 4, 1., width=16, mode='logits'))
+    batch, detector, _ = _angle_batch()
+    cell = 30 * RD_DOPPLER_BINS
+    ids = torch.tensor([[[cell + 10, cell + 12], [cell + 10, cell + 12]]])
+    batch['gt_ids'] = torch.tensor([[[cell + 11], [cell + 11]]])
+    point = torch.tensor([.1, .05, 1.]).expand(1, 2, 1, 3)
+    batch['gt_xyzv'] = torch.cat((point, torch.zeros(1, 2, 1, 1)), -1)
+    target_mask = torch.tensor([[[True, False], [True, False]]])
+    plain = model(batch, detector, ids, target_xyz=point.expand(-1, -1, 2, -1), target_mask=target_mask)
+    soft = model(batch, detector, ids, target_xyz=point.expand(-1, -1, 2, -1), target_mask=target_mask,
+                 unmatched_soft_weight=.5)
+    assert 'unmatched_soft_az_ce' not in plain['losses']
+    assert soft['unmatched_soft_cells'] == 2
+    assert soft['losses']['unmatched_soft_az_ce'] > 0 and soft['losses']['unmatched_soft_el_ce'] > 0
+    assert torch.isfinite(soft['losses']['loss']) and soft['losses']['loss'] > plain['losses']['loss']
+    soft['losses']['loss'].backward()
+    assert all(torch.isfinite(p.grad).all() for p in model.azimuth_head.parameters() if p.grad is not None)
+    # A cell far from every measured return keeps no soft target.
+    far = model(batch, detector, ids, target_xyz=point.expand(-1, -1, 2, -1), target_mask=target_mask,
+                unmatched_soft_weight=.5, unmatched_soft_min_mass=2.)
+    assert 'unmatched_soft_az_ce' not in far['losses']
+
+
 def test_empty_gt_metrics_count_false_positives_conditionally():
     report = BodyPartCoverage()
     torso = PART_NAMES.index('torso')
