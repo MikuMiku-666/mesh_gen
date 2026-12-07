@@ -13,6 +13,7 @@ from .data_v5 import collate_clips
 from .evaluate_v5 import cohort_indices
 from .evaluate_vqvae2 import PROTOCOL as CODEC_PROTOCOL, codec_dataset
 from .latent_flow import LatentFlow, PairedClips, _file_hash
+from .offbody_speed import add_offbody_arguments, optional_offbody_report
 from .prepare import _json_write, _outside_source
 from .rd_init import PairedRDClips
 from .train import cache_manifest, load_checkpoint_file, resolve_device
@@ -40,6 +41,7 @@ def main(argv=None):
                         help='Compare original XYZ with radar-grid projection on the same samples')
     parser.add_argument('--occupancy-bank', type=Path,
                         help='Add a grid occupancy comparison using motifs fitted on the current training split')
+    add_offbody_arguments(parser)
     args = parser.parse_args(argv)
     if args.fraction is None:
         args.fraction = 1. if args.split == 'test' else .5
@@ -86,6 +88,9 @@ def main(argv=None):
                           stride=config.clip_frames, preload=True, memory_sequences=8)
     detector = None
     options = {}
+    offbody = optional_offbody_report(args, clips.base)
+    if offbody is not None:
+        options['offbody_report'] = offbody
     comparison = None
     grid_comparison = None
     if args.compare_sampling_grid:
@@ -143,6 +148,8 @@ def main(argv=None):
         report['sampling_grid_comparison'] = grid_comparison.report()
         if args.occupancy_bank is not None:
             report['sampling_grid_comparison']['occupancy_bank_sha256'] = _file_hash(args.occupancy_bank)
+    if offbody is not None:
+        report['fast_offbody_clusters'] = offbody.report()
     _json_write(args.output, report)
     return 0
 

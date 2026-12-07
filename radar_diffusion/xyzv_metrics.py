@@ -5,8 +5,19 @@ import numpy as np
 from scipy.spatial import cKDTree
 from scipy.stats import wasserstein_distance
 
+from .fmcw import VELOCITY_STEP
+
 
 VELOCITY_EDGES_MPS = np.array([-2., -1., -.5, -.2, .2, .5, 1., 2.])
+
+
+def joint_velocity_hits(nearby, reference_velocity, generated_velocity):
+    """GT points with a spatial neighbor of the same sign within one Doppler bin."""
+    reference = np.asarray(reference_velocity)[:, None]
+    generated = np.asarray(generated_velocity)[None, :]
+    close_velocity = np.abs(reference - generated) <= VELOCITY_STEP + 1e-6
+    same_sign = np.sign(reference) == np.sign(generated)
+    return (nearby & close_velocity & same_sign).any(axis=1)
 
 
 def mass_tv(a, b):

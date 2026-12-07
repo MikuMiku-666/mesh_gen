@@ -11,7 +11,7 @@ from .evaluate_v5 import summarize
 from .fmcw import RANGE_STEP, VELOCITY_STEP
 from .rd_init import RD_DOPPLER_BINS, RD_RANGE_BINS, RD_ZERO_DOPPLER, backproject_gt_rd
 from .train_latent_flow import _rd_cell_metrics
-from .xyzv_metrics import evaluate_xyzv_pair
+from .xyzv_metrics import evaluate_xyzv_pair, joint_velocity_hits
 
 
 @dataclass(frozen=True)
@@ -188,11 +188,10 @@ def _paired_velocity_metrics(distance, velocity, reference_v):
             metrics[f'{prefix}paired_velocity_sign_accuracy'] = float(same_sign[selected].mean())
             metrics[f'{prefix}paired_velocity_within_1_bin'] = float((error[selected] <= one_bin).mean())
     if fast.any():
-        fast_ref = reference_v[fast, None]
         nearby = within[fast]
-        hit = nearby & valid & (np.sign(fast_ref) == np.sign(velocity)) & (np.abs(fast_ref - velocity) <= one_bin)
-        metrics.update(fast_joint_hits=int(hit.any(axis=1).sum()), fast_xyz_hits=int(nearby.any(axis=1).sum()),
-                       fast_joint_recall_5cm=float(hit.any(axis=1).mean()),
+        hit = joint_velocity_hits(nearby, reference_v[fast], velocity)
+        metrics.update(fast_joint_hits=int(hit.sum()), fast_xyz_hits=int(nearby.any(axis=1).sum()),
+                       fast_joint_recall_5cm=float(hit.mean()),
                        fast_gt_xyz_coverage_5cm=float(nearby.any(axis=1).mean()))
     return metrics
 

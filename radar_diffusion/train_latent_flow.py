@@ -154,7 +154,7 @@ def _adjacent(rows):
 
 @torch.inference_mode()
 def validate(codec, flow, loader, device, steps, seed, position, *, sequences=None, detector=None,
-             rd_velocity_comparison=None, sampling_grid_comparison=None):
+             rd_velocity_comparison=None, sampling_grid_comparison=None, offbody_report=None):
     if rd_velocity_comparison is not None and detector is None:
         raise ValueError('Doppler assignment comparison requires a Stage 1 RD detector')
     flow.eval()
@@ -194,6 +194,9 @@ def validate(codec, flow, loader, device, steps, seed, position, *, sequences=No
                 canonical = raw['points'][b, f, ref_mask] * scale + center
                 anchors = raw['surface_features'][b, f, :, :3] * scale + center
                 v, ref_v = velocity[b, f, valid], raw['velocity'][b, f, ref_mask]
+                if offbody_report is not None:
+                    offbody_frame = offbody_report.prepare_frame(seq, int(raw['frame_index'][b, f]), radar_position)
+                    offbody_report.add_prediction(offbody_frame, points.numpy(), v.numpy())
                 metrics = evaluate_xyzv_pair(points, v, canonical, ref_v, anchors, radar_position, include_groups=False)
                 geo = evaluate_cloud_pair(points, reference, radar_position)
                 metrics.update({k: geo[k] for k in ('f1_5cm', 'f1_10cm', 'chamfer_m', 'voxel_mass_tv_10cm')})

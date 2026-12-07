@@ -71,6 +71,26 @@ python tools/set_level_check.py --report runs/validation/eval_v4_set_level_v2/v4
 
 优先对照序列宏 F1、Chamfer 及其尾部、点数误差，以及 5/10/20cm GT 质量差异，再用参考带和集合指标定位原因。对照表只能说明该批固定验证条件上的差异。正式结论仍用留出测试或下游任务验证。
 
+## 高速离体簇诊断
+
+RD Angle 和 XYZV Flow 的离线评测可加 `--offbody-smpl-model assets/smpl/SMPL_NEUTRAL.pkl`，在报告的 `fast_offbody_clusters` 中输出全局和按动作的结果。评测读取所选帧的原始实测 XYZV，排除全零占位行。生成与 GT 共用对应帧的 SMPL 网格和雷达原点。SMPL 标注从训练缓存的 `source_root` 读取，可用 `--offbody-smpl-root` 指定迁移后的路径。标注文件须与缓存记录的 SHA256 一致。
+
+- **簇出现率和分布**。对 `|v|≥2 m/s`、距最近网格顶点超过 25 cm 的点，以 12 cm 为连接距离构建空间连通分量，至少 5 点才计为一簇。分别报告 GT 和生成侧的出现帧率、每簇点数、簇点占全部高速点的比例，以及斜距、有符号径向速度的直方图和 W1。空帧参与出现率统计。
+- **高速联合召回**。分别统计离体高速点、离体高速簇的成员点，以及距网格顶点不超过 25 cm 且距手臂骨段不超过 15 cm 的近臂高速点。对各组 GT 点，在生成点中查找同一个候选，要求空间距离不超过 5 cm、速度同号且误差不超过一个 Doppler 格。空间覆盖单独报告，无该组 GT 时召回为 null。
+- **对照口径**。GT 的分布统计每个序列帧记录一次，生成分布和联合召回按每次采样统计。比较候选时核对 `condition_ids_sha256`，并使用一致的采样预算。该诊断描述几何离体及其生成表现，真实离体回波继续参与完整 GT 的评测。
+
+RD Angle 离线运行示例，环境变量 `ANGLE_CKPT`、`DETECTOR_CKPT` 分别指向 Stage 2 权重及它实际配对的原始 Stage 1 权重。已有的 XYZV Flow 评测命令可加相同的模型参数启用该报告。
+
+```bash
+python3 -m radar_diffusion.evaluate_rd_angle \
+  --cache data_cache/single_person_smpl_holdout_20261129_armfix_20261205/training \
+  --rd-cache data_cache/rd_first_hit_compact_holdout_20261129 \
+  --checkpoint "$ANGLE_CKPT" --detector "$DETECTOR_CKPT" \
+  --offbody-smpl-model assets/smpl/SMPL_NEUTRAL.pkl \
+  --split val --validation-fraction 0.5 \
+  --device cuda:0 --output runs/validation/rd_angle_fast_offbody.json
+```
+
 ## 选模和旧结果
 
 自动best继续按既有固定协议的序列宏F1@10cm选择，**它只是覆盖型候选冠军，不代表整体分布最优**。整体判断必须联合位置、数量、GT参照密度和覆盖，并说明取舍；不额外奖励均匀性。本次不改写已有best，也不随意给辅助指标设置综合权重。集合级指标目前只做影子报告（shadow）：只有当它们与下游任务排序一致并经过独立验证后，才考虑进入选模。

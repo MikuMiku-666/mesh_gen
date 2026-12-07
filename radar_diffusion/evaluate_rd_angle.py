@@ -13,6 +13,7 @@ from tqdm import tqdm
 from .evaluate_rd_detector import PROTOCOL as RD_PROTOCOL
 from .evaluate_v5 import cohort_indices, to_device
 from .metrics import evaluate_cloud_pair, summarize_metric_rows
+from .offbody_speed import add_offbody_arguments, optional_offbody_report
 from .physics_condition import digest
 from .prepare import _json_write, _outside_source
 from .rd_angle_data import RD_NEIGHBOR_OFFSETS, RDAngleClips, collate_angles, pack_query_cells
@@ -80,9 +81,12 @@ def _pair_neighbors(pred, truth):
 
 @torch.inference_mode()
 def evaluate(model, detector, loader, device, threshold, seed, *, samples=1, end_to_end=False,
-             sample_angles=False, angle_temperature=1.0, report_body_parts=False):
+             sample_angles=False, angle_temperature=1.0, report_body_parts=False,
+             offbody_report=None):
     if not math.isfinite(angle_temperature) or angle_temperature <= 0:
         raise ValueError('angle_temperature must be finite and positive')
+    if offbody_report is not None and not end_to_end:
+        raise ValueError('Fast off-body diagnostics require end-to-end evaluation')
     model.eval()
     detector_was_training = detector.training
     detector.eval()
@@ -107,6 +111,12 @@ def evaluate(model, detector, loader, device, threshold, seed, *, samples=1, end
             origins = raw['radar_origin'][:, None, None, :]
             gt_direction = torch.nn.functional.normalize(raw['gt_xyzv'][..., :3] - origins, dim=-1)
             gt_xy_deg = gt_direction[..., :2].clamp(-1., 1.).asin().rad2deg()
+            if offbody_report is not None:
+                offbody_frames = {
+                    (b, f): offbody_report.prepare_frame(
+                        raw['sequence'][b], int(raw['frame_index'][b, f]), raw['radar_origin'][b].numpy())
+                    for b, f in np.ndindex(gt_mask.shape[:2])
+                }
             if body_parts is not None:
                 joints = world_joints(batch, model.config.xyz_scale)
                 ref_parts = part_membership(batch['gt_xyzv'][..., :3], joints).argmax(-1).cpu()
@@ -134,6 +144,8 @@ def evaluate(model, detector, loader, device, threshold, seed, *, samples=1, end
                     real = raw['gt_xyzv'][b, f, gt_mask[b, f]]
                     generated = xyz[b, f, mask[b, f]]
                     vg = velocity[b, f, mask[b, f]]
+                    if offbody_report is not None:
+                        offbody_report.add_prediction(offbody_frames[b, f], generated.numpy(), vg.numpy())
                     a, c, nearby = _pair_neighbors(cells[b, f, mask[b, f]].numpy(), raw['gt_ids'][b, f, gt_mask[b, f]].numpy())
                     if len(a):
                         exact_errors.append((generated[a] - real[c, :3]).norm(dim=-1).numpy())
@@ -194,6 +206,8 @@ def evaluate(model, detector, loader, device, threshold, seed, *, samples=1, end
         if body_parts is not None:
             report['predicted']['body_parts'] = body_parts.report()
             report['predicted']['arm_gate_fraction'] = gated_frames / max(1, gated_total)
+    if offbody_report is not None:
+        report['fast_offbody_clusters'] = offbody_report.report()
     return report
 
 
@@ -221,6 +235,7 @@ def main(argv=None):
     parser.add_argument('--batch-size', type=int, default=8)
     parser.add_argument('--oracle-only', action='store_true')
     parser.add_argument('--report-body-parts', action='store_true', help='Report end-to-end counts and coverage per SMPL part')
+    add_offbody_arguments(parser)
     args = parser.parse_args(argv)
     if min(args.samples, args.batch_size) < 1 or args.max_clips < 0:
         parser.error('Invalid evaluation sizes')
@@ -232,6 +247,8 @@ def main(argv=None):
         parser.error('--angle-temperature requires --sample-angles')
     if args.oracle_only and args.report_body_parts:
         parser.error('--report-body-parts requires end-to-end evaluation')
+    if args.oracle_only and args.offbody_smpl_model is not None:
+        parser.error('--offbody-smpl-model requires end-to-end evaluation')
     for root in (args.cache, args.rd_cache):
         _outside_source(root.resolve(), args.output.resolve())
     saved = load_checkpoint_file(args.checkpoint)
@@ -259,10 +276,12 @@ def main(argv=None):
     loader = DataLoader(Subset(dataset, cohort), batch_size=args.batch_size, collate_fn=collate_angles)
     model = RadarRDAngleModel(RDAngleConfig(**identity['model'])).to(device).eval()
     model.load_state_dict(saved['model'])
+    offbody = optional_offbody_report(args, dataset.clips.base)
     report = evaluate(model, detector, loader, device, identity['threshold'], identity['validation_seed'],
                       samples=args.samples, end_to_end=not args.oracle_only,
                       sample_angles=args.sample_angles, angle_temperature=args.angle_temperature,
-                      report_body_parts=args.report_body_parts or (not args.oracle_only and 'body_parts' in identity))
+                      report_body_parts=args.report_body_parts or (not args.oracle_only and 'body_parts' in identity),
+                      offbody_report=offbody)
     report.update(split=args.split, step=saved['step'], clips=len(cohort), threshold=identity['threshold'],
                   detector_finetuned='detector_model' in saved)
     _json_write(args.output, report)
