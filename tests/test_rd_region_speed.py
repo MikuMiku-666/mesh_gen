@@ -7,7 +7,8 @@ from radar_diffusion.fmcw import VELOCITY_STEP
 from radar_diffusion.rd_angle_parts import PART_NAMES
 from radar_diffusion.rd_init import (RD_DOPPLER_BINS, RD_ZERO_DOPPLER, backproject_gt_rd,
                                      compute_vertex_velocity)
-from radar_diffusion.rd_region_speed import (RATIO_HIST_STEP, REGION_SPEED_PROTOCOL,
+from radar_diffusion.rd_region_speed import (DISTANCE_HIST_STEP_M, RATIO_HIST_STEP,
+                                             REGION_SPEED_PROTOCOL,
                                              RegionSpeedAccumulator,
                                              dominant_radial, histogram_edges, histogram_index,
                                              nearest_vertex, part_labels, point_rd_bins,
@@ -119,6 +120,15 @@ def test_accumulator_buckets_coverage_and_ratio():
     assert bucket['coverage']['central']['tol5'] == 0.0
     assert bucket['coverage']['dominant_x2']['tol0'] == 0.0
     assert bucket['ratio_gt_over_dominant']['p50'] == pytest.approx(1.0, abs=RATIO_HIST_STEP)
+    assert bucket['nearest_vertex_distance_m']['p50'] == pytest.approx(0.01, abs=DISTANCE_HIST_STEP_M)
+    assert bucket['over_15cm'] == 0.0
+    assert bucket['over_30cm'] == 0.0
+    far = RegionSpeedAccumulator()
+    far.update(_frame([hand], [84], [fast], [fast], [fast], distance=0.35))
+    far_bucket = far.report()['parts']['left_hand']['buckets']['abs_1_2']
+    assert far_bucket['over_15cm'] == 1.0
+    assert far_bucket['over_30cm'] == 1.0
+    assert far_bucket['nearest_vertex_distance_m']['p50'] == pytest.approx(0.35, abs=DISTANCE_HIST_STEP_M)
     assert bucket['sign_agreement'] == 1.0
     assert report['parts']['left_hand']['buckets']['abs_ge_1']['gt_points'] == 2
     assert report['parts']['unmatched']['gt_points'] == 0

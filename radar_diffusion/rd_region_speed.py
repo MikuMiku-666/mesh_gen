@@ -21,6 +21,8 @@ RATIO_HIST_STEP = 0.05
 RATIO_HIST_MAX = 8.0
 DISTANCE_HIST_STEP_M = 0.005
 DISTANCE_HIST_MAX_M = 0.5
+DISTANCE_MATCH_M = 0.15
+DISTANCE_OFF_BODY_M = 0.30
 RATIO_FLOOR_MPS = 0.05
 QUANTILES = (0.5, 0.9, 0.99)
 RATIO_QUANTILES = (0.25, 0.5, 0.75)
@@ -179,6 +181,8 @@ class RegionSpeedAccumulator:
                      for field in ('gt_speed', 'vr_central', 'vr_forward', 'vr_backward',
                                    'vr_dominant', 'vr_spread')}
         self.distance_hist = np.zeros((parts, len(self.distance_edges) + 1), dtype=np.int64)
+        self.distance_bucket_hist = np.zeros((parts, buckets_count, len(self.distance_edges) + 1),
+                                             dtype=np.int64)
         self.ratio_hist = np.zeros((parts, buckets_count, len(self.ratio_edges) + 1), dtype=np.int64)
 
     def _shape(self):
@@ -233,6 +237,11 @@ class RegionSpeedAccumulator:
             self.hist[field] += self._histogram(labels, values, self.speed_edges)
         self.distance_hist += self._histogram(labels, np.asarray(frame['distance'], dtype=np.float64),
                                               self.distance_edges)
+        distance = np.asarray(frame['distance'], dtype=np.float64)
+        width = len(self.distance_edges) + 1
+        self.distance_bucket_hist += np.bincount(
+            key * width + histogram_index(distance, self.distance_edges),
+            minlength=size * width).reshape(*shape, width)
         ratio_values = np.abs(gt_radial) / np.maximum(np.abs(vr_dominant), RATIO_FLOOR_MPS)
         width = len(self.ratio_edges) + 1
         self.ratio_hist += np.bincount(
@@ -249,6 +258,7 @@ class RegionSpeedAccumulator:
         self.sign_agree += other.sign_agree
         self.dominant_ge_gt += other.dominant_ge_gt
         self.distance_hist += other.distance_hist
+        self.distance_bucket_hist += other.distance_bucket_hist
         self.ratio_hist += other.ratio_hist
         for field, values in other.hist.items():
             self.hist[field] += values
@@ -258,7 +268,17 @@ class RegionSpeedAccumulator:
         return {f'p{int(round(q * 100))}': quantile_from_counts(counts, edges, q)
                 for q in probabilities}
 
-    def _entry(self, part_points, points, bucket_total, sign, dominant, coverage, ratio_counts):
+    def _distance_entry(self, counts):
+        total = int(counts.sum())
+        return dict(
+            nearest_vertex_distance_m=self._quantiles(counts, self.distance_edges),
+            over_15cm=ratio(int(counts[histogram_index(DISTANCE_MATCH_M, self.distance_edges):].sum()),
+                            total),
+            over_30cm=ratio(int(counts[histogram_index(DISTANCE_OFF_BODY_M, self.distance_edges):].sum()),
+                            total))
+
+    def _entry(self, part_points, points, bucket_total, sign, dominant, coverage, ratio_counts,
+               distance_counts):
         return dict(
             gt_points=int(points),
             fraction_of_part=ratio(points, part_points),
@@ -266,6 +286,7 @@ class RegionSpeedAccumulator:
             sign_agreement=ratio(sign, points),
             dominant_ge_gt=ratio(dominant, points),
             ratio_gt_over_dominant=self._quantiles(ratio_counts, self.ratio_edges, RATIO_QUANTILES),
+            **self._distance_entry(distance_counts),
             coverage={variant: {f'tol{tolerance}': ratio(coverage[v, t], points)
                                 for t, tolerance in enumerate(self.tolerances)}
                       for v, variant in enumerate(self.variant_names)})
@@ -277,7 +298,8 @@ class RegionSpeedAccumulator:
                            int(self.sign_agree[part, indices].sum()),
                            int(self.dominant_ge_gt[part, indices].sum()),
                            self.coverage[part, indices].sum(0),
-                           self.ratio_hist[part, indices].sum(0))
+                           self.ratio_hist[part, indices].sum(0),
+                           self.distance_bucket_hist[part, indices].sum(0))
 
     def report(self, compact=False):
         total = int(self.points.sum())
@@ -292,7 +314,7 @@ class RegionSpeedAccumulator:
             entry = dict(
                 gt_points=int(self.points[part]),
                 gt_point_fraction=ratio(self.points[part], total),
-                nearest_vertex_distance_m=self._quantiles(self.distance_hist[part], self.distance_edges),
+                **self._distance_entry(self.distance_hist[part]),
                 gt_abs_speed_mps=self._quantiles(self.hist['gt_speed'][part], self.speed_edges),
                 smpl_abs_radial_mps={field: self._quantiles(self.hist[field][part], self.speed_edges)
                                      for field in ('vr_central', 'vr_forward', 'vr_backward',
@@ -302,6 +324,9 @@ class RegionSpeedAccumulator:
                 entry = dict(gt_points=entry['gt_points'], gt_point_fraction=entry['gt_point_fraction'],
                              buckets={key: dict(gt_points=value['gt_points'],
                                                 fraction_of_bucket=value['fraction_of_bucket'],
+                                                nearest_vertex_distance_m=value['nearest_vertex_distance_m'],
+                                                over_15cm=value['over_15cm'],
+                                                over_30cm=value['over_30cm'],
                                                 coverage={variant: value['coverage'][variant]
                                                           for variant in ('central', 'dominant')},
                                                 ratio_gt_over_dominant=value['ratio_gt_over_dominant'])
@@ -327,6 +352,9 @@ class RegionSpeedAccumulator:
             coverage_basis='fraction of in-grid measured points whose GT Doppler bin is matched by '
                            'the predicted bin of the nearest SMPL vertex within the tolerance',
             ratio_basis=f'|v_gt| / max(|v_dominant|, {RATIO_FLOOR_MPS:g} m/s), pooled per part and bucket',
+            distance_basis='Distance from each measured point to its nearest posed SMPL vertex, '
+                           f'pooled per part and bucket; over_15cm and over_30cm are the fractions '
+                           f'beyond {DISTANCE_MATCH_M:g} m and {DISTANCE_OFF_BODY_M:g} m',
             histogram=dict(speed_step_mps=SPEED_HIST_STEP_MPS, speed_max_mps=SPEED_HIST_MAX_MPS,
                            ratio_step=RATIO_HIST_STEP, ratio_max=RATIO_HIST_MAX,
                            distance_step_m=DISTANCE_HIST_STEP_M, distance_max_m=DISTANCE_HIST_MAX_M),
