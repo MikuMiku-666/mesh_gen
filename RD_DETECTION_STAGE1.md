@@ -465,3 +465,47 @@ SMPL 侧：缓存 `timestamps` 的相邻帧间隔中位数为 **65.9 ms**（p10 
 - 镜像预测使用拟合身体的中心差分速度、顶点 stride 4、地面 `z = 0`；持续性以上一 accepted center 的 ±1 格计。
 - 远点阈值 `0.30 m`、`|v| ≥ 2 m/s` 为本次取值；未做敏感性分析。
 
+### 9.7 远点 RD 伴生与测角旁瓣归因诊断（诊断 A，待服务器运行）
+
+§9.3 的水平偏移与动态相关特征，无法单独区分「**SMPL 手臂位置拟合错**」与「**雷达 16 阵元 DBF 测角旁瓣/角度偏折**（点在 RD 平面上与近体表高速主瓣紧邻，但测角投到了同斜距旁侧 0.3–1.0 m）」，也尚未在全量 232 条序列上量化跳绳等非人体道具与近场行向宽带 Doppler 展宽的占比。
+
+现新增只读归因模块 [rd_offbody_attribution.py](radar_diffusion/rd_offbody_attribution.py)（协议 `rd_offbody_rd_attribution_v1`）与并行分析工具 [analyze_rd_offbody_rd.py](tools/analyze_rd_offbody_rd.py)，对所有高速离体点（默认 `|v| ≥ 2.0 m/s`、`d_mesh > 0.30 m`，另支持 `--offbody-m 0.25` 对齐 `fast_offbody_clusters_v1`），按全部远点、空间成簇远点（12 cm 连通、≥5 点）与孤立远点分别统计：
+
+1. **同帧 RD 邻域伴生率**：相对 `near15_fast_same_sign`（`≤15 cm`）、`near25_fast_same_sign`（`≤25 cm`）、`near_arm_fast_same_sign` 与异号 `near15_fast_opp_sign`，在 `r0_v0 / r1_v1 / r1_v2 / r2_v2 / r1_v5 / r1_vany` 容差下的命中率；并用 SMPL 肩轴（左肩 16 → 右肩 17）将 `r2_v2` 命中拆分为**同侧/中轴**（测角旁瓣强候选）与**对侧**（左右对称肢体混叠候选），同时记录匹配近点的 3D 距离、雷达视线夹角和所属身体部位。
+2. **2D RD 8-邻域连通分量归属**：按正负高速分别在 `(r_bin, v_bin)` 上做 8-邻域连通，检查远点所在 RD 连通块是否包含 `≤15 cm` / `≤25 cm` 近体表点及近点占比。
+3. **球坐标斜距 vs 切向正交分解**：相对最近 SMPL 顶点的斜距差 `|Δr|`、切向占比 `d_tangent / d_mesh`（接近 1 表示几乎纯测角偏折）、到 6 条拟合手臂骨段斜距区间的精确最小距离，以及是否比拟合双臂/身体更靠近雷达（`r_far < r_arm_min - 0.12 m`）。
+4. **同行（`r_bin ± 1`）宽带 Doppler 与双极性展宽**：同行是否存在近体表低速锚点（`|v| < 1 m/s`）、覆盖的不同高速 Doppler 格数，以及是否同时出现正负高速点。
+5. **互斥 5 分类汇总**：按优先级划分为 `rd_coincident_same_side`、`rd_coincident_opposite_side`、`rd_connected_broader`、`same_range_broadband_or_slow_anchor`、`rd_isolated_offbody`，并支持 `--arm-gate-split` 拆分 `clean` / `flagged` 与 `by_action` 汇总。
+
+同步代码至服务器后，先运行单元测试，再执行全量 `train val`（30 cm 口径）及可选 `val`（25 cm 口径）归因（均为只读，不修改数据集或缓存）：
+
+```bash
+cd /mnt/data/lzy/workspace/mesh_gen
+
+# 1) 单元测试回归
+CUDA_VISIBLE_DEVICES="" PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 \
+  python3 -m pytest -q -p no:cacheprovider \
+  tests/test_rd_offbody_attribution.py tests/test_offbody_speed.py tests/test_rd_region_speed.py
+
+# 2) 全量 train + val 归因（30 cm 口径，对齐 §9，按 arm_gate 拆分）
+python3 tools/analyze_rd_offbody_rd.py \
+  --cache data_cache/single_person_smpl_holdout_20261129_armfix_20261205/training \
+  --data-root /mnt/data/lzy/dataset_compact \
+  --smpl-model assets/smpl/SMPL_NEUTRAL.pkl \
+  --origins splits/radar1_origins_holdout_20261129.json \
+  --split train val --offbody-m 0.30 --arm-gate-split --workers 32 \
+  --output runs/rd_speed_analysis_20261207/offbody_rd_attribution_30cm_train_val.json
+
+# 3) 可选：25 cm 口径，直接对齐 fast_offbody_clusters_v1
+python3 tools/analyze_rd_offbody_rd.py \
+  --cache data_cache/single_person_smpl_holdout_20261129_armfix_20261205/training \
+  --data-root /mnt/data/lzy/dataset_compact \
+  --smpl-model assets/smpl/SMPL_NEUTRAL.pkl \
+  --origins splits/radar1_origins_holdout_20261129.json \
+  --split val --offbody-m 0.25 --arm-gate-split --workers 21 \
+  --output runs/rd_speed_analysis_20261207/offbody_rd_attribution_25cm_val.json
+```
+
+上述命令尚未在服务器运行，实测占比待服务器执行后补充。
+
+
