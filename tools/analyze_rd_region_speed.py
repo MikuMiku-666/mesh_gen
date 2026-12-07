@@ -111,7 +111,13 @@ def _process_sequence(name):
         other_mesh = mesh(other)
         return None if other_mesh is None else (dt, np.asarray(other_mesh['vertices'], dtype=np.float64))
 
-    accumulator = RegionSpeedAccumulator(state['edges'], state['scales'], state['tolerances'])
+    keys = ('flagged', 'clean') if state['arm_gate_split'] else ('all',)
+    accumulators = {key: RegionSpeedAccumulator(state['edges'], state['scales'], state['tolerances'])
+                    for key in keys}
+    gate_enabled = bool(state['arm_gate_split'] or state['exclude_arm_gate'])
+    without_velocity = 0
+    gate_skipped = 0
+
     for frame_index in centers:
         if not base['radar_valid'][frame_index] or not np.isfinite(base['timestamps'][frame_index]):
             continue
@@ -129,23 +135,26 @@ def _process_sequence(name):
 
         current = mesh(frame_index)
         if current is None:
-            accumulator.frames_without_velocity += 1
+            without_velocity += 1
             continue
         points = valid_rows[in_grid][:, :3]
-        if state['exclude_arm_gate'] and len(points):
+        flagged = False
+        if gate_enabled and len(points):
             flags, _ = arm_consistency_flags(
                 torch.as_tensor(points, dtype=torch.float32).reshape(1, -1, 3),
                 torch.ones(1, len(points), dtype=torch.bool),
                 torch.as_tensor(np.asarray(current['joints'], dtype=np.float32)).reshape(1, -1, 3))
-            if bool(flags.any()):
-                accumulator.arm_gate_frames += 1
-                continue
+            flagged = bool(flags.any())
+        if flagged and state['exclude_arm_gate']:
+            gate_skipped += 1
+            continue
 
         previous = neighbor(frame_index, -1)
         following = neighbor(frame_index, +1)
         if previous is None and following is None:
-            accumulator.frames_without_velocity += 1
+            without_velocity += 1
             continue
+        accumulator = accumulators[('flagged' if flagged else 'clean') if state['arm_gate_split'] else 'all']
         if previous is None or following is None:
             accumulator.single_sided_frames += 1
 
@@ -176,12 +185,14 @@ def _process_sequence(name):
             vr_spread=np.abs(radial(flavors['spread'])),
             distance=distance))
 
-    summary = dict(frames=accumulator.frames, gt_points=int(accumulator.points.sum()),
-                   out_of_bounds_points=accumulator.out_of_bounds_points,
-                   frames_without_velocity=accumulator.frames_without_velocity,
-                   single_sided_frames=accumulator.single_sided_frames,
-                   arm_gate_frames=accumulator.arm_gate_frames)
-    return name, accumulator, summary
+    summary = dict(frames={key: value.frames for key, value in accumulators.items()},
+                   gt_points={key: int(value.points.sum()) for key, value in accumulators.items()},
+                   out_of_bounds_points={key: value.out_of_bounds_points
+                                         for key, value in accumulators.items()},
+                   single_sided_frames={key: value.single_sided_frames
+                                        for key, value in accumulators.items()},
+                   frames_without_velocity=without_velocity, arm_gate_frames=gate_skipped)
+    return name, accumulators, summary
 
 
 def _arguments(argv=None):
@@ -203,6 +214,8 @@ def _arguments(argv=None):
     parser.add_argument('--tolerances', type=int, nargs='+', default=list(DEFAULT_TOLERANCES))
     parser.add_argument('--exclude-arm-gate', action='store_true',
                         help='Drop frames flagged by the SMPL arm consistency gate')
+    parser.add_argument('--arm-gate-split', action='store_true',
+                        help='Report frames flagged by the SMPL arm consistency gate as a separate group')
     parser.add_argument('--workers', type=int, default=min(32, os.cpu_count() or 1))
     args = parser.parse_args(argv)
     if args.max_frames_per_sequence < 0 or args.workers < 1:
@@ -212,6 +225,18 @@ def _arguments(argv=None):
     except ValueError as error:
         parser.error(str(error))
     return args
+
+
+def _summary_line(summary, top):
+    return dict(frames=summary['frames'], gt_points=summary['gt_points'],
+                unmatched_fraction=summary['unmatched_fraction'],
+                parts={name: dict(
+                    gt_point_fraction=part['gt_point_fraction'],
+                    high_speed_share=part['buckets'][top]['fraction_of_bucket'],
+                    central_tol0=part['buckets'][top]['coverage']['central']['tol0'],
+                    dominant_tol0=part['buckets'][top]['coverage']['dominant']['tol0'],
+                    ratio_p50=part['buckets'][top]['ratio_gt_over_dominant']['p50'])
+                    for name, part in summary['parts'].items()})
 
 
 def main(argv=None):
@@ -254,7 +279,7 @@ def main(argv=None):
         origins=origins, max_gap_seconds=cache_index.get('max_gap_seconds', 0.25),
         max_frames=args.max_frames_per_sequence, edges=tuple(args.speed_bin_edges),
         scales=tuple(args.scales), tolerances=tuple(args.tolerances),
-        exclude_arm_gate=bool(args.exclude_arm_gate))
+        exclude_arm_gate=bool(args.exclude_arm_gate), arm_gate_split=bool(args.arm_gate_split))
 
     results = {}
     worker_count = min(args.workers, len(selected_sequences))
@@ -271,48 +296,57 @@ def main(argv=None):
             try:
                 for future in tqdm(as_completed(futures), total=len(futures), desc='Analyzing sequences',
                                    unit='seq', dynamic_ncols=True):
-                    name, accumulator, summary = future.result()
-                    results[name] = (accumulator, summary)
+                    name, accumulators, summary = future.result()
+                    results[name] = (accumulators, summary)
             except BaseException:
                 for future in futures:
                     future.cancel()
                 raise
 
+    keys = ('flagged', 'clean') if args.arm_gate_split else ('all',)
     report = RegionSpeedAccumulator(args.speed_bin_edges, args.scales, args.tolerances).metadata() | dict(
         training_cache=str(cache_root), training_cache_fingerprint=fingerprint,
         smpl_asset_sha256=encoder.metadata['asset_sha256'], origins_file=str(origins_path),
-        arm_gate=dict(enabled=bool(args.exclude_arm_gate), thresholds=ARM_GATE),
+        arm_gate=dict(enabled=bool(args.arm_gate_split or args.exclude_arm_gate),
+                      split=bool(args.arm_gate_split), exclude=bool(args.exclude_arm_gate),
+                      thresholds=ARM_GATE),
         frame_selection='Unique accepted centers, uniformly subsampled per sequence when limited; '
                         'frames without a valid temporal neighbour are excluded from every total',
         splits={})
     for split, names in selected_by_split.items():
-        pooled = RegionSpeedAccumulator(args.speed_bin_edges, args.scales, args.tolerances)
+        groups = {key: RegionSpeedAccumulator(args.speed_bin_edges, args.scales, args.tolerances)
+                  for key in keys}
         actions: dict[str, RegionSpeedAccumulator] = {}
         for name in names:
-            accumulator, _ = results[name]
-            pooled.merge(accumulator)
+            accumulators, _ = results[name]
+            for key in keys:
+                groups[key].merge(accumulators[key])
+            merged = RegionSpeedAccumulator(args.speed_bin_edges, args.scales, args.tolerances)
+            for key in keys:
+                merged.merge(accumulators[key])
             match = re.search(r'_people\d+_(?:fast|slow)_(.+)_\d+$', Path(name).name)
             action = match.group(1) if match else 'unknown'
             actions.setdefault(action, RegionSpeedAccumulator(
-                args.speed_bin_edges, args.scales, args.tolerances)).merge(accumulator)
-        report['splits'][split] = pooled.report() | dict(
+                args.speed_bin_edges, args.scales, args.tolerances)).merge(merged)
+        pooled = RegionSpeedAccumulator(args.speed_bin_edges, args.scales, args.tolerances)
+        for key in keys:
+            pooled.merge(groups[key])
+        pooled.frames_without_velocity = sum(results[name][1]['frames_without_velocity'] for name in names)
+        pooled.arm_gate_frames = sum(results[name][1]['arm_gate_frames'] for name in names)
+        entry = pooled.report() | dict(
             sequences=len(names),
             per_sequence={name: results[name][1] for name in names},
             by_action={action: value.report(compact=True) for action, value in sorted(actions.items())})
+        if args.arm_gate_split:
+            entry['by_arm_gate'] = {key: value.report() for key, value in groups.items()}
+        report['splits'][split] = entry
     _json_write(output, report)
 
+    top = f'abs_ge_{max(args.speed_bin_edges):g}'
     for split, summary in report['splits'].items():
-        top = f'abs_ge_{max(args.speed_bin_edges):g}'
-        parts = {name: dict(
-            gt_point_fraction=part['gt_point_fraction'],
-            high_speed_share=part['buckets'][top]['fraction_of_bucket'],
-            central_tol0=part['buckets'][top]['coverage']['central']['tol0'],
-            dominant_tol0=part['buckets'][top]['coverage']['dominant']['tol0'],
-            ratio_p50=part['buckets'][top]['ratio_gt_over_dominant']['p50'])
-            for name, part in summary['parts'].items()}
-        print(json.dumps(dict(split=split, frames=summary['frames'], gt_points=summary['gt_points'],
-                              unmatched_fraction=summary['unmatched_fraction'], parts=parts),
-                         indent=2), flush=True)
+        print(json.dumps(dict(split=split, pooled=_summary_line(summary, top)), indent=2), flush=True)
+        for key, group in summary.get('by_arm_gate', {}).items():
+            print(json.dumps(dict(split=split, arm_gate=key, **_summary_line(group, top)), indent=2), flush=True)
     return 0
 
 

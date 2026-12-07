@@ -158,3 +158,5 @@ def test_tool_arguments_reject_invalid_scales():
     with pytest.raises(SystemExit):
         _arguments(base + ['--max-frames-per-sequence', '-1'])
     assert _arguments(base).max_frames_per_sequence == 400
+    assert _arguments(base).arm_gate_split is False
+    assert _arguments(base + ['--arm-gate-split']).arm_gate_split is True
