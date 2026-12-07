@@ -262,6 +262,8 @@ def test_rd_detector_train_resume_and_evaluate_end_to_end(fixture, tmp_path: Pat
         '--batch-size', '2',
         '--device', 'cpu',
         '--allow-partial-rd',
+        '--speed-bin-edges', '0.2', '1', '2',
+        '--rd-axis-analysis', '--threshold', str(best_full['selected_threshold']),
         '--output', str(eval_json),
     ]) == 0
     report = json.loads(eval_json.read_text(encoding='utf-8'))
@@ -270,6 +272,17 @@ def test_rd_detector_train_resume_and_evaluate_end_to_end(fixture, tmp_path: Pat
     assert report['at_selected_threshold']['exact']['f1'] == pytest.approx(ckpt2['full_validation_best']['f1'])
     assert 'adaptive_expected_topk' in report
     assert 'rd_init_direct_baseline' in report
+    speed = report['speed_buckets']
+    assert speed['evaluated_frames'] == report['evaluated_frames']
+    partition = [b for b in speed['buckets'].values() if b['kind'] == 'partition']
+    assert sum(b['bce_norm']['total'] for b in partition) == pytest.approx(report['losses']['bce_norm'])
+    assert sum(b['gt_cell_fraction'] for b in partition) == pytest.approx(1.)
+    assert all('threshold_sweep' in b for b in partition)
+    axes = report['rd_axis_analysis']
+    assert axes['evaluated_frames'] == report['evaluated_frames']
+    assert axes['buckets']['all']['gt_cells'] == speed['gt_cells']
+    assert axes['buckets']['all']['recall_grid'][0][0] == pytest.approx(
+        report['at_selected_threshold']['exact']['recall'])
 
 
 def test_holdout_per_sequence_origins_and_nested_one_radar_paths(tmp_path: Path):

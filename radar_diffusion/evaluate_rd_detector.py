@@ -16,6 +16,7 @@ from .evaluate_v5 import cohort_indices, summarize, to_device
 from .fmcw import VELOCITY_STEP
 from .prepare import _json_write, _outside_source
 from .rd_detector import RadarRDDetector, RadarRDDetectorConfig
+from .rd_axis_metrics import RDAxisCoverage
 from .rd_init import (
     PairedRDClips,
     RD_DOPPLER_BINS,
@@ -23,6 +24,7 @@ from .rd_init import (
     RD_ZERO_DOPPLER,
     collate_rd_clips,
 )
+from .rd_speed_metrics import SpeedDetectionMetrics, average_precision_from_hist as _average_precision_from_hist
 from .train import cache_manifest, load_checkpoint_file, resolve_device
 
 
@@ -88,21 +90,6 @@ def _tolerant_prf(pred_hits_near_gt: float, pred_total: float, gt_hits_near_pred
     return dict(precision=precision, recall=recall, f1=f1)
 
 
-def _average_precision_from_hist(pos_hist: np.ndarray, neg_hist: np.ndarray) -> float | None:
-    total_pos = float(pos_hist.sum())
-    if total_pos <= 0:
-        return None
-    # Traverse from probability 1.0 down to 0.0.
-    pos_desc = pos_hist[::-1].astype(np.float64)
-    neg_desc = neg_hist[::-1].astype(np.float64)
-    cum_tp = np.cumsum(pos_desc)
-    cum_fp = np.cumsum(neg_desc)
-    denom = np.maximum(cum_tp + cum_fp, 1e-12)
-    precision = cum_tp / denom
-    delta_recall = pos_desc / total_pos
-    return float(np.sum(precision * delta_recall))
-
-
 @torch.inference_mode()
 def evaluate_rd_detector(
     model: RadarRDDetector,
@@ -112,7 +99,11 @@ def evaluate_rd_detector(
     batch_size: int = 8,
     *,
     fixed_threshold: float | None = None,
+    speed_bin_edges: tuple[float, ...] | None = None,
+    rd_axis_analysis: bool = False,
 ) -> dict:
+    if rd_axis_analysis and fixed_threshold is None:
+        raise ValueError('RD axis analysis requires an explicit fixed threshold')
     model.eval()
     subset = Subset(dataset, indices)
     loader = DataLoader(subset, batch_size=batch_size, shuffle=False, collate_fn=collate_rd_clips)
@@ -142,6 +133,11 @@ def evaluate_rd_detector(
     pos_bins = v_axis > 0.2
 
     rows: list[dict] = []
+    speed = (SpeedDetectionMetrics(speed_bin_edges, min_pos_norm=model.config.min_pos_norm,
+                                    focal_gamma=model.config.focal_gamma)
+             if speed_bin_edges is not None else None)
+    axes = RDAxisCoverage(speed_bin_edges) if rd_axis_analysis and speed_bin_edges is not None else (
+        RDAxisCoverage() if rd_axis_analysis else None)
 
     for raw_batch in loader:
         batch = to_device(raw_batch, device)
@@ -162,6 +158,17 @@ def evaluate_rd_detector(
         brier_sum += float((probs - gt_f).square().mean().item()) * n_frames
         gt_dil = _dilate_1bin(gt_mask)
         gt_cells_global += float(gt_mask.sum().item())
+        if axes is not None:
+            axes.update((probs >= fixed_threshold).numpy(), gt_mask.numpy())
+        if speed is not None:
+            logits, target = pred['logits'].float(), batch['rd_gt'].float()
+            bce_map = F.binary_cross_entropy_with_logits(logits, target, reduction='none')
+            if model.config.focal_gamma > 0:
+                p = pred['probs']
+                p_t = p * target + (1. - p) * (1. - target)
+                bce_map *= (1. - p_t).clamp_min(0.) ** model.config.focal_gamma
+            speed.update_probabilities(probs.numpy(), None, gt_mask.numpy(),
+                                       bce_map=bce_map.cpu().reshape_as(probs).numpy())
 
         # O(1)-memory probability histogram for AP.
         bin_ids = torch.clamp((probs * AP_BINS).long(), 0, AP_BINS - 1).numpy()
@@ -179,8 +186,10 @@ def evaluate_rd_detector(
             st['pred_near_gt'] += float((m & gt_dil).sum().item())
             st['pred_total'] += float(m.sum().item())
             st['gt_near_pred'] += float((gt_mask & m_dil).sum().item())
+            if speed is not None:
+                speed.update_mask(t, m.numpy(), gt_mask.numpy(), gt_dil.numpy(), m_dil.numpy())
 
-        for m, st in ((topk_mask, topk_stats), (init_dir, init_stats)):
+        for key, m, st in (('topk', topk_mask, topk_stats), ('init', init_dir, init_stats)):
             m_dil = _dilate_1bin(m)
             st['tp'] += float((m & gt_mask).sum().item())
             st['fp'] += float((m & ~gt_mask).sum().item())
@@ -188,6 +197,8 @@ def evaluate_rd_detector(
             st['pred_near_gt'] += float((m & gt_dil).sum().item())
             st['pred_total'] += float(m.sum().item())
             st['gt_near_pred'] += float((gt_mask & m_dil).sum().item())
+            if speed is not None:
+                speed.update_mask(key, m.numpy(), gt_mask.numpy(), gt_dil.numpy(), m_dil.numpy())
 
         # Per-frame distribution & count diagnostics for overall + sequence_macro reporting.
         for b, seq in enumerate(raw_batch['sequence']):
@@ -287,7 +298,7 @@ def evaluate_rd_detector(
     metric_keys = tuple(k for k in rows[0] if k != 'sequence')
     frame_summary = summarize(rows, metric_keys=metric_keys)
 
-    return dict(
+    report = dict(
         protocol=PROTOCOL,
         evaluated_clips=len(indices),
         evaluated_frames=total_frames,
@@ -302,6 +313,11 @@ def evaluate_rd_detector(
         threshold_sweep=threshold_table,
         frame_metrics=frame_summary,
     )
+    if speed is not None:
+        report['speed_buckets'] = speed.report(chosen_t, thresholds)
+    if axes is not None:
+        report['rd_axis_analysis'] = axes.report(chosen_t)
+    return report
 
 
 def main(argv=None) -> int:
@@ -320,12 +336,24 @@ def main(argv=None) -> int:
     parser.add_argument('--device', default='auto')
     parser.add_argument('--preload-data', action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument('--allow-partial-rd', action='store_true')
+    parser.add_argument('--speed-bin-edges', type=float, nargs='+', default=None,
+                        help='Opt-in absolute radial-speed diagnostics, e.g. 0.2 1 2 (m/s)')
+    parser.add_argument('--rd-axis-analysis', action='store_true',
+                        help='Compare GT-conditioned range and Doppler coverage; requires --threshold')
     args = parser.parse_args(argv)
 
     if args.max_clips < 0 or args.batch_size < 1:
         parser.error('max-clips must be >= 0 and batch-size >= 1')
     if args.threshold is not None and not (0.0 < args.threshold < 1.0):
         parser.error('threshold must lie in (0, 1)')
+    if args.rd_axis_analysis and args.threshold is None:
+        parser.error('--rd-axis-analysis requires --threshold for a fixed prediction set')
+    if args.speed_bin_edges is not None:
+        from .rd_speed_metrics import speed_buckets
+        try:
+            speed_buckets(args.speed_bin_edges)
+        except ValueError as error:
+            parser.error(str(error))
 
     _outside_source(args.cache.resolve(), args.output.resolve())
     _outside_source(args.rd_cache.resolve(), args.output.resolve())
@@ -364,6 +392,8 @@ def main(argv=None) -> int:
 
     report = evaluate_rd_detector(
         model, dataset, indices, device, args.batch_size, fixed_threshold=fixed_threshold,
+        speed_bin_edges=tuple(args.speed_bin_edges) if args.speed_bin_edges is not None else None,
+        rd_axis_analysis=args.rd_axis_analysis,
     )
     report.update(
         checkpoint=str(args.checkpoint.resolve()),
@@ -384,6 +414,15 @@ def main(argv=None) -> int:
         'init_direct_exact_f1': report['rd_init_direct_baseline']['exact']['f1'],
         'expected_count_mae': report['frame_metrics']['overall']['expected_count_mae']['mean'],
     }, indent=2), flush=True)
+    if 'speed_buckets' in report:
+        print(json.dumps({name: dict(gt_cell_fraction=bucket['gt_cell_fraction'],
+                                     mean_gt_cells=bucket['mean_gt_cells'],
+                                     gt_probability=bucket['gt_probability'],
+                                     precision=bucket['at_selected_threshold']['precision'],
+                                     recall=bucket['at_selected_threshold']['recall'],
+                                     bce_fraction=bucket['bce_norm']['fraction_of_global'])
+                          for name, bucket in report['speed_buckets']['buckets'].items()
+                          if bucket['kind'] in ('partition', 'cumulative')}, indent=2), flush=True)
     return 0
 
 
