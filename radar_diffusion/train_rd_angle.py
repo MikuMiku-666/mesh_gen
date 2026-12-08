@@ -16,7 +16,7 @@ from .evaluate_v5 import cohort_indices, to_device
 from .physics_condition import digest
 from .prepare import _json_write, _outside_source
 from .rd_angle_data import RDAngleClips, collate_angles, lookup_cells, match_angle_targets, pack_query_cells
-from .rd_angle_model import RadarRDAngleModel, RDAngleConfig
+from .rd_angle_model import RadarRDAngleModel, RDAngleConfig, unmatched_soft_config
 from .rd_angle_parts import (ARM_GATE_PROTOCOL, OCCUPANCY_LOSS_PROTOCOL, PART_PROTOCOL, PRIORITY_PART_WEIGHTS,
                              _coverage_terms, arm_consistency_flags, distribution_losses, occupancy_losses,
                              part_membership, world_joints)
@@ -125,6 +125,13 @@ def _arguments(argv):
         p.error('Body-part loss weights must be finite and nonnegative')
     if any(part_weights) and a.mode != 'logits':
         p.error('Body-part losses require --mode logits')
+    try:
+        soft_config = unmatched_soft_config(a.unmatched_soft_weight, a.unmatched_soft_sigma,
+                                           a.unmatched_soft_min_mass)
+    except ValueError as error:
+        p.error(str(error))
+    if soft_config and a.mode != 'logits':
+        p.error('Unmatched soft targets require --mode logits')
     if not 1 <= a.part_pool_topk <= RD_TOTAL_CELLS:
         p.error('--part-pool-topk must be within the RD grid')
     if a.resume_with_new_part_loss and (a.part_loss_version != 'occupancy' or not any(part_weights)):
@@ -182,7 +189,7 @@ def _detector_modules(detector, scope):
     return (detector,) if scope == 'full' else (detector.dec0, detector.out_norm, detector.out_head)
 
 
-def _part_query_pool(batch, rd, cells, xyz, target_mask, threshold, topk):
+def _part_query_pool(batch, rd, cells, xyz, target_mask, threshold, topk, *, exact_gt_targets=False):
     """Add recoverable GT/soft queries without letting them change inference attention keys."""
     probs = rd['probs'].flatten(-2)
     with torch.no_grad():
@@ -195,10 +202,16 @@ def _part_query_pool(batch, rd, cells, xyz, target_mask, threshold, topk):
         pool = pack_query_cells(include[..., :-1].unflatten(-1, (RD_RANGE_BINS, RD_DOPPLER_BINS)))
     values = torch.cat((xyz, target_mask[..., None].float()), dim=-1)
     targets, context = lookup_cells(cells, values, pool)
+    if exact_gt_targets:
+        # Re-match after expanding the pool: reserve all exact GT cells before
+        # assigning neighbors, without exposing auxiliary GT as attention keys.
+        xyz, target_mask, _ = match_angle_targets(pool, batch['gt_ids'], batch['gt_xyzv'])
+    else:
+        xyz, target_mask = targets[..., :3], targets[..., 3] > .5
     mask = pool < RD_TOTAL_CELLS
     existence = probs.gather(-1, pool.masked_fill(~mask, 0)).masked_fill(~mask, 0.)
     residual = probs.masked_fill(include[..., :-1], 0.).sum(-1)
-    return pool, targets[..., :3], targets[..., 3] > .5, context, existence, residual
+    return pool, xyz, target_mask, context, existence, residual
 
 
 def _check_resume_identity(saved, identity, migrate):
@@ -279,6 +292,10 @@ def main(argv=None):
                     val_rd=val.identities, batch_size=args.batch_size, seed=args.seed, validation_ids=indices,
                     validation_seed=args.validation_seed, threshold=args.threshold, lr=lr_data,
                     beta=args.beta, free_bits=args.free_bits, kl_warmup_steps=args.kl_warmup_steps)
+    soft_config = unmatched_soft_config(args.unmatched_soft_weight, args.unmatched_soft_sigma,
+                                       args.unmatched_soft_min_mass)
+    if soft_config:
+        identity['unmatched_soft'] = soft_config
     if args.preload_angle_targets:
         identity['preload_angle_targets'] = True
     if args.rd_pred_end > 0:
@@ -395,7 +412,8 @@ def main(argv=None):
                 context_mask = None
                 if occupancy:
                     cells, xyz, target_mask, context_mask, existence, residual = _part_query_pool(
-                        batch, rd, cells, xyz, target_mask, args.threshold, args.part_pool_topk)
+                        batch, rd, cells, xyz, target_mask, args.threshold, args.part_pool_topk,
+                        exact_gt_targets=soft_config is not None)
                 beta = 0. if args.mode == 'logits' else args.beta * min(1., (step + 1) / max(1, args.kl_warmup_steps))
                 lr = scheduler.apply(optimizer, step)
                 detector_lr = 0.0

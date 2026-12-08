@@ -163,12 +163,15 @@ def validate(codec, flow, loader, device, steps, seed, position, *, sequences=No
     rows = []
     scale = codec.config.xyz_scale
     bins = (torch.arange(SLOW) - SLOW // 2) * codec.config.doppler_step_mps
+    angle_scorer = rd_velocity_comparison.angle_scorer if rd_velocity_comparison is not None else None
     for raw in loader:
         batch = to_device(raw, device)
         if detector is not None:
             batch['rd_probability'] = _rd_probabilities(detector, batch)
         if rd_velocity_comparison is not None:
             rd_probability = batch['rd_probability'].cpu().numpy()
+        if angle_scorer is not None:
+            directions = angle_scorer.prepare(batch)
         anchor, context, count_logits, presence_logits, memory = _flow_inputs(codec, flow, batch)
         tier = count_logits.argmax(-1)
         presence = presence_logits >= 0
@@ -217,11 +220,13 @@ def validate(codec, flow, loader, device, steps, seed, position, *, sequences=No
                     surface = raw['surface_features'][b, f]
                     world_velocity = (surface[:, 18:21].numpy()
                                       if raw['surface_velocity_valid'][b, f] else None)
+                    probability, score = ((rd_probability[b, f], None) if angle_scorer is None
+                                          else angle_scorer.frame(directions, b, f))
                     rd_velocity_comparison.add(
                         sequence=seq, points=points.numpy(), ae_velocity=v.numpy(), reference=reference.numpy(),
                         reference_velocity=raw['raw_velocity'][b][f].numpy(), anchors=anchors.numpy(),
                         surface_velocity=world_velocity, radar=radar_position,
-                        probability=rd_probability[b, f], rd_gt=raw['rd_gt'][b, f].numpy())
+                        probability=probability, rd_gt=raw['rd_gt'][b, f].numpy(), angle_mass=score)
                 metrics.update(sequence=seq, count_abs_error=abs(len(points) - len(reference)),
                                presence_match=int(bool(len(points)) == bool(len(reference))),
                                generated_fast_fraction=float((v.abs() >= 1.).float().mean()) if len(v) else None,

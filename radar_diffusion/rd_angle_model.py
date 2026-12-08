@@ -23,6 +23,22 @@ ANGLE_LOSS_GT_RANGE_BINS = 3
 ANGLE_LOSS_GT_DOPPLER_BINS = 4
 BODY_SLOTS = 12
 JOINT_SLOTS = (0, 1, 2, 0, 1, 2, 0, 3, 4, 0, 3, 4, 5, 6, 7, 5, 8, 9, 8, 9, 10, 11, 10, 11)
+UNMATCHED_SOFT_PROTOCOL = 'rd_unmatched_joint_angles_v1'
+
+
+def unmatched_soft_config(weight, sigma, min_mass):
+    """Describe enabled soft supervision; absence preserves legacy disabled identities."""
+    if not isfinite(weight) or weight < 0:
+        raise ValueError('Unmatched soft weight must be finite and nonnegative')
+    if len(sigma) != 2 or any(not isfinite(s) or s <= 0 for s in sigma):
+        raise ValueError('Unmatched soft RD kernel widths must be finite and positive')
+    if not isfinite(min_mass) or min_mass < 0:
+        raise ValueError('Unmatched soft minimum mass must be finite and nonnegative')
+    if weight == 0:
+        return None
+    return dict(protocol=UNMATCHED_SOFT_PROTOCOL, weight=float(weight),
+                sigma=[float(s) for s in sigma], min_mass=float(min_mass),
+                hard_targets='pool_exact_first_v1')
 
 
 @dataclass(frozen=True)
@@ -193,8 +209,14 @@ class RadarRDAngleModel(nn.Module):
                 sample_angles=False, angle_temperature=1.0, return_angle_candidates=False,
                 return_part_probabilities=False, context_mask=None, part_balanced_ce=False,
                 part_angle_temperature=1., part_frame_mask=None, unmatched_soft_weight=0.,
-                unmatched_soft_sigma=(1.5, 1.5), unmatched_soft_min_mass=.05):
+                unmatched_soft_sigma=(1.5, 1.5), unmatched_soft_min_mass=.05,
+                return_direction_features=False):
         c = self.config
+        if return_direction_features and (c.mode != 'logits' or target_xyz is not None):
+            raise ValueError('Direction features require logits inference')
+        if unmatched_soft_config(unmatched_soft_weight, unmatched_soft_sigma, unmatched_soft_min_mass):
+            if c.mode != 'logits':
+                raise ValueError('Unmatched soft targets require logits mode')
         if return_angle_candidates and (c.mode != 'logits' or target_xyz is None):
             raise ValueError('Angle candidates require logits training with direction labels')
         mask = cells < RD_TOTAL_CELLS
@@ -243,6 +265,8 @@ class RadarRDAngleModel(nn.Module):
         h = self.cell_norm(self.cell_attention(h, mask, rd_bias + 2. * neighborhood, key_mask=context_mask))
 
         if c.mode == 'logits':
+            if return_direction_features:
+                return h, self.azimuth_head(h).float().log_softmax(-1)
             return self._discrete_angles(h, mask, origin, radius, velocity, r_bin, v_bin, target_xyz, target_mask,
                                          sample_angles, generator, angle_temperature=angle_temperature,
                                          return_angle_candidates=return_angle_candidates,
@@ -321,40 +345,55 @@ class RadarRDAngleModel(nn.Module):
         logits = self.elevation_head(features + self.azimuth_embedding(azimuth)).float()
         return logits.masked_fill(~self.angle_valid[azimuth], -torch.inf)
 
-    def _unmatched_soft_targets(self, azimuth_logits, features, mask, target_mask, r_bin, v_bin,
-                                origin, gt_ids, gt_xyz, sigma, min_mass):
-        """Soft angle targets for query cells that received no one-to-one GT target.
+    def _unmatched_soft_losses(self, azimuth_logits, features, mask, target_mask, r_bin, v_bin,
+                               origin, gt_ids, gt_xyz, sigma, min_mass):
+        """Weighted joint NLL, retaining each GT's (azimuth, elevation) pair.
 
-        Weights every GT point by its range/Doppler distance to the query cell, so a cell that
-        missed its exact match still learns where the nearby measured returns actually are.
+        Group equal query/azimuth pairs and chunk the conditional head so it never
+        materializes a [query, GT, elevation-bin] activation tensor.
         """
         usable = mask & ~target_mask
         if gt_ids is None or gt_xyz is None or not bool(usable.any()):
             return None
-        gt_valid = gt_ids < RD_TOTAL_CELLS
-        gt_azimuth, gt_elevation, gt_angle_valid, _ = self._xyz_to_angle_bins(gt_xyz, origin)
-        gt_row = (gt_ids // RD_DOPPLER_BINS).masked_fill(~gt_valid, 0)
-        gt_col = (gt_ids % RD_DOPPLER_BINS).masked_fill(~gt_valid, 0)
-        delta_r = (r_bin.unsqueeze(-1) - gt_row.unsqueeze(-2)) / sigma[0]
-        delta_v = (v_bin.unsqueeze(-1) - gt_col.unsqueeze(-2)) / sigma[1]
-        weight = torch.exp(-.5 * (delta_r.square() + delta_v.square()))
-        weight = weight.masked_fill(~(gt_valid & gt_angle_valid).unsqueeze(-2), 0.)
-        mass = weight.sum(-1)
-        usable = usable & (mass > min_mass)
-        if not bool(usable.any()):
-            return None
-        scale = mass.clamp_min(1e-8).unsqueeze(-1)
-        target_azimuth = azimuth_logits.new_zeros((*mask.shape, ANGLE_BINS))
-        target_azimuth.scatter_add_(-1, gt_azimuth.unsqueeze(-2).expand(weight.shape), weight)
-        # Elevation is conditioned on azimuth, so condition on the dominant azimuth of the mixture.
-        dominant = target_azimuth.argmax(-1)
-        elevation_logits = self._elevation_logits(features, dominant)
-        target_elevation = elevation_logits.new_zeros((*mask.shape, ANGLE_BINS))
-        target_elevation.scatter_add_(-1, gt_elevation.unsqueeze(-2).expand(weight.shape), weight)
-        # The elevation head masks bins that are invalid for the conditioning azimuth.
-        target_elevation = target_elevation * self.angle_valid[dominant]
-        target_elevation = target_elevation / target_elevation.sum(-1, keepdim=True).clamp_min(1e-8)
-        return target_azimuth / scale, target_elevation, elevation_logits, usable
+        with torch.no_grad():
+            gt_valid = gt_ids < RD_TOTAL_CELLS
+            gt_azimuth, gt_elevation, gt_angle_valid, lower = self._xyz_to_angle_bins(gt_xyz, origin)
+            gt_row = (gt_ids // RD_DOPPLER_BINS).masked_fill(~gt_valid, 0)
+            gt_col = (gt_ids % RD_DOPPLER_BINS).masked_fill(~gt_valid, 0)
+            delta_r = (r_bin.unsqueeze(-1) - gt_row.unsqueeze(-2)) / sigma[0]
+            delta_v = (v_bin.unsqueeze(-1) - gt_col.unsqueeze(-2)) / sigma[1]
+            weight = torch.exp(-.5 * (delta_r.square() + delta_v.square()))
+            weight.masked_fill_(~(gt_valid & gt_angle_valid & lower).unsqueeze(-2), 0.)
+            mass = weight.sum(-1)
+            usable = usable & (mass > min_mass)
+            if not bool(usable.any()):
+                return None
+            # usable guarantees positive mass, including when min_mass is zero.
+            weights = weight[usable] / mass[usable].unsqueeze(-1)
+            azimuth = gt_azimuth.unsqueeze(-2).expand_as(weight)[usable]
+            elevation = gt_elevation.unsqueeze(-2).expand_as(weight)[usable]
+            target_azimuth = weights.new_zeros((len(weights), ANGLE_BINS))
+            target_azimuth.scatter_add_(-1, azimuth, weights)
+
+            query, gt = (weights > 0).nonzero(as_tuple=True)
+            pair, inverse = (query * ANGLE_BINS + azimuth[query, gt]).unique(return_inverse=True)
+            target_elevation = weights.new_zeros(len(pair) * ANGLE_BINS)
+            target_elevation.scatter_add_(0, inverse * ANGLE_BINS + elevation[query, gt], weights[query, gt])
+            target_elevation = target_elevation.reshape(-1, ANGLE_BINS)
+            query_count = len(weights)
+            del weight, weights, delta_r, delta_v, azimuth, elevation, inverse
+
+        azimuth_soft = -(target_azimuth * azimuth_logits[usable].log_softmax(-1)).sum(-1).mean()
+        selected_features = features[usable]
+        elevation_soft = selected_features.sum() * 0.
+        for start in range(0, len(pair), 1024):
+            block = slice(start, start + 1024)
+            query, azimuth = pair[block] // ANGLE_BINS, pair[block] % ANGLE_BINS
+            logits = self._elevation_logits(selected_features[query], azimuth)
+            # Only geometrically legal GT pairs have mass. Avoid 0 * -inf on masked bins.
+            log_probs = logits.log_softmax(-1).masked_fill(~self.angle_valid[azimuth], 0.)
+            elevation_soft = elevation_soft - (target_elevation[block] * log_probs).sum() / query_count
+        return azimuth_soft, elevation_soft, usable
 
     def _grid_direction(self, azimuth, elevation):
         return torch.stack((self.angle_sine[azimuth], self.angle_sine[elevation],
@@ -507,19 +546,11 @@ class RadarRDAngleModel(nn.Module):
             result = dict(mask=mask, losses=dict(loss=azimuth_ce + elevation_ce, azimuth_ce=azimuth_ce,
                                                 elevation_ce=elevation_ce))
             if unmatched_soft_weight > 0:
-                soft = self._unmatched_soft_targets(
+                soft = self._unmatched_soft_losses(
                     azimuth_logits, features, mask, target_mask, r_bin, v_bin, origin, gt_ids, gt_xyz,
                     unmatched_soft_sigma, unmatched_soft_min_mass)
                 if soft is not None:
-                    target_azimuth, target_elevation, soft_elevation_logits, usable = soft
-                    log_azimuth = azimuth_logits.log_softmax(-1).clamp_min(-1e4)
-                    log_elevation = soft_elevation_logits.log_softmax(-1).clamp_min(-1e4)
-                    soft_azimuth = -torch.where(target_azimuth > 0, target_azimuth * log_azimuth,
-                                                torch.zeros_like(target_azimuth)).sum(-1)
-                    soft_elevation = -torch.where(target_elevation > 0, target_elevation * log_elevation,
-                                                  torch.zeros_like(target_elevation)).sum(-1)
-                    azimuth_soft = soft_azimuth[usable].mean()
-                    elevation_soft = soft_elevation[usable].mean()
+                    azimuth_soft, elevation_soft, usable = soft
                     result['losses']['unmatched_soft_az_ce'] = azimuth_soft
                     result['losses']['unmatched_soft_el_ce'] = elevation_soft
                     result['losses']['loss'] = (result['losses']['loss']

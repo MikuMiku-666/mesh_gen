@@ -80,7 +80,8 @@ def _arguments(argv=None) -> argparse.Namespace:
     ):
         parser.add_argument('--' + name.replace('_', '-'), type=int)
     parser.add_argument('--channel-mults', type=int, nargs=4)
-    for name in ('prior_prob', 'focal_gamma', 'dice_weight', 'count_weight', 'min_pos_norm'):
+    for name in ('prior_prob', 'focal_gamma', 'dice_weight', 'count_weight', 'min_pos_norm',
+                 'nominal_radar_z_m'):
         parser.add_argument('--' + name.replace('_', '-'), type=float)
 
     parser.add_argument('--eval-every', type=int, default=1000)

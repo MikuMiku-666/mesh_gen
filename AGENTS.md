@@ -18,6 +18,13 @@
 - 队列运行期间不要同步 `radar_diffusion/*.py` 或 `tools/run_v4_capacity_experiments.py`；runner 在每阶段前校验 code hash，代码变化会导致后续阶段被拒绝。
 - 训练进程默认只读；停止/重启需用户明确确认。
 
+## GPU 显存
+
+- PPU 上 `ppu-smi` 接近整卡的占用读数**不等于真实需求**。2026-12-07 实测 `rd_angle` 测角训练长期停在 98,284/98,304 MiB（只剩 20 MiB），在 `--joint-detector-start-step` 打开检测器梯度后的第一个反向就 `CUDA error: out of memory`（死在 step 116,685）；同一 checkpoint 加 `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` 后 `--resume`、同样开检测器梯度，整段只占 17,514 MiB，零 OOM。旧读数主要是缓存分配器长期跑下来的碎片化段，不是模型需求。
+- 长训练一律带 `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`。判断显存压力要看能否从驱动申请到新块，不要只看占用读数，也不要因为"看起来满了"就砍 batch 或改双卡。
+- 显存峰值跳变点在检测器/关节梯度开启的那一步（`--joint-detector-scope full` 要为检测器 ResUNet 的反向保留激活）。跨这个节点 loss 口径也会变（joint 阶段把 RD 检测损失并入 total loss），前后 loss 数值不可直接比较。
+- OOM 复盘保留原 `stderr.log` 的栈，续跑写新日志文件。续跑脚本与原启动脚本只差环境变量和 `--resume`，其余逐字相同（2026-12-07 例：`runs/rd_angle_logits_parts_occupancy_joint_soft_20261207_gpu1_b8/launch_gpu1_resume_20261207.sh`）。
+
 ## 测试与验证
 
 - 后续所有模型的正式训练都要预设中途和最终的大验证节点。每个节点使用全量验证集或固定的 50% 验证子集，保存对应 checkpoint 与逐项指标，并保留大验证表现更好的候选权重。比较节点时使用相同验证帧和指标口径。日常小验证用于监测训练走势，模型选择以大验证为依据。测试集留给最终评估。

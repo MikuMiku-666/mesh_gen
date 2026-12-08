@@ -524,6 +524,21 @@ def scatter_gt_rd(
     return grid
 
 
+def verify_rd_grid(index: dict) -> None:
+    """Reject an RD cache whose recorded grid differs from the grid this process uses."""
+    grid = index.get('grid')
+    if grid is None:
+        return
+    expected = dict(range_bins=RD_RANGE_BINS, doppler_bins=RD_DOPPLER_BINS,
+                    zero_doppler_bin=RD_ZERO_DOPPLER, range_step_m=RANGE_STEP,
+                    velocity_step_mps=VELOCITY_STEP)
+    mismatched = {name: (grid.get(name), value) for name, value in expected.items()
+                  if not math.isclose(float(grid.get(name, math.nan)), float(value), rel_tol=1e-9)}
+    if mismatched:
+        raise ValueError(f'RD cache grid differs from the active RD grid: {mismatched}. '
+                         'Rebuild the RD cache or unset MESH_GEN_VELOCITY_STEP')
+
+
 class PairedRDClips(Dataset):
     """Join RadarClipDataset clips with a verified sparse SMPL/GT RD cache."""
 
@@ -553,6 +568,7 @@ class PairedRDClips(Dataset):
             raise ValueError(f'Unsupported RD cache version: {self.rd_index.get("version")!r}')
         if tuple(self.rd_index.get('rd_feature_names', ())) != RD_FEATURE_NAMES:
             raise ValueError('RD cache feature channel names differ from current RD_FEATURE_NAMES')
+        verify_rd_grid(self.rd_index)
         if self.rd_index.get('partial') and not allow_partial:
             raise ValueError('Complete RD cache required unless allow_partial=True')
 

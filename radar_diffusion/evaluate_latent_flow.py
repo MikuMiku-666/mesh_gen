@@ -37,6 +37,10 @@ def main(argv=None):
                         help='Compare AE Doppler and two RD assignments on the same generated XYZ')
     parser.add_argument('--rd-assignment', action='append', default=[], metavar='LABEL:KEY=VALUE,...',
                         help='Repeatable post-hoc RD assignment override, e.g. loose:reject_ambiguous=false')
+    parser.add_argument('--rd-angle-checkpoint', type=Path,
+                        help='Rank RD Doppler candidates with a trained logits direction model')
+    parser.add_argument('--rd-angle-detector', type=Path,
+                        help='Original detector paired with the direction checkpoint (defaults to --detector)')
     parser.add_argument('--compare-sampling-grid', action='store_true',
                         help='Compare original XYZ with radar-grid projection on the same samples')
     parser.add_argument('--occupancy-bank', type=Path,
@@ -53,10 +57,14 @@ def main(argv=None):
         parser.error('--compare-rd-velocity requires --rd-cache and --detector')
     if args.rd_assignment and not args.compare_rd_velocity:
         parser.error('--rd-assignment requires --compare-rd-velocity')
+    if args.rd_angle_checkpoint and not args.compare_rd_velocity:
+        parser.error('--rd-angle-checkpoint requires --compare-rd-velocity')
+    if args.rd_angle_detector and not args.rd_angle_checkpoint:
+        parser.error('--rd-angle-detector requires --rd-angle-checkpoint')
     if args.occupancy_bank is not None and not args.compare_sampling_grid:
         parser.error('--occupancy-bank requires --compare-sampling-grid')
     for path in (args.cache, args.codec, args.rf_root, args.rd_cache, args.detector,
-                 args.checkpoint, args.occupancy_bank):
+                 args.checkpoint, args.occupancy_bank, args.rd_angle_checkpoint, args.rd_angle_detector):
         if path is not None:
             _outside_source(path, args.output)
     if args.output.exists():
@@ -93,6 +101,7 @@ def main(argv=None):
         options['offbody_report'] = offbody
     comparison = None
     grid_comparison = None
+    collate = collate_clips
     if args.compare_sampling_grid:
         from .flow_sampling_grid import FlowSamplingGrid
         from .grid_occupancy import OccupancyBank
@@ -114,6 +123,7 @@ def main(argv=None):
             raise ValueError('Evaluation requires the original Stage 1 detector and RD cache')
         detector, _, rd_identity = load_detector(args.detector, device)
         data = PairedRDClips(clips, args.rd_cache, preload=True,
+                             include_anchors=args.rd_angle_checkpoint is not None,
                              include_velocity_reference=args.compare_rd_velocity)
         check_sources(data, rd_identity, args.split)
         if args.split == 'val' and data.identities != identity['val_rd']:
@@ -122,7 +132,35 @@ def main(argv=None):
         if args.compare_rd_velocity:
             from .rd_flow_velocity import RDFlowVelocityComparison, assignment_configs
 
-            comparison = RDFlowVelocityComparison(assignment_configs(args.rd_assignment))
+            scorer = None
+            if args.rd_angle_checkpoint:
+                from .evaluate_rd_angle import PROTOCOL as ANGLE_PROTOCOL
+                from .rd_angle_model import RDAngleConfig, RadarRDAngleModel
+                from .rd_flow_angle import RDFlowAngleScorer, collate_flow_angles
+
+                angle = load_checkpoint_file(args.rd_angle_checkpoint)
+                if angle.get('protocol') != ANGLE_PROTOCOL:
+                    raise ValueError('Expected a trained RD angle checkpoint')
+                angle_id = angle['identity']
+                model_config = RDAngleConfig(**angle_id['model'])
+                angle_detector_path = args.rd_angle_detector or args.detector
+                if (angle_id['cache'] != fingerprint or angle_id['detector'] != _file_hash(angle_detector_path)
+                        or model_config.mode != 'logits'):
+                    raise ValueError('Angle inference requires matching training-cache and detector provenance')
+                if args.split == 'val' and angle_id['val_rd'] != data.identities:
+                    raise ValueError('Validation RD cache differs from the angle checkpoint provenance')
+                if angle_detector_path != args.detector or 'detector_model' in angle:
+                    angle_detector, _, angle_rd_identity = load_detector(angle_detector_path, device)
+                    check_sources(data, angle_rd_identity, args.split)
+                    if 'detector_model' in angle:
+                        angle_detector.load_state_dict(angle['detector_model'])
+                else:
+                    angle_detector = detector
+                angle_model = RadarRDAngleModel(model_config).to(device).eval()
+                angle_model.load_state_dict(angle['model'])
+                scorer = RDFlowAngleScorer(angle_model, angle_detector, angle_id['threshold'])
+                collate = collate_flow_angles
+            comparison = RDFlowVelocityComparison(assignment_configs(args.rd_assignment), angle_scorer=scorer)
             options['rd_velocity_comparison'] = comparison
     else:
         if args.rf_root is None:
@@ -132,7 +170,7 @@ def main(argv=None):
             raise ValueError('Validation simulated clouds differ from checkpoint provenance')
     count = math.ceil(args.fraction * len(data))
     indices = cohort_indices(data, 0 if args.fraction == 1 else count, identity['validation_seed'])
-    loader = DataLoader(Subset(data, indices), batch_size=args.batch_size, collate_fn=collate_clips)
+    loader = DataLoader(Subset(data, indices), batch_size=args.batch_size, collate_fn=collate)
     print(f"{saved['stage']} {saved['phase_step']} | {args.split} {len(indices)}/{len(data)} clips", flush=True)
     report = validate(codec, flow, tqdm(loader, desc=f'Flow {args.split}', unit='batch'), device,
                       identity['val_steps'], identity['validation_seed'],
@@ -144,6 +182,9 @@ def main(argv=None):
                   velocity_reference='canonical')
     if comparison is not None:
         report['rd_velocity_comparison'] = comparison.report()
+        if args.rd_angle_checkpoint:
+            report['rd_velocity_comparison']['angle_checkpoint'] = str(args.rd_angle_checkpoint)
+            report['rd_velocity_comparison']['angle_step'] = angle['step']
     if grid_comparison is not None:
         report['sampling_grid_comparison'] = grid_comparison.report()
         if args.occupancy_bank is not None:

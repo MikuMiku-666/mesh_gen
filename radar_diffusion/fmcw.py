@@ -2,7 +2,9 @@
 
 from dataclasses import dataclass
 from functools import cached_property
+import math
 from numbers import Integral
+import os
 
 import numpy as np
 from scipy.fft import fft, fftshift
@@ -21,7 +23,12 @@ SLOW = 128
 RAW_SHAPE = (SLOW * TX, RX, SAMPLES)
 RAW_FRAME_BYTES = int(np.prod(RAW_SHAPE)) * 2
 RANGE_STEP = C * ADC_RATE / (2 * SAMPLES * SLOPE)
-VELOCITY_STEP = C / (2 * START_HZ * TX * CHIRP_PERIOD * SLOW)
+# Radars that quantize Doppler differently (MM-Fi: 0.604 m/s) override the hardware step.
+# The RD cache records the grid it was built with and is verified against this on load.
+VELOCITY_STEP = float(os.environ.get('MESH_GEN_VELOCITY_STEP')
+                      or C / (2 * START_HZ * TX * CHIRP_PERIOD * SLOW))
+if not math.isfinite(VELOCITY_STEP) or VELOCITY_STEP <= 0:
+    raise ValueError('MESH_GEN_VELOCITY_STEP must be a finite positive velocity step in m/s')
 
 CFAR_GUARD = 5
 CFAR_TRAINING = 3

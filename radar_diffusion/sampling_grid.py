@@ -4,6 +4,8 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.spatial import cKDTree
 
+from .fmcw import VELOCITY_STEP
+
 
 @dataclass(frozen=True)
 class SamplingGridConfig:
@@ -13,7 +15,7 @@ class SamplingGridConfig:
     angle_limit_deg: float = 80.
     range_min_m: float = .2
     range_max_m: float = 8.
-    doppler_step_mps: float = .06053073347107438
+    doppler_step_mps: float = VELOCITY_STEP
 
 
 def grid_profile(name, origin=None):

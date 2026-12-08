@@ -2,14 +2,15 @@ import copy
 
 import pytest
 import torch
+import torch.nn.functional as F
 
-from radar_diffusion.rd_angle_model import ANGLE_BINS, RadarRDAngleModel, RDAngleConfig
+from radar_diffusion.rd_angle_model import ANGLE_BINS, RadarRDAngleModel, RDAngleConfig, unmatched_soft_config
 from radar_diffusion.rd_angle_parts import (
     ARM_GATE_PROTOCOL, OCCUPANCY_LOSS_PROTOCOL, PART_NAMES, BodyPartCoverage, arm_consistency_flags,
     balanced_part_mean, occupancy_losses, part_membership,
 )
 from radar_diffusion.rd_init import RD_DOPPLER_BINS, RD_TOTAL_CELLS
-from radar_diffusion.train_rd_angle import _check_resume_identity, _part_query_pool
+from radar_diffusion.train_rd_angle import _arguments, _check_resume_identity, _part_query_pool
 from test_rd_angle import _angle_batch
 
 
@@ -77,6 +78,39 @@ def test_prethreshold_pool_recovers_missed_gt_and_accounts_for_all_rd_mass():
     omitted = torch.ones_like(probs, dtype=torch.bool).flatten()
     omitted[pool[pool < RD_TOTAL_CELLS]] = False
     assert (logits.grad.flatten()[omitted] > 0).all()
+
+
+def test_soft_pool_reserves_exact_gt_targets_without_exposing_them_as_keys():
+    cell = 20 * RD_DOPPLER_BINS
+    truth_ids = torch.tensor([[[cell + 10, cell + 12]]])
+    truth = torch.tensor([[[[.1, .2, 1.], [-.2, .1, 1.1]]]])
+    batch = dict(gt_ids=truth_ids, gt_xyzv=torch.cat((truth, torch.zeros(1, 1, 2, 1)), -1))
+    predicted = torch.tensor([[[cell + 11]]])
+    probs = torch.zeros(1, 1, 128, 128)
+    probs.flatten(-2)[..., cell + 11] = .8
+    # Before pool expansion, the displaced prediction had claimed one GT point.
+    old_target = truth[..., :1, :]
+    args = (batch, dict(probs=probs), predicted, old_target, torch.ones_like(predicted, dtype=torch.bool), .25, 1)
+    legacy_pool, _, legacy_mask, legacy_context, _, _ = _part_query_pool(*args)
+    pool, xyz, target_mask, context, existence, residual = _part_query_pool(*args, exact_gt_targets=True)
+    torch.testing.assert_close(pool, legacy_pool)
+    torch.testing.assert_close(context, legacy_context)
+    assert context.tolist() == [[[False, True, False]]]
+    assert legacy_mask.tolist() == [[[False, True, False]]]
+    assert target_mask.tolist() == [[[True, False, True]]]
+    torch.testing.assert_close(xyz[target_mask], truth.flatten(0, 2))
+    torch.testing.assert_close(existence.sum(-1) + residual, probs.sum((-1, -2)))
+
+    # Hard labels for auxiliary cells must not affect predictions' attention context.
+    torch.manual_seed(3)
+    model = RadarRDAngleModel(RDAngleConfig(8, 4, 1., width=16, mode='logits'))
+    inputs, detector, _ = _angle_batch()
+    original = predicted.expand(1, 2, 1)
+    expanded = pool.expand(1, 2, 3)
+    keys = context.expand(1, 2, 3)
+    expected = model(inputs, detector, original)['xyz']
+    actual = model(inputs, detector, expanded, context_mask=keys)['xyz'][..., 1:2, :]
+    torch.testing.assert_close(actual, expected)
 
 
 @pytest.mark.parametrize('temperature', [1., .5])
@@ -150,6 +184,110 @@ def test_resume_rejects_a_checkpoint_trained_without_the_arm_gate():
     with pytest.raises(ValueError):
         _check_resume_identity(saved, identity, False)
     _check_resume_identity(saved, identity, True)
+
+
+def test_soft_identity_records_the_protocol_and_rejects_silent_loss_changes():
+    assert unmatched_soft_config(0., (1.5, 1.5), .05) is None
+    config = unmatched_soft_config(.5, (1.5, 1.5), .05)
+    assert config['protocol'] and config['hard_targets'] == 'pool_exact_first_v1'
+    assert config['weight'] == .5 and config['sigma'] == [1.5, 1.5] and config['min_mass'] == .05
+    identity = dict(model={'width': 16}, cache='abc', batch_size=8,
+                    body_parts={'loss_protocol': OCCUPANCY_LOSS_PROTOCOL})
+    saved = dict(protocol='radar_rd_angle_v2', identity=identity)
+    enabled = identity | {'unmatched_soft': config}
+    for migrate in (False, True):
+        _check_resume_identity(saved, identity, migrate)
+        with pytest.raises(ValueError):
+            _check_resume_identity(saved, enabled, migrate)
+        active = saved | {'identity': enabled}
+        _check_resume_identity(active, copy.deepcopy(enabled), migrate)
+        with pytest.raises(ValueError):
+            _check_resume_identity(active, identity, migrate)
+        for name, value in [('protocol', 'other'), ('weight', .2), ('sigma', [2., 1.5]),
+                            ('min_mass', .1), ('hard_targets', 'other')]:
+            changed = copy.deepcopy(enabled)
+            changed['unmatched_soft'][name] = value
+            with pytest.raises(ValueError):
+                _check_resume_identity(active, changed, migrate)
+
+
+@pytest.mark.parametrize('flags', [
+    ['--unmatched-soft-weight', '-1'], ['--unmatched-soft-weight', 'nan'],
+    ['--unmatched-soft-weight', 'inf'], ['--unmatched-soft-sigma', '0', '1'],
+    ['--unmatched-soft-sigma', '1', '-1'], ['--unmatched-soft-sigma', 'nan', '1'],
+    ['--unmatched-soft-min-mass', '-1'], ['--unmatched-soft-min-mass', 'nan'],
+    ['--unmatched-soft-weight', '.1', '--mode', 'deterministic'],
+])
+def test_soft_arguments_reject_invalid_settings(flags):
+    required = ['--cache', 'cache', '--rd-cache', 'rd', '--detector', 'detector',
+                '--output', 'output', '--steps', '2', '--mode', 'logits']
+    with pytest.raises(SystemExit):
+        _arguments(required + flags)
+
+
+@pytest.mark.parametrize('angles', [((-10, -30), (10, 30)), ((40, 10), (10, 55)), ((10, -30), (10, 30))])
+def test_soft_joint_nll_and_gradients_match_each_gt_conditioning_angle(angles):
+    torch.manual_seed(7)
+    model = RadarRDAngleModel(RDAngleConfig(8, 4, 1., width=16, mode='logits'))
+    features = torch.randn(1, 1, 1, 16, requires_grad=True)
+    az_logits = model.azimuth_head(features)
+    azimuth, elevation = (torch.tensor(axis) + 80 for axis in zip(*angles))
+    origin = torch.tensor([[[[0., 0., 2.404]]]])
+    points = origin + 1.5 * model._grid_direction(azimuth, elevation)[None, None]
+    ids = torch.tensor([[[30 * RD_DOPPLER_BINS + 10, 30 * RD_DOPPLER_BINS + 12, RD_TOTAL_CELLS]]])
+    # The padding point must never contribute to either angular target.
+    points = torch.cat((points, torch.zeros(1, 1, 1, 3)), -2)
+    mask = torch.ones(1, 1, 1, dtype=torch.bool)
+    az_loss, el_loss, usable = model._unmatched_soft_losses(
+        az_logits, features, mask, ~mask, torch.full_like(mask, 30, dtype=torch.long),
+        torch.full_like(mask, 11, dtype=torch.long), origin, ids, points, (1.5, 1.5), .05)
+    assert usable.all()
+    # Both GT cells have the same RD distance, hence weight 1/2. Use the correct
+    # GT azimuth for each elevation CE, including when the crossed pair is illegal.
+    expected_az = sum(F.cross_entropy(az_logits.reshape(1, -1), a[None]) for a in azimuth) / 2
+    expected_el = sum(F.cross_entropy(model._elevation_logits(features.reshape(1, -1), a[None]), e[None])
+                      for a, e in zip(azimuth, elevation)) / 2
+    torch.testing.assert_close(az_loss, expected_az)
+    torch.testing.assert_close(el_loss, expected_el)
+    parameters = (features, *model.azimuth_head.parameters(), *model.elevation_head.parameters(),
+                  *model.azimuth_embedding.parameters())
+    actual_grads = torch.autograd.grad(az_loss + el_loss, parameters, retain_graph=True)
+    expected_grads = torch.autograd.grad(expected_az + expected_el, parameters)
+    for actual, expected in zip(actual_grads, expected_grads):
+        assert torch.isfinite(actual).all()
+        torch.testing.assert_close(actual, expected, atol=2e-6, rtol=2e-5)
+
+
+def test_soft_joint_loss_normalizes_each_query_and_skips_distant_queries():
+    torch.manual_seed(7)
+    model = RadarRDAngleModel(RDAngleConfig(8, 4, 1., width=16, mode='logits'))
+    features = torch.randn(1, 1, 3, 16, requires_grad=True)
+    az_logits = model.azimuth_head(features)
+    azimuth, elevation = torch.tensor([70, 90]), torch.tensor([50, 110])
+    origin = torch.tensor([[[[0., 0., 2.404]]]])
+    points = origin + 1.5 * model._grid_direction(azimuth, elevation)[None, None]
+    ids = torch.tensor([[[30 * RD_DOPPLER_BINS + 10, 30 * RD_DOPPLER_BINS + 12]]])
+    mask = torch.ones(1, 1, 3, dtype=torch.bool)
+    actual = model._unmatched_soft_losses(
+        az_logits, features, mask, ~mask, torch.tensor([[[30, 30, 100]]]),
+        torch.tensor([[[11, 14, 100]]]), origin, ids, points, (1.5, 1.5), .05)
+    az_loss, el_loss, usable = actual
+    assert usable.tolist() == [[[True, True, False]]]
+    expected_az = features.new_zeros(())
+    expected_el = features.new_zeros(())
+    for q, velocity_bin in enumerate((11, 14)):
+        weights = torch.exp(-.5 * ((torch.tensor([10., 12.]) - velocity_bin) / 1.5).square())
+        weights /= weights.sum()
+        for a, e, w in zip(azimuth, elevation, weights):
+            expected_az += w * F.cross_entropy(az_logits[0, 0, q:q+1], a[None]) / 2
+            logits = model._elevation_logits(features[0, 0, q:q+1], a[None])
+            expected_el += w * F.cross_entropy(logits, e[None]) / 2
+    torch.testing.assert_close(az_loss, expected_az)
+    torch.testing.assert_close(el_loss, expected_el)
+    gradients, = torch.autograd.grad(az_loss + el_loss, features)
+    assert torch.isfinite(gradients).all()
+    assert gradients[..., :2, :].abs().sum() > 0
+    assert (gradients[..., 2, :] == 0).all()
 
 
 def test_unmatched_soft_targets_supervise_cells_without_a_one_to_one_target():

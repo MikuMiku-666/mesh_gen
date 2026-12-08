@@ -28,6 +28,8 @@ class AssignmentConfig:
     ambiguity_margin: float = .05
     ambiguity_min_velocity_bins: int = 2
     reject_ambiguous: bool = True
+    angle_weight: float = .35
+    angle_min_mass: float = .05
 
 
 @dataclass(frozen=True)
@@ -108,7 +110,15 @@ def _ambiguous_matches(cost, rows, cols, doppler, config):
     return ambiguous | (distant & (alternative <= config.ambiguity_margin)).any(axis=1)
 
 
-def assign_rd_velocity(points, probability, radar, *, anchors=None, surface_velocity=None,
+def _range_eligibility(points, radar, cells, radius):
+    slant = np.linalg.norm(points - radar, axis=1) / RANGE_STEP
+    rounded = np.rint(slant)
+    in_bounds = (rounded >= 0) & (rounded < RD_RANGE_BINS)
+    rows = cells // RD_DOPPLER_BINS
+    return slant, in_bounds[:, None] & (np.abs(rounded[:, None] - rows) <= radius)
+
+
+def assign_rd_velocity(points, probability, radar, *, anchors=None, surface_velocity=None, angle_mass=None,
                        config=AssignmentConfig()):
     """Match one frame in world coordinates. Unassigned points have NaN velocity."""
     points, radar = np.asarray(points, dtype=float), np.asarray(radar, dtype=float)
@@ -121,11 +131,9 @@ def assign_rd_velocity(points, probability, radar, *, anchors=None, surface_velo
     if not len(points) or not len(cells):
         return result
 
-    slant_bins = np.linalg.norm(points - radar, axis=1) / RANGE_STEP
+    slant_bins, eligible = _range_eligibility(points, radar, cells, config.range_radius_bins)
     rounded = np.rint(slant_bins)
-    in_bounds = (rounded >= 0) & (rounded < RD_RANGE_BINS)
     distance_id, doppler_id = np.divmod(cells, RD_DOPPLER_BINS)
-    eligible = in_bounds[:, None] & (np.abs(rounded[:, None] - distance_id) <= config.range_radius_bins)
     active = np.flatnonzero(eligible.any(axis=1))
     reachable = np.flatnonzero(eligible.any(axis=0))
     if not len(active):
@@ -138,7 +146,12 @@ def assign_rd_velocity(points, probability, radar, *, anchors=None, surface_velo
     if surface_velocity is not None:
         cost += _smpl_motion_cost(points[active], np.asarray(anchors), np.asarray(surface_velocity),
                                   radar, cell_velocity, config)
-    cost = np.where(eligible[np.ix_(active, reachable)] & (cost < config.unmatched_cost), cost, np.inf)
+    eligible = eligible[np.ix_(active, reachable)]
+    if angle_mass is not None:
+        mass = angle_mass(points[active], radar, cells, eligible)
+        cost -= config.angle_weight * np.log(np.maximum(mass, 1.e-12) / config.angle_min_mass)
+        eligible &= mass >= config.angle_min_mass
+    cost = np.where(eligible & (cost < config.unmatched_cost), cost, np.inf)
     affordable = int(np.isfinite(cost).any(axis=1).sum())
     # Each row gets its own unmatched option. Real columns are shared between rows.
     dummy = np.full((len(active), len(active)), np.inf)
@@ -231,12 +244,21 @@ def _same_point_control(distance, ae_velocity, method_velocity, reference_v):
 class RDFlowVelocityComparison:
     """Compare the AE Doppler head with post-hoc RD assignment on identical generated points."""
 
-    def __init__(self, configs=None):
+    def __init__(self, configs=None, angle_scorer=None):
         self.configs = dict(configs or {'default': AssignmentConfig()})
+        self.angle_scorer = angle_scorer
+        self.fast2 = {}
+        self.oracle = {label: [0, 0] for label in self.configs}
+        if angle_scorer is not None and any(
+                config.threshold != angle_scorer.threshold or config.angle_min_mass <= 0
+                for config in self.configs.values()):
+            raise ValueError('Angle comparison requires the checkpoint threshold and positive angle_min_mass')
         self.rows = {'ae_head': []}
         for label in self.configs:
             for name in ('rd_range_confidence', 'rd_smpl', 'rd_range_hybrid', 'rd_smpl_hybrid', 'rd_pred'):
                 self.rows[self._key(name, label)] = []
+            if angle_scorer is not None:
+                self.rows[self._key('rd_angle_hybrid', label)] = []
         self.smpl_frames = 0
 
     @staticmethod
@@ -270,10 +292,21 @@ class RDFlowVelocityComparison:
             metrics.update(rd_assigned_points=assigned)
         return metrics
 
+    def _record_fast2(self, name, velocity, fast_v, nearby):
+        points, hits = self.fast2.setdefault(name, np.zeros(2, dtype=np.int64))
+        matched = joint_velocity_hits(nearby, fast_v, velocity)
+        self.fast2[name][:] = points + len(fast_v), hits + matched.sum()
+
     def add(self, *, sequence, points, ae_velocity, reference, reference_velocity,
-            anchors, surface_velocity, radar, probability, rd_gt):
+            anchors, surface_velocity, radar, probability, rd_gt, angle_mass=None):
         distance = cdist(reference, points)
         measured = np.flatnonzero(rd_gt)
+        if angle_mass is not None:
+            from .rd_flow_angle import candidate_fast_oracle
+
+            fast = np.abs(reference_velocity) >= 2.
+            fast_v, nearby = reference_velocity[fast], distance[fast] <= .05
+            self._record_fast2('ae_head', ae_velocity, fast_v, nearby)
         self.smpl_frames += int(surface_velocity is not None)
         self.rows['ae_head'].append(dict(sequence=sequence, **self._metrics(
             points, ae_velocity, reference, reference_velocity, anchors, radar, distance, measured)))
@@ -284,17 +317,29 @@ class RDFlowVelocityComparison:
             range_match = assign_rd_velocity(points, probability, radar, config=config)
             smpl_match = range_match if surface_velocity is None else assign_rd_velocity(
                 points, probability, radar, anchors=anchors, surface_velocity=surface_velocity, config=config)
-            for name, hybrid, assignment in (('rd_range_confidence', 'rd_range_hybrid', range_match),
-                                             ('rd_smpl', 'rd_smpl_hybrid', smpl_match)):
-                self.rows[self._key(name, label)].append(dict(sequence=sequence, **self._metrics(
-                    points, assignment.velocity_mps, reference, reference_velocity, anchors, radar, distance,
-                    measured, ae_velocity=ae_velocity, assignment=assignment, predicted=predicted)))
+            assignments = [('rd_range_confidence', 'rd_range_hybrid', range_match),
+                           ('rd_smpl', 'rd_smpl_hybrid', smpl_match)]
+            if angle_mass is not None:
+                angle_match = assign_rd_velocity(points, probability, radar, angle_mass=angle_mass, config=config)
+                assignments.append((None, 'rd_angle_hybrid', angle_match))
+                _, eligible = _range_eligibility(points, radar, predicted, config.range_radius_bins)
+                self.oracle[label][0] += len(fast_v)
+                self.oracle[label][1] += candidate_fast_oracle(nearby, fast_v, predicted, eligible)
+            for name, hybrid, assignment in assignments:
+                if name is not None:
+                    self.rows[self._key(name, label)].append(dict(sequence=sequence, **self._metrics(
+                        points, assignment.velocity_mps, reference, reference_velocity, anchors, radar, distance,
+                        measured, ae_velocity=ae_velocity, assignment=assignment, predicted=predicted)))
                 # Keep the AE velocity wherever the RD map could not be assigned, so the RD metrics
                 # measure the assignment itself instead of the number of refused points.
                 fallback = np.where(assignment.valid, assignment.velocity_mps, ae_velocity)
-                self.rows[self._key(hybrid, label)].append(dict(sequence=sequence, **self._metrics(
+                metrics = self._metrics(
                     points, fallback, reference, reference_velocity, anchors, radar, distance, measured,
-                    ae_velocity=ae_velocity, assigned=int(assignment.valid.sum()))))
+                    ae_velocity=ae_velocity if angle_mass is None else None, assigned=int(assignment.valid.sum()))
+                if angle_mass is not None:
+                    metrics.update(_same_point_control(distance, ae_velocity, assignment.velocity_mps, reference_velocity))
+                    self._record_fast2(self._key(hybrid, label), fallback, fast_v, nearby)
+                self.rows[self._key(hybrid, label)].append(dict(sequence=sequence, **metrics))
 
     def report(self):
         methods = {}
@@ -325,7 +370,15 @@ class RDFlowVelocityComparison:
                                   same_point_ae_within_1_bin=control['same_point_ae_bin_hits'] / points,
                                   same_point_method_within_1_bin=control['same_point_method_bin_hits'] / points)
             methods[name]['point_pooled'] = totals
-        return dict(protocol='rd_flow_velocity_comparison_v2',
-                    assignment={label: asdict(config) for label, config in self.configs.items()},
-                    velocity_reference='raw', smpl_motion_frames=self.smpl_frames,
-                    frames=len(self.rows['ae_head']), methods=methods)
+        result = dict(protocol='rd_flow_velocity_comparison_v2',
+                      assignment={label: asdict(config) for label, config in self.configs.items()},
+                      velocity_reference='raw', smpl_motion_frames=self.smpl_frames,
+                      frames=len(self.rows['ae_head']), methods=methods)
+        if self.angle_scorer is not None:
+            result['protocol'] = 'rd_flow_velocity_comparison_v3'
+            for name, (points, hits) in self.fast2.items():
+                methods[name]['point_pooled']['fast2_joint_recall_5cm'] = float(hits / points) if points else None
+            result['fast2_candidate_oracle'] = {
+                label: dict(gt_points=points, hits=hits, recall=hits / points if points else None)
+                for label, (points, hits) in self.oracle.items()}
+        return result

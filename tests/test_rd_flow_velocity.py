@@ -44,6 +44,30 @@ def test_unique_cell_can_be_used_once_and_nearby_range_rows_are_legal():
     assert np.isnan(result.velocity_mps[1:]).all()
 
 
+def test_direction_mass_resolves_same_range_and_preserves_fallback():
+    radar, points, _, probability = _opposing_motion()
+    expected = np.array([20., -20.]) * VELOCITY_STEP
+
+    def direction_mass(xyz, origin, cells, eligible):
+        np.testing.assert_array_equal(cells, [20 * 128 + 44, 20 * 128 + 84])
+        np.testing.assert_array_equal(eligible, np.ones((2, 2), dtype=bool))
+        return np.array([[.01, .9], [.8, .01]])
+
+    result = assign_rd_velocity(points, probability, radar, angle_mass=direction_mass)
+    np.testing.assert_allclose(result.velocity_mps, expected)
+    comparison = RDFlowVelocityComparison(angle_scorer=SimpleNamespace(threshold=.25))
+    comparison.add(sequence='one', points=points, ae_velocity=-expected, reference=points,
+                   reference_velocity=expected, anchors=points, surface_velocity=None,
+                   radar=radar, probability=probability, rd_gt=probability > 0,
+                   angle_mass=direction_mass)
+    method = comparison.report()['methods']['rd_angle_hybrid']
+    assert method['point_pooled']['same_point_method_mae_mps'] == pytest.approx(0.)
+
+    rejected = assign_rd_velocity(points, probability, radar,
+                                  angle_mass=lambda *args: np.full((2, 2), .01))
+    assert not rejected.valid.any()
+
+
 def test_comparison_keeps_unknown_velocities_in_full_fast_reference_denominator():
     radar, points, motion, probability = _opposing_motion()
     reference_v = np.array([20., -20.]) * VELOCITY_STEP
