@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import isfinite, log
+from math import isfinite, log, pi
 
 import torch
 from torch import nn
@@ -32,13 +32,18 @@ class RadarRDDetectorConfig:
     count_weight: float = 0.10
     min_pos_norm: float = 32.0
     nominal_radar_z_m: float = 2.34
+    doppler_circular: bool = False
+    doppler_row_attn: bool = False
+    doppler_row_attn_heads: int = 4
 
     def __post_init__(self):
         object.__setattr__(self, 'channel_mults', tuple(int(m) for m in self.channel_mults))
+        if not isinstance(self.doppler_circular, bool) or not isinstance(self.doppler_row_attn, bool):
+            raise ValueError('doppler_circular and doppler_row_attn must be booleans')
         ints = (
             self.feature_dim, self.window, self.clip_frames, self.in_rd_channels,
             self.cond_width, self.cond_heads, self.base_channels, self.norm_groups,
-            self.bottleneck_heads, *self.channel_mults,
+            self.bottleneck_heads, self.doppler_row_attn_heads, *self.channel_mults,
         )
         if any(type(v) is not int or v < 1 for v in ints):
             raise ValueError('Detector dimensions and channel multipliers must be positive integers')
@@ -51,6 +56,10 @@ class RadarRDDetectorConfig:
             raise ValueError('Every stage channel width must be divisible by norm_groups')
         if widths[-1] % self.bottleneck_heads != 0:
             raise ValueError('Bottleneck width must be divisible by bottleneck_heads')
+        if self.doppler_row_attn and (
+            widths[1] % self.doppler_row_attn_heads != 0 or widths[2] % self.doppler_row_attn_heads != 0
+        ):
+            raise ValueError('Stage 1 and 2 channel widths must be divisible by doppler_row_attn_heads')
         if self.context_frames < 0 or (0 < self.context_frames < self.window + self.clip_frames - 1):
             raise ValueError('context_frames must be 0 or cover all local windows in the clip')
         if not (isfinite(self.prior_prob) and 1e-5 < self.prior_prob < 0.5):
@@ -145,14 +154,97 @@ class _RDConditionEncoder(nn.Module):
         return self.temporal(frame_cond + self.frame_pos[:frames])
 
 
+class _CylindricalConv2d(nn.Module):
+    """2D convolution with zero padding along range (H) and circular wrap along Doppler (W)."""
+
+    def __init__(
+        self,
+        in_channels: int,
+        out_channels: int,
+        kernel_size: int,
+        *,
+        stride: int = 1,
+        padding: int = 0,
+        groups: int = 1,
+        bias: bool = True,
+    ):
+        super().__init__()
+        self.pad_h = int(padding)
+        self.pad_w = int(padding)
+        self.conv = nn.Conv2d(
+            in_channels,
+            out_channels,
+            kernel_size=kernel_size,
+            stride=stride,
+            padding=0,
+            groups=groups,
+            bias=bias,
+        )
+
+    @property
+    def weight(self) -> nn.Parameter:
+        return self.conv.weight
+
+    @property
+    def bias(self) -> nn.Parameter | None:
+        return self.conv.bias
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.pad_w > 0:
+            x = torch.cat((x[..., -self.pad_w:], x, x[..., :self.pad_w]), dim=-1)
+        if self.pad_h > 0:
+            x = F.pad(x, (0, 0, self.pad_h, self.pad_h), mode='constant', value=0.0)
+        return self.conv(x)
+
+
+def _make_conv2d(
+    in_channels: int,
+    out_channels: int,
+    kernel_size: int,
+    *,
+    stride: int = 1,
+    padding: int = 0,
+    groups: int = 1,
+    bias: bool = True,
+    doppler_circular: bool = False,
+) -> nn.Module:
+    if doppler_circular and padding > 0:
+        return _CylindricalConv2d(
+            in_channels,
+            out_channels,
+            kernel_size,
+            stride=stride,
+            padding=padding,
+            groups=groups,
+            bias=bias,
+        )
+    return nn.Conv2d(
+        in_channels,
+        out_channels,
+        kernel_size=kernel_size,
+        stride=stride,
+        padding=padding,
+        groups=groups,
+        bias=bias,
+    )
+
+
 class _FiLMResBlock2d(nn.Module):
-    def __init__(self, in_ch: int, out_ch: int, cond_dim: int, groups: int):
+    def __init__(
+        self,
+        in_ch: int,
+        out_ch: int,
+        cond_dim: int,
+        groups: int,
+        *,
+        doppler_circular: bool = False,
+    ):
         super().__init__()
         in_groups = groups if in_ch % groups == 0 else 1
         self.norm1 = nn.GroupNorm(in_groups, in_ch)
-        self.conv1 = nn.Conv2d(in_ch, out_ch, kernel_size=3, padding=1)
+        self.conv1 = _make_conv2d(in_ch, out_ch, 3, padding=1, doppler_circular=doppler_circular)
         self.norm2 = nn.GroupNorm(groups, out_ch)
-        self.conv2 = nn.Conv2d(out_ch, out_ch, kernel_size=3, padding=1)
+        self.conv2 = _make_conv2d(out_ch, out_ch, 3, padding=1, doppler_circular=doppler_circular)
         self.film = nn.Linear(cond_dim, 2 * out_ch)
         self.skip = nn.Identity() if in_ch == out_ch else nn.Conv2d(in_ch, out_ch, kernel_size=1)
 
@@ -185,6 +277,43 @@ class _TemporalMix2d(nn.Module):
         return x + h.reshape(bf, ch, height, width)
 
 
+class _DopplerRowAttention2d(nn.Module):
+    """Range-independent 1D multi-head self-attention along Doppler (W) with circular relative bias."""
+
+    def __init__(self, channels: int, heads: int, groups: int, width: int):
+        super().__init__()
+        if channels % heads != 0:
+            raise ValueError(f'channels ({channels}) must be divisible by heads ({heads})')
+        self.channels = int(channels)
+        self.heads = int(heads)
+        self.head_dim = self.channels // self.heads
+        self.width = int(width)
+        self.scale = self.head_dim ** -0.5
+
+        self.norm = nn.GroupNorm(groups, channels)
+        self.qkv = nn.Linear(channels, 3 * channels)
+        self.rel_bias = nn.Parameter(torch.zeros(self.heads, self.width))
+        idx = torch.arange(self.width, dtype=torch.long)
+        self.register_buffer('rel_index', (idx[:, None] - idx[None, :]) % self.width, persistent=False)
+        self.proj = nn.Conv2d(channels, channels, kernel_size=1)
+        nn.init.zeros_(self.proj.weight)
+        nn.init.zeros_(self.proj.bias)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        bf, ch, height, width = x.shape
+        if width != self.width:
+            raise ValueError(f'Expected Doppler width {self.width}, got {width}')
+        tokens = self.norm(x).permute(0, 2, 3, 1).reshape(bf * height, width, ch)
+        qkv = self.qkv(tokens).reshape(bf * height, width, 3, self.heads, self.head_dim)
+        q, k, v = qkv.permute(2, 0, 3, 1, 4).unbind(0)
+        scores = torch.matmul(q, k.transpose(-2, -1)) * self.scale
+        scores = scores + self.rel_bias[:, self.rel_index].unsqueeze(0)
+        attn = torch.softmax(scores, dim=-1)
+        out = torch.matmul(attn, v)
+        out = out.transpose(1, 2).reshape(bf, height, width, ch).permute(0, 3, 1, 2).contiguous()
+        return x + self.proj(out)
+
+
 class _SpatialSelfAttention2d(nn.Module):
     """Global RD-plane competition block at the 16x16 bottleneck."""
 
@@ -213,46 +342,83 @@ class RadarRDDetector(nn.Module):
         c0, c1, c2, c3 = (config.base_channels * m for m in config.channel_mults)
         g = config.norm_groups
         cdim = config.cond_width
+        circ = config.doppler_circular
 
         r_vals = (torch.arange(RD_RANGE_BINS, dtype=torch.float32) * RANGE_STEP) / 8.0
         v_bins = torch.arange(RD_DOPPLER_BINS, dtype=torch.float32) - RD_ZERO_DOPPLER
-        v_vals = (v_bins * VELOCITY_STEP) / 4.0
         dc_notch = torch.exp(-0.5 * (v_bins / 1.5).square())
         r_grid = r_vals[:, None].expand(RD_RANGE_BINS, RD_DOPPLER_BINS)
-        v_grid = v_vals[None, :].expand(RD_RANGE_BINS, RD_DOPPLER_BINS)
         notch_grid = dc_notch[None, :].expand(RD_RANGE_BINS, RD_DOPPLER_BINS)
-        self.register_buffer(
-            'coord_grid',
-            torch.stack((r_grid, v_grid, notch_grid), dim=0),
-            persistent=False,
-        )
+        if circ:
+            theta = (2.0 * pi / RD_DOPPLER_BINS) * v_bins
+            v_cos_grid = torch.cos(theta)[None, :].expand(RD_RANGE_BINS, RD_DOPPLER_BINS)
+            v_sin_grid = torch.sin(theta)[None, :].expand(RD_RANGE_BINS, RD_DOPPLER_BINS)
+            coord_stack = torch.stack((r_grid, v_cos_grid, v_sin_grid, notch_grid), dim=0)
+        else:
+            v_vals = (v_bins * VELOCITY_STEP) / 4.0
+            v_grid = v_vals[None, :].expand(RD_RANGE_BINS, RD_DOPPLER_BINS)
+            coord_stack = torch.stack((r_grid, v_grid, notch_grid), dim=0)
+        self.register_buffer('coord_grid', coord_stack, persistent=False)
 
         self.condition_encoder = _RDConditionEncoder(config)
-        in_total = config.in_rd_channels + 3
-        self.local_splat = nn.Conv2d(
-            config.in_rd_channels, config.in_rd_channels, kernel_size=5, padding=2,
-            groups=config.in_rd_channels, bias=False,
+        in_total = config.in_rd_channels + self.coord_grid.shape[0]
+        self.local_splat = _make_conv2d(
+            config.in_rd_channels, config.in_rd_channels, 5, padding=2,
+            groups=config.in_rd_channels, bias=False, doppler_circular=circ,
         )
         self._init_local_splat()
-        self.stem = nn.Conv2d(in_total + config.in_rd_channels, c0, kernel_size=3, padding=1)
+        self.stem = _make_conv2d(in_total + config.in_rd_channels, c0, 3, padding=1, doppler_circular=circ)
 
-        self.enc0 = nn.ModuleList([_FiLMResBlock2d(c0, c0, cdim, g), _FiLMResBlock2d(c0, c0, cdim, g)])
-        self.down1 = nn.Conv2d(c0, c1, kernel_size=3, stride=2, padding=1)
-        self.enc1 = nn.ModuleList([_FiLMResBlock2d(c1, c1, cdim, g), _FiLMResBlock2d(c1, c1, cdim, g)])
-        self.down2 = nn.Conv2d(c1, c2, kernel_size=3, stride=2, padding=1)
-        self.enc2 = nn.ModuleList([_FiLMResBlock2d(c2, c2, cdim, g), _FiLMResBlock2d(c2, c2, cdim, g)])
+        self.enc0 = nn.ModuleList([
+            _FiLMResBlock2d(c0, c0, cdim, g, doppler_circular=circ),
+            _FiLMResBlock2d(c0, c0, cdim, g, doppler_circular=circ),
+        ])
+        self.down1 = _make_conv2d(c0, c1, 3, stride=2, padding=1, doppler_circular=circ)
+        self.enc1 = nn.ModuleList([
+            _FiLMResBlock2d(c1, c1, cdim, g, doppler_circular=circ),
+            _FiLMResBlock2d(c1, c1, cdim, g, doppler_circular=circ),
+        ])
+        self.down2 = _make_conv2d(c1, c2, 3, stride=2, padding=1, doppler_circular=circ)
+        self.enc2 = nn.ModuleList([
+            _FiLMResBlock2d(c2, c2, cdim, g, doppler_circular=circ),
+            _FiLMResBlock2d(c2, c2, cdim, g, doppler_circular=circ),
+        ])
         self.temp2 = _TemporalMix2d(c2, g)
-        self.down3 = nn.Conv2d(c2, c3, kernel_size=3, stride=2, padding=1)
-        self.mid = nn.ModuleList([_FiLMResBlock2d(c3, c3, cdim, g), _FiLMResBlock2d(c3, c3, cdim, g)])
+        self.down3 = _make_conv2d(c2, c3, 3, stride=2, padding=1, doppler_circular=circ)
+        self.mid = nn.ModuleList([
+            _FiLMResBlock2d(c3, c3, cdim, g, doppler_circular=circ),
+            _FiLMResBlock2d(c3, c3, cdim, g, doppler_circular=circ),
+        ])
         self.mid_attn = _SpatialSelfAttention2d(c3, config.bottleneck_heads, g)
         self.mid_temp = _TemporalMix2d(c3, g)
 
-        self.up2 = nn.Conv2d(c3, c2, kernel_size=3, padding=1)
-        self.dec2 = nn.ModuleList([_FiLMResBlock2d(2 * c2, c2, cdim, g), _FiLMResBlock2d(c2, c2, cdim, g)])
-        self.up1 = nn.Conv2d(c2, c1, kernel_size=3, padding=1)
-        self.dec1 = nn.ModuleList([_FiLMResBlock2d(2 * c1, c1, cdim, g), _FiLMResBlock2d(c1, c1, cdim, g)])
-        self.up0 = nn.Conv2d(c1, c0, kernel_size=3, padding=1)
-        self.dec0 = nn.ModuleList([_FiLMResBlock2d(2 * c0, c0, cdim, g), _FiLMResBlock2d(c0, c0, cdim, g)])
+        self.up2 = _make_conv2d(c3, c2, 3, padding=1, doppler_circular=circ)
+        self.dec2 = nn.ModuleList([
+            _FiLMResBlock2d(2 * c2, c2, cdim, g, doppler_circular=circ),
+            _FiLMResBlock2d(c2, c2, cdim, g, doppler_circular=circ),
+        ])
+        self.up1 = _make_conv2d(c2, c1, 3, padding=1, doppler_circular=circ)
+        self.dec1 = nn.ModuleList([
+            _FiLMResBlock2d(2 * c1, c1, cdim, g, doppler_circular=circ),
+            _FiLMResBlock2d(c1, c1, cdim, g, doppler_circular=circ),
+        ])
+        self.up0 = _make_conv2d(c1, c0, 3, padding=1, doppler_circular=circ)
+        self.dec0 = nn.ModuleList([
+            _FiLMResBlock2d(2 * c0, c0, cdim, g, doppler_circular=circ),
+            _FiLMResBlock2d(c0, c0, cdim, g, doppler_circular=circ),
+        ])
+
+        if config.doppler_row_attn:
+            rh = config.doppler_row_attn_heads
+            self.row_attn_enc1 = _DopplerRowAttention2d(c1, rh, g, RD_DOPPLER_BINS // 2)
+            self.row_attn_enc2 = _DopplerRowAttention2d(c2, rh, g, RD_DOPPLER_BINS // 4)
+            self.row_attn_dec2 = _DopplerRowAttention2d(c2, rh, g, RD_DOPPLER_BINS // 4)
+            self.row_attn_dec1 = _DopplerRowAttention2d(c1, rh, g, RD_DOPPLER_BINS // 2)
+        else:
+            self.row_attn_enc1 = None
+            self.row_attn_enc2 = None
+            self.row_attn_dec2 = None
+            self.row_attn_dec1 = None
 
         self.out_norm = nn.GroupNorm(g, c0)
         self.out_head = nn.Conv2d(c0, 1, kernel_size=1)
@@ -292,11 +458,15 @@ class RadarRDDetector(nn.Module):
         s1 = self.down1(s0)
         for block in self.enc1:
             s1 = block(s1, cond)
+        if self.row_attn_enc1 is not None:
+            s1 = self.row_attn_enc1(s1)
 
         s2 = self.down2(s1)
         for block in self.enc2:
             s2 = block(s2, cond)
         s2 = self.temp2(s2, frames)
+        if self.row_attn_enc2 is not None:
+            s2 = self.row_attn_enc2(s2)
 
         h = self.down3(s2)
         for block in self.mid:
@@ -309,11 +479,15 @@ class RadarRDDetector(nn.Module):
         u2 = torch.cat((u2, s2), dim=1)
         for block in self.dec2:
             u2 = block(u2, cond)
+        if self.row_attn_dec2 is not None:
+            u2 = self.row_attn_dec2(u2)
 
         u1 = self.up1(F.interpolate(u2, scale_factor=2.0, mode='nearest'))
         u1 = torch.cat((u1, s1), dim=1)
         for block in self.dec1:
             u1 = block(u1, cond)
+        if self.row_attn_dec1 is not None:
+            u1 = self.row_attn_dec1(u1)
 
         u0 = self.up0(F.interpolate(u1, scale_factor=2.0, mode='nearest'))
         u0 = torch.cat((u0, s0), dim=1)
