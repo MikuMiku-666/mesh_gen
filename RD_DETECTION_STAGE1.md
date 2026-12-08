@@ -790,7 +790,9 @@ $$p^*(x) = \frac{\mathbb{E}[y/G \mid x]}{\mathbb{E}[1/G \mid x]}$$
   |---|---|---|---|
   | 5k | 0.6320 | 0.5915 | 0.01737 |
   | 10k | **0.6489** | 0.6008 | 0.01700 |
-  | 15k | 0.6484 | **0.6024** | 0.01694 |
+  | 15k | 0.6484 | **0.6024** | **0.01694** |
+  | 20k | 0.6416 | 0.5970 | 0.01758 |
+  | 25k | 0.6388 | 0.5947 | 0.01788 |
 
 - **学习曲线分段**（小验证每 1k 一次；训练 `cell_bce` 为区间均值）：`1k–7k` 快速爬坡（验证 `cell_bce` `0.01870 → 0.01625`，AP `0.5896 → 0.6470`）；`7k–15k` 高位平台（验证 `cell_bce` `0.01614–0.01643`，AP `0.640–0.649`，训练 `cell_bce` 均值 `0.01376`）；`16k–19k` 验证 `cell_bce` 抬到 `0.01652–0.01687`、AP `0.6363–0.6479`、F1 `0.5862–0.5975`，而训练 `cell_bce` 继续降到 `0.01245`——训练/验证差开始拉大。
 - **结论：已进入高位平台，不建议把预算延长到 31,650 步以上。** 依据：1 个 epoch = `311,157 / 16 ≈ 19,447` 步，`stride=1` + `clip_frames=6` 下每帧每 epoch 被监督 6 次，1.63 epoch ≈ 10 次；`armfix` 基线同样在 10k–15k 见顶后回落（AP `0.6432 → 0.6285`）。剩余 `19.8k → 31.65k` 正好是 cosine 从 `~1.1e-4` 退火到 `1e-5` 的收尾段。
@@ -857,3 +859,50 @@ $$p^*(x) = \frac{\mathbb{E}[y/G \mid x]}{\mathbb{E}[1/G \mid x]}$$
 - 诊断 B 报告记录了 `checkpoint_sha256`；`run2_10k` 用 `best_full_ap.pt`（step 10000）、`run2_15k` 用 `best_full_f1.pt`（step 15000）。
 - 快照 `snapshots/step10000_best_full_ap.pt`、`step15000_best_full_f1.pt`、`step15000_best_full_loss.pt` 与当前 `best_full_*` 逐字节一致（20k 节点写入前核对）；后续若 `best_full_*` 被新节点覆盖，重跑诊断必须改用快照。
 - 消融 1（纯结构）`runs/rd_detector_f6_c30_b16_armfix_circ_rowattn_20261208` 在 `step ≈ 2,500` 被中止，**未到 5k 全量验证节点**，因此"纯结构 vs 结构 + Loss 校准"的同 step 对照目前缺失；§12.2 的基线对照是 `armfix`（无结构、无 Loss 校准），结构与损失两个变量是混合的。
+
+## 13. SMPL 速度窗口审计与 10 通道 `vsplit35 + wrap` 输入升级（2026-12-08）
+
+为进一步突破 §12.3 指出的上游输入瓶颈（131.8 ms 中心差分在往返折返瞬间把速度平均为 0，以及超 `±3.87 m/s` 径向速度被丢弃而非折返），在改代码前先对 `val` 集做物理先验审计，再以 opt-in 方式实现 10 通道缓存与自动通道适配。
+
+### 13.1 `val` 集 SMPL 速度窗口与多普勒混叠审计
+
+脚本在 `val` 21 条序列抽样 **8,400 帧**（每序列均匀 400 帧，报告 `runs/rd_speed_analysis_20261207/init_velocity_window_val_audit.json`）对比 12 种速度差分与折返模式：
+
+1. **短时间隔噪声陷阱**：`val` 相邻帧间隔 $\Delta t$ 分位数为 `p1 = 13.0 ms, p5 = 15.9 ms, p10 = 18.5 ms, p25 = 59.2 ms, p50 = 65.8 ms, p90 = 113.8 ms`，有 **17.5%** 的相邻帧 $\Delta t < 30\text{ ms}$。若直接用相邻单侧差分（`v_back_raw` / `v_fwd_raw`），SMPL 逐帧拟合抖动除以 13–19 ms 会被放大 4–5 倍：平静帧假高速格从 `0.087 → 2.00 / 2.31`（暴涨 **23–27×**），`≥2 m/s` Tol1 精度从 `59.5%` 暴跌至 `24.6% / 23.5%`。
+2. **自适应最小跨度 `min_dt = 35 ms` 消除抖动**：单侧差分沿同身份连续帧最多回溯/前瞻 4 步，直到累计跨度 $\ge 35\text{ ms}$（且 $\le 250\text{ ms}$）再做位置差。此举把平静帧假高速压回 `0.073 / 0.050`，与中心差分持平。
+3. **三路并集 + Nyquist 混叠折返（`|vr| ≤ 8.0 m/s`）**：单侧 `v_back_min35` 或 `v_fwd_min35` 单独都不优于 `central`；将 `central` + `v_back_min35` + `v_fwd_min35` 合并并开启 `% 128` 多普勒折返后，物理命中率全面最高且精度干净：
+
+| 模式（`val` 8,400 帧） | 全速 Exact / Tol1 | `1–2 m/s` Exact / Tol1 | `≥2 m/s` Exact / Tol1 | `≥2` `r1v5` / `r1vf` | `≥2` 预测格数 | `≥2` Tol1 精度 / F1 | 平静帧假高速 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `central`（原 8 通道） | 18.69% / 36.15% | 6.18% / 12.35% | 3.80% / 8.02% | 10.52% / 17.26% | 0.96 | 59.5% / 0.1414 | 0.09 |
+| `v_back_raw` | 19.22% / 36.59% | 7.22% / 13.84% | 5.21% / 10.45% | 12.74% / 20.10% | 3.67 | 24.6% / 0.1466 | 2.00 |
+| `v_back_min35` | 18.16% / 35.44% | 6.12% / 12.22% | 3.24% / 7.17% | 9.58% / 16.55% | 0.92 | 55.2% / 0.1270 | 0.07 |
+| `v_fwd_min35` | 17.37% / 34.26% | 4.95% / 10.18% | 3.29% / 6.90% | 9.00% / 15.18% | 0.75 | 63.2% / 0.1244 | 0.05 |
+| `union_all_min35`（不折返） | 24.73% / 41.87% | 10.08% / 17.70% | 6.06% / 11.37% | 14.08% / 21.67% | 1.82 | 52.8% / 0.1871 | 0.18 |
+| **`union_min35_wrap8`（采用）** | **24.75% / 41.89%** | **10.08% / 17.70%** | **6.22% / 11.65%** | **14.47% / 21.68%** | **1.91** | **51.6% / 0.1900** | **0.18** |
+
+4. **真实混叠验证**：在 8,400 帧中共有 **7,596** 条可见 SMPL 射线落入 `3.87 < |vr| ≤ 8.0 m/s`（`> 8.0 m/s` 为 **0** 条），按 `% 128` 折返到 395 个对侧高速格后，其中 **115 格（29.1%）**在 Tol1 内命中真实 GT、**134 格（33.9%）**在 `r1v5` 内命中真实 GT。
+
+### 13.2 10 通道 opt-in 实现
+
+所有改动严格向后兼容旧 8 通道缓存与历史权重：
+
+- **[radar_diffusion/rd_init.py](radar_diffusion/rd_init.py)**：
+  - 新增 `RD_EXTRA_VELOCITY_FEATURE_NAMES = ('direct_log_area_vback_cm2', 'direct_log_area_vfwd_cm2')`、`RD_FEATURE_NAMES_VSPLIT`（10 通道）及 `SUPPORTED_RD_FEATURE_SETS`；
+  - 新增 `find_temporal_neighbor(...)`（沿同身份连续帧最多走 `max_steps=4` 步至累计 `total_dt >= min_dt` 且 `<= max_gap`）和 `_doppler_bins_and_mask(...)`（可选 `|vr| <= doppler_wrap_max_mps` 的 `% 128` 周期折返）；
+  - `compute_frame_rd_init(...)` 新增 opt-in 参数 `vertex_velocity_back`、`vertex_velocity_fwd`、`split_velocity_channels`、`doppler_wrap_max_mps`，复同一次射线求交结果分别投影至通道 8 与通道 9，原通道 0–7 与 `anchors` 语义不变；
+  - `scatter_rd_init` 与 `PairedRDClips` 动态适配 8 / 10 通道。
+- **[tools/prepare_rd_cache.py](tools/prepare_rd_cache.py)**：
+  - 新增 `--split-velocity-channels`、`--velocity-min-dt-ms`（需配合前者开启）、`--doppler-wrap-max-mps`；
+  - `_process_chunk` 将 SMPL 顶点解码边界扩充至 `neighbor_pad = 4`，保证不同 `--workers` / `--chunk-frames` 下逐字节一致；未开启新开关时 `raycast` 字典与 `preparation_signature` 保持逐字节不变。
+- **[radar_diffusion/train_rd_detector.py](radar_diffusion/train_rd_detector.py)**：
+  - 新训练读取 `rd_cache/index.json` 自动设置 `config.in_rd_channels = len(rd_feature_names)`；`--resume` 严格校验断点 `in_rd_channels` 与缓存通道数一致。
+- **[tests/test_rd_vsplit_cache.py](tests/test_rd_vsplit_cache.py)**：覆盖 `find_temporal_neighbor`、往返折返双通道点亮、Nyquist 折返与超限丢弃、多进程 chunk 不变性、自动 10 通道训练与跨通道断点拦截。
+
+### 13.3 消融 3（`vsplit35 + wrap` 10 通道输入）实验配置
+
+- **新缓存路径**（独立新建，不修改原 `rd_first_hit_compact_holdout_20261129`）：
+  `data_cache/rd_first_hit_compact_holdout_20261129_vsplit35_wrap`（`--split train val test --supersample 4 --ground-bounce --ground-supersample 1 --raster-backend native --split-velocity-channels --velocity-min-dt-ms 35.0 --doppler-wrap-max-mps 8.0`）。
+- **新训练目录**：
+  `runs/rd_detector_f6_c30_b16_armfix_circ_rowattn_cal_vsplit35_20261208`（`cuda:1`，与消融 2 完全相同的模型架构、循环多普勒、行内注意力、Loss 校准、31,650 步 cosine 调度及每 5k 全量验证节点，仅将 `--rd-cache` 换为 10 通道缓存，`in_rd_channels=10`）。
+

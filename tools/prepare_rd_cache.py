@@ -34,12 +34,14 @@ from radar_diffusion.rd_init import (
     RD_CACHE_VERSION,
     RD_DOPPLER_BINS,
     RD_FEATURE_NAMES,
+    RD_FEATURE_NAMES_VSPLIT,
     RD_RANGE_BINS,
     RD_ZERO_DOPPLER,
     backproject_gt_rd,
     compute_frame_rd_init,
     compute_vertex_velocity,
     file_sha256,
+    find_temporal_neighbor,
     load_radar1_origins,
     resolve_raster_backend,
 )
@@ -158,10 +160,15 @@ def _process_chunk(task: tuple[str, int, int]) -> tuple[str, int, int, dict]:
     offsets = base['offsets']
     total_frames = len(frames)
 
-    # Decode posed vertices once for [max(0, start-1) .. min(T, stop+1)] so boundary
-    # central differences require no duplicate SMPL skinning within the chunk.
-    lo = max(0, start - 1)
-    hi = min(total_frames, stop + 1)
+    # Decode posed vertices once for [max(0, start-pad) .. min(T, stop+pad)] so boundary
+    # velocity differences require no duplicate SMPL skinning and remain chunk-invariant.
+    split_velocity = bool(raycast.get('split_velocity_channels', False))
+    velocity_min_dt = float(raycast.get('velocity_min_dt_ms', 0.0)) / 1000.0
+    doppler_wrap_max = raycast.get('doppler_wrap_max_mps')
+    num_features = len(RD_FEATURE_NAMES_VSPLIT if split_velocity else RD_FEATURE_NAMES)
+    neighbor_pad = 4 if (split_velocity and velocity_min_dt > 0.0) else 1
+    lo = max(0, start - neighbor_pad)
+    hi = min(total_frames, stop + neighbor_pad)
     posed_vertices: dict[int, np.ndarray] = {}
     for idx in range(lo, hi):
         if not label_valid[idx]:
@@ -232,6 +239,8 @@ def _process_chunk(task: tuple[str, int, int]) -> tuple[str, int, int, dict]:
             if math.isfinite(dt_next) and 0.0 < dt_next <= max_gap:
                 next_neighbor = (dt_next, posed_vertices[f_idx + 1])
 
+        vel_back = None
+        vel_fwd = None
         if prev_neighbor is None and next_neighbor is None:
             if window == 1:
                 vel = np.zeros_like(posed_vertices[f_idx])
@@ -240,6 +249,37 @@ def _process_chunk(task: tuple[str, int, int]) -> tuple[str, int, int, dict]:
                 continue
         else:
             vel, vel_spread = compute_vertex_velocity(posed_vertices[f_idx], prev_neighbor, next_neighbor)
+            if split_velocity:
+                if velocity_min_dt > 0.0:
+                    prev_s = find_temporal_neighbor(
+                        f_idx, -1,
+                        posed_vertices=posed_vertices,
+                        timestamps=timestamps,
+                        frame_indices=frame_indices,
+                        identities=identities,
+                        total_frames=total_frames,
+                        max_gap=max_gap,
+                        min_dt=velocity_min_dt,
+                        max_steps=neighbor_pad,
+                    )
+                    next_s = find_temporal_neighbor(
+                        f_idx, +1,
+                        posed_vertices=posed_vertices,
+                        timestamps=timestamps,
+                        frame_indices=frame_indices,
+                        identities=identities,
+                        total_frames=total_frames,
+                        max_gap=max_gap,
+                        min_dt=velocity_min_dt,
+                        max_steps=neighbor_pad,
+                    )
+                else:
+                    prev_s = prev_neighbor
+                    next_s = next_neighbor
+                if prev_s is not None:
+                    vel_back = (posed_vertices[f_idx] - prev_s[1]) / prev_s[0]
+                if next_s is not None:
+                    vel_fwd = (next_s[1] - posed_vertices[f_idx]) / next_s[0]
 
         rd_init = compute_frame_rd_init(
             posed_vertices[f_idx],
@@ -260,6 +300,10 @@ def _process_chunk(task: tuple[str, int, int]) -> tuple[str, int, int, dict]:
             specular_weight=raycast['specular_weight'],
             raster_backend=state['raster_backend'],
             native_cache_dir=state['native_cache_dir'],
+            vertex_velocity_back=vel_back,
+            vertex_velocity_fwd=vel_fwd,
+            split_velocity_channels=split_velocity,
+            doppler_wrap_max_mps=doppler_wrap_max,
         )
         init_valid[offset_idx] = True
         init_counts[offset_idx] = len(rd_init['cells'])
@@ -282,7 +326,7 @@ def _process_chunk(task: tuple[str, int, int]) -> tuple[str, int, int, dict]:
         init_features=(
             np.concatenate(init_feat_parts)
             if init_feat_parts
-            else np.empty((0, len(RD_FEATURE_NAMES)), dtype=np.float16)
+            else np.empty((0, num_features), dtype=np.float16)
         ),
         init_anchors=(
             np.concatenate(init_anchor_parts)
@@ -411,6 +455,7 @@ def _assemble_and_save_sequence(
     smpl_hash: str,
     base_hash: str,
     origin: tuple[float, float, float],
+    num_features: int = len(RD_FEATURE_NAMES),
 ) -> None:
     chunks = sorted(chunks, key=lambda item: item[0])
     total = len(meta['frame_indices'])
@@ -443,7 +488,7 @@ def _assemble_and_save_sequence(
     init_features = (
         np.concatenate(init_feat_list)
         if init_feat_list
-        else np.empty((0, len(RD_FEATURE_NAMES)), dtype=np.float16)
+        else np.empty((0, num_features), dtype=np.float16)
     )
     init_anchors = (
         np.concatenate(init_anchor_list)
@@ -528,6 +573,12 @@ def _arguments(argv=None) -> argparse.Namespace:
     parser.add_argument('--specular-weight', type=float, default=0.5)
     parser.add_argument('--raster-backend', choices=('auto', 'native', 'numpy'), default='auto')
     parser.add_argument('--native-cache-dir', type=Path, default=None)
+    parser.add_argument('--split-velocity-channels', action=argparse.BooleanOptionalAction, default=False,
+                        help='Append backward/forward one-sided log-area channels (10 channels total)')
+    parser.add_argument('--velocity-min-dt-ms', type=float, default=0.0,
+                        help='Minimum temporal span in ms for split one-sided velocities (e.g. 35.0)')
+    parser.add_argument('--doppler-wrap-max-mps', type=float, default=0.0,
+                        help='Wrap Doppler bins modulo 128 for |vr| <= this speed in m/s (0 disables)')
     parser.add_argument('--overwrite', action='store_true')
     args = parser.parse_args(argv)
     if args.ground_plane_normal is not None and not np.isclose(np.linalg.norm(args.ground_plane_normal), 1.):
@@ -537,10 +588,14 @@ def _arguments(argv=None) -> argparse.Namespace:
             or not all(math.isfinite(x) for x in (
                 args.floor_z, args.angle_limit_deg, args.angle_step_deg,
                 args.antenna_cosine_exponent, args.specular_power, args.specular_weight,
+                args.velocity_min_dt_ms, args.doppler_wrap_max_mps,
             ))
             or args.angle_step_deg <= 0 or not 0 < args.angle_limit_deg < 90
-            or args.antenna_cosine_exponent < 0 or args.specular_power < 0 or args.specular_weight < 0):
-        parser.error('Invalid worker, chunk, angular grid, or scattering arguments')
+            or args.antenna_cosine_exponent < 0 or args.specular_power < 0 or args.specular_weight < 0
+            or args.velocity_min_dt_ms < 0 or args.doppler_wrap_max_mps < 0):
+        parser.error('Invalid worker, chunk, angular grid, velocity, or scattering arguments')
+    if args.velocity_min_dt_ms > 0 and not args.split_velocity_channels:
+        parser.error('--velocity-min-dt-ms requires --split-velocity-channels')
     return args
 
 
@@ -599,6 +654,13 @@ def main(argv=None) -> int:
     )
     if args.ground_plane_normal is not None:
         raycast['ground_plane_normal'] = args.ground_plane_normal
+    if args.split_velocity_channels:
+        raycast['split_velocity_channels'] = True
+    if args.velocity_min_dt_ms > 0.0:
+        raycast['velocity_min_dt_ms'] = float(args.velocity_min_dt_ms)
+    if args.doppler_wrap_max_mps > 0.0:
+        raycast['doppler_wrap_max_mps'] = float(args.doppler_wrap_max_mps)
+    rd_feature_names = RD_FEATURE_NAMES_VSPLIT if args.split_velocity_channels else RD_FEATURE_NAMES
     grid_spec = dict(
         range_bins=RD_RANGE_BINS,
         doppler_bins=RD_DOPPLER_BINS,
@@ -612,7 +674,7 @@ def main(argv=None) -> int:
         smpl_asset_sha256=encoder.metadata['asset_sha256'],
         grid=grid_spec,
         raycast=raycast,
-        rd_feature_names=list(RD_FEATURE_NAMES),
+        rd_feature_names=list(rd_feature_names),
         cell_anchor_names=list(CELL_ANCHOR_NAMES),
     ), sort_keys=True).encode('utf-8')).hexdigest()
 
@@ -695,6 +757,7 @@ def main(argv=None) -> int:
                             smpl_hash=smpl_hash,
                             base_hash=base_hash,
                             origin=origins[name],
+                            num_features=len(rd_feature_names),
                         )
             else:
                 with ProcessPoolExecutor(
@@ -719,6 +782,7 @@ def main(argv=None) -> int:
                                     smpl_hash=smpl_hash,
                                     base_hash=base_hash,
                                     origin=origins[name],
+                                    num_features=len(rd_feature_names),
                                 )
                     except BaseException:
                         for future in futures:
@@ -770,7 +834,7 @@ def main(argv=None) -> int:
             raster_backend_used=backend,
             grid=grid_spec,
             raycast=raycast,
-            rd_feature_names=list(RD_FEATURE_NAMES),
+            rd_feature_names=list(rd_feature_names),
             cell_anchor_names=list(CELL_ANCHOR_NAMES),
             splits=selected_by_split,
             summary_by_split=split_stats,

@@ -116,7 +116,13 @@ def _arguments(argv=None) -> argparse.Namespace:
     return args
 
 
-def _configuration(args: argparse.Namespace, index: dict, previous: dict | None) -> tuple[RadarRDDetectorConfig, dict]:
+def _configuration(
+    args: argparse.Namespace,
+    index: dict,
+    previous: dict | None,
+    *,
+    rd_index: dict | None = None,
+) -> tuple[RadarRDDetectorConfig, dict]:
     overrides = {
         name: value
         for name in RadarRDDetectorConfig.__dataclass_fields__
@@ -127,6 +133,8 @@ def _configuration(args: argparse.Namespace, index: dict, previous: dict | None)
         options = RUN_DEFAULTS | previous['identity']['data']
     else:
         base = dict(feature_dim=index['feature_dim'], window=index['window'])
+        if rd_index is not None and 'rd_feature_names' in rd_index:
+            base['in_rd_channels'] = len(rd_index['rd_feature_names'])
         options = RUN_DEFAULTS
     config = RadarRDDetectorConfig(**(base | overrides))
     settings = options | {
@@ -169,7 +177,13 @@ def train(args: argparse.Namespace, distributed: dict | None) -> int:
     previous = load_checkpoint_file(args.resume) if args.resume else None
     if previous and previous.get('protocol') != PROTOCOL:
         raise ValueError(f'Resume requires a {PROTOCOL} checkpoint')
-    config, data = _configuration(args, index, previous)
+    rd_index = json.loads((args.rd_cache / 'index.json').read_text(encoding='utf-8'))
+    config, data = _configuration(args, index, previous, rd_index=rd_index)
+    if config.in_rd_channels != len(rd_index.get('rd_feature_names', ())):
+        raise ValueError(
+            f'Detector in_rd_channels ({config.in_rd_channels}) does not match RD cache '
+            f'channels ({len(rd_index.get("rd_feature_names", ()))})'
+        )
 
     if (not data['preload']
             and len(index['splits']['train']) > data['memory_sequences']

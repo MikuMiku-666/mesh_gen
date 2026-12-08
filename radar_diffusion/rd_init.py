@@ -35,6 +35,12 @@ RD_FEATURE_NAMES = (
     'direct_vr_spread_mps',
     'ground_bounce_log_area_cm2',
 )
+RD_EXTRA_VELOCITY_FEATURE_NAMES = (
+    'direct_log_area_vback_cm2',
+    'direct_log_area_vfwd_cm2',
+)
+RD_FEATURE_NAMES_VSPLIT = RD_FEATURE_NAMES + RD_EXTRA_VELOCITY_FEATURE_NAMES
+SUPPORTED_RD_FEATURE_SETS = (RD_FEATURE_NAMES, RD_FEATURE_NAMES_VSPLIT)
 CELL_ANCHOR_NAMES = (
     'rel_x_m',
     'rel_y_m',
@@ -206,6 +212,48 @@ def _barycentric_weights(triangles: np.ndarray, points: np.ndarray) -> np.ndarra
     return np.column_stack((w0, w1, w2))
 
 
+def find_temporal_neighbor(
+    frame_idx: int,
+    direction: int,
+    *,
+    posed_vertices: dict[int, np.ndarray],
+    timestamps: np.ndarray,
+    frame_indices: np.ndarray,
+    identities: np.ndarray,
+    total_frames: int,
+    max_gap: float,
+    min_dt: float = 0.0,
+    max_steps: int = 4,
+) -> tuple[float, np.ndarray] | None:
+    """Find a contiguous same-identity temporal neighbor reaching at least min_dt when possible."""
+    if direction not in (-1, 1):
+        raise ValueError('direction must be -1 or +1')
+    best: tuple[float, np.ndarray] | None = None
+    cur = int(frame_idx)
+    t0 = float(timestamps[cur])
+    if not math.isfinite(t0):
+        return None
+    for _ in range(max(1, int(max_steps))):
+        nxt = cur + direction
+        if nxt < 0 or nxt >= total_frames:
+            break
+        if nxt not in posed_vertices or not math.isfinite(float(timestamps[nxt])):
+            break
+        if identities[nxt] != identities[frame_idx] or frame_indices[nxt] != frame_indices[cur] + direction:
+            break
+        step_dt = abs(float(timestamps[nxt]) - float(timestamps[cur]))
+        if not (math.isfinite(step_dt) and 0.0 < step_dt <= max_gap):
+            break
+        total_dt = abs(float(timestamps[nxt]) - t0)
+        if not (math.isfinite(total_dt) and 0.0 < total_dt <= max_gap):
+            break
+        best = (total_dt, posed_vertices[nxt])
+        if total_dt >= min_dt:
+            break
+        cur = nxt
+    return best
+
+
 def compute_vertex_velocity(
     current_vertices: np.ndarray,
     prev_neighbor: tuple[float, np.ndarray] | None,
@@ -243,6 +291,23 @@ def compute_vertex_velocity(
     return velocity, spread
 
 
+def _doppler_bins_and_mask(
+    r_bin: np.ndarray,
+    vr: np.ndarray,
+    *,
+    velocity_step: float,
+    doppler_wrap_max_mps: float | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Quantize radial velocities to RD Doppler bins, optionally wrapping aliased velocities."""
+    v_bin = np.rint(vr / velocity_step).astype(np.int64) + RD_ZERO_DOPPLER
+    in_r = (r_bin >= 0) & (r_bin < RD_RANGE_BINS)
+    if doppler_wrap_max_mps is not None and doppler_wrap_max_mps > 0.0:
+        in_rd = in_r & (np.abs(vr) <= doppler_wrap_max_mps)
+        return r_bin[in_rd], v_bin[in_rd] % RD_DOPPLER_BINS, in_rd
+    in_rd = in_r & (v_bin >= 0) & (v_bin < RD_DOPPLER_BINS)
+    return r_bin[in_rd], v_bin[in_rd], in_rd
+
+
 def compute_frame_rd_init(
     vertices: np.ndarray,
     faces: np.ndarray,
@@ -267,6 +332,10 @@ def compute_frame_rd_init(
     specular_weight: float = 0.5,
     raster_backend: str = 'auto',
     native_cache_dir: Path | None = None,
+    vertex_velocity_back: np.ndarray | None = None,
+    vertex_velocity_fwd: np.ndarray | None = None,
+    split_velocity_channels: bool = False,
+    doppler_wrap_max_mps: float | None = None,
 ) -> dict[str, np.ndarray]:
     """Project a full posed SMPL mesh into sparse 128x128 RD features and 3D anchors.
 
@@ -280,11 +349,31 @@ def compute_frame_rd_init(
     th = np.asarray(th, dtype=np.float64).reshape(3)
     radar = np.asarray(origin, dtype=np.float64).reshape(3)
     backend = resolve_raster_backend(raster_backend)
+    use_vsplit = bool(
+        split_velocity_channels or vertex_velocity_back is not None or vertex_velocity_fwd is not None
+    )
+    num_features = len(RD_FEATURE_NAMES_VSPLIT if use_vsplit else RD_FEATURE_NAMES)
+    if doppler_wrap_max_mps is not None:
+        doppler_wrap_max_mps = float(doppler_wrap_max_mps)
+        if not (math.isfinite(doppler_wrap_max_mps) and doppler_wrap_max_mps >= 0.0):
+            raise ValueError('doppler_wrap_max_mps must be finite and nonnegative')
+        if doppler_wrap_max_mps == 0.0:
+            doppler_wrap_max_mps = None
 
     if (vertices.ndim != 2 or vertices.shape[1] != 3
             or vertex_velocity.shape != vertices.shape
             or vertex_velocity_spread.shape != vertices.shape):
         raise ValueError('Inconsistent SMPL vertex or velocity array shapes')
+    v_back_arr = None
+    if vertex_velocity_back is not None:
+        v_back_arr = np.asarray(vertex_velocity_back, dtype=np.float64)
+        if v_back_arr.shape != vertices.shape or not np.isfinite(v_back_arr).all():
+            raise ValueError('Inconsistent or nonfinite vertex_velocity_back')
+    v_fwd_arr = None
+    if vertex_velocity_fwd is not None:
+        v_fwd_arr = np.asarray(vertex_velocity_fwd, dtype=np.float64)
+        if v_fwd_arr.shape != vertices.shape or not np.isfinite(v_fwd_arr).all():
+            raise ValueError('Inconsistent or nonfinite vertex_velocity_fwd')
     if faces.ndim != 2 or faces.shape[1] != 3 or not len(faces):
         raise ValueError('Expected non-empty triangle faces[F, 3]')
     if not all(np.isfinite(arr).all() for arr in (vertices, vertex_velocity, vertex_velocity_spread, th, radar)):
@@ -312,6 +401,10 @@ def compute_frame_rd_init(
         & (depth >= range_min_m) & (depth <= range_max_m)
     )
     direct_cells = np.empty(0, dtype=np.uint16)
+    vback_cells = np.empty(0, dtype=np.uint16)
+    vback_area = np.empty(0, dtype=np.float64)
+    vfwd_cells = np.empty(0, dtype=np.uint16)
+    vfwd_area = np.empty(0, dtype=np.float64)
     if hit.any():
         f_id = pixel_face[hit]
         r = depth[hit].astype(np.float64)
@@ -330,29 +423,46 @@ def compute_frame_rd_init(
             vr = np.einsum('hd,hd->h', vel, d)
             vr_sp = np.abs(np.einsum('hd,hd->h', vel_sp, d))
 
-            r_bin = np.rint(r / range_step).astype(np.int64)
-            v_bin = np.rint(vr / velocity_step).astype(np.int64) + RD_ZERO_DOPPLER
-            in_rd = (
-                (r_bin >= 0) & (r_bin < RD_RANGE_BINS)
-                & (v_bin >= 0) & (v_bin < RD_DOPPLER_BINS)
+            r_bin_all = np.rint(r / range_step).astype(np.int64)
+            r_bin, v_bin, in_rd = _doppler_bins_and_mask(
+                r_bin_all, vr, velocity_step=velocity_step, doppler_wrap_max_mps=doppler_wrap_max_mps,
             )
             if in_rd.any():
-                r_bin, v_bin = r_bin[in_rd], v_bin[in_rd]
-                r, d, area, cos_inc, vr_sp, pos = (
+                r_c, d_c, area_c, cos_c, vr_sp_c, pos_c = (
                     arr[in_rd] for arr in (r, d, area, cos_inc, vr_sp, pos)
                 )
-                cos_bore = np.clip(-d[:, 2], 0.0, 1.0)
+                cos_bore = np.clip(-d_c[:, 2], 0.0, 1.0)
                 ant_power = cos_bore ** (2.0 * antenna_cosine_exponent)
                 rcs = (
-                    area * (cos_inc + specular_weight * (cos_inc ** specular_power))
-                    * ant_power / np.maximum(r, 0.2) ** 4
+                    area_c * (cos_c + specular_weight * (cos_c ** specular_power))
+                    * ant_power / np.maximum(r_c, 0.2) ** 4
                 )
                 direct_cells = (r_bin * RD_DOPPLER_BINS + v_bin).astype(np.uint16)
-                direct_area = area
-                direct_cos = cos_inc
+                direct_area = area_c
+                direct_cos = cos_c
                 direct_rcs = rcs
-                direct_vr_sp = vr_sp
-                direct_rel_pos = pos - th[None, :]
+                direct_vr_sp = vr_sp_c
+                direct_rel_pos = pos_c - th[None, :]
+
+            if v_back_arr is not None:
+                vel_b = np.einsum('hk,hkd->hd', weights, v_back_arr[f_verts])
+                vr_b = np.einsum('hd,hd->h', vel_b, d)
+                rb_b, vb_b, in_b = _doppler_bins_and_mask(
+                    r_bin_all, vr_b, velocity_step=velocity_step, doppler_wrap_max_mps=doppler_wrap_max_mps,
+                )
+                if in_b.any():
+                    vback_cells = (rb_b * RD_DOPPLER_BINS + vb_b).astype(np.uint16)
+                    vback_area = area[in_b]
+
+            if v_fwd_arr is not None:
+                vel_f = np.einsum('hk,hkd->hd', weights, v_fwd_arr[f_verts])
+                vr_f = np.einsum('hd,hd->h', vel_f, d)
+                rb_f, vb_f, in_f = _doppler_bins_and_mask(
+                    r_bin_all, vr_f, velocity_step=velocity_step, doppler_wrap_max_mps=doppler_wrap_max_mps,
+                )
+                if in_f.any():
+                    vfwd_cells = (rb_f * RD_DOPPLER_BINS + vb_f).astype(np.uint16)
+                    vfwd_area = area[in_f]
 
     # 2. Optional 1-bounce reflection. The mounted radar's local axes need not be level.
     ground_cells = np.empty(0, dtype=np.uint16)
@@ -413,27 +523,27 @@ def compute_frame_rd_init(
                     weights_g = _barycentric_weights(tri[gf_id], pos_g)
                     vel_g = np.einsum('hk,hkd->hd', weights_g, vertex_velocity[faces[gf_id]])
                     vr_eff = 0.5 * np.einsum('hd,hd->h', d_dir + d_img, vel_g)
-                    r_bin_g = np.rint(r_eff / range_step).astype(np.int64)
-                    v_bin_g = np.rint(vr_eff / velocity_step).astype(np.int64) + RD_ZERO_DOPPLER
-                    in_rd_g = (
-                        (r_bin_g >= 0) & (r_bin_g < RD_RANGE_BINS)
-                        & (v_bin_g >= 0) & (v_bin_g < RD_DOPPLER_BINS)
+                    r_bin_g_all = np.rint(r_eff / range_step).astype(np.int64)
+                    r_bin_g, v_bin_g, in_rd_g = _doppler_bins_and_mask(
+                        r_bin_g_all, vr_eff, velocity_step=velocity_step,
+                        doppler_wrap_max_mps=doppler_wrap_max_mps,
                     )
                     if in_rd_g.any():
-                        ground_cells = (r_bin_g[in_rd_g] * RD_DOPPLER_BINS + v_bin_g[in_rd_g]).astype(np.uint16)
+                        ground_cells = (r_bin_g * RD_DOPPLER_BINS + v_bin_g).astype(np.uint16)
                         ground_area = (r_img[in_rd_g] ** 2) * g_omega[in_rd_g] / cos_inc_g[in_rd_g]
 
-    if len(direct_cells) == 0 and len(ground_cells) == 0:
+    cell_parts = [c for c in (direct_cells, ground_cells, vback_cells, vfwd_cells) if len(c)]
+    if not cell_parts:
         return dict(
             cells=np.empty(0, dtype=np.uint16),
-            features=np.empty((0, len(RD_FEATURE_NAMES)), dtype=np.float16),
+            features=np.empty((0, num_features), dtype=np.float16),
             anchors=np.empty((0, len(CELL_ANCHOR_NAMES)), dtype=np.float16),
             direct_ray_counts=np.empty(0, dtype=np.uint32),
         )
 
-    all_cells = np.unique(np.concatenate([direct_cells, ground_cells]))
+    all_cells = np.unique(np.concatenate(cell_parts))
     m = len(all_cells)
-    features = np.zeros((m, len(RD_FEATURE_NAMES)), dtype=np.float64)
+    features = np.zeros((m, num_features), dtype=np.float64)
     anchors = np.zeros((m, len(CELL_ANCHOR_NAMES)), dtype=np.float64)
     ray_counts = np.zeros(m, dtype=np.uint32)
 
@@ -482,6 +592,16 @@ def compute_frame_rd_init(
         g_area_sum = np.bincount(g_idx, weights=ground_area, minlength=m)
         features[:, 7] = np.log1p(g_area_sum * 1e4)
 
+    if use_vsplit:
+        if len(vback_cells):
+            b_idx = np.searchsorted(all_cells, vback_cells)
+            b_area_sum = np.bincount(b_idx, weights=vback_area, minlength=m)
+            features[:, 8] = np.log1p(b_area_sum * 1e4)
+        if len(vfwd_cells):
+            f_idx = np.searchsorted(all_cells, vfwd_cells)
+            f_area_sum = np.bincount(f_idx, weights=vfwd_area, minlength=m)
+            features[:, 9] = np.log1p(f_area_sum * 1e4)
+
     features_f16 = np.clip(features, -32000.0, 32000.0).astype(np.float16)
     anchors_f16 = np.clip(anchors, -32000.0, 32000.0).astype(np.float16)
     return dict(cells=all_cells, features=features_f16, anchors=anchors_f16, direct_ray_counts=ray_counts)
@@ -494,15 +614,19 @@ def scatter_rd_init(
     out: np.ndarray | None = None,
 ) -> np.ndarray:
     """Scatter sparse [M] uint16 cells and [M, C] features into [C, 128, 128] float32."""
-    channels = len(RD_FEATURE_NAMES)
+    feat_arr = np.asarray(features, dtype=np.float32)
     if out is None:
+        channels = int(feat_arr.shape[1]) if (feat_arr.ndim == 2 and feat_arr.shape[1] > 0) else len(RD_FEATURE_NAMES)
         grid = np.zeros((channels, RD_RANGE_BINS, RD_DOPPLER_BINS), dtype=np.float32)
     else:
         grid = out
+        channels = int(grid.shape[0])
         grid.fill(0.0)
     if len(cells):
+        if feat_arr.ndim != 2 or feat_arr.shape[1] != channels:
+            raise ValueError(f'Expected features shaped [M, {channels}], got {feat_arr.shape}')
         flat = grid.reshape(channels, RD_TOTAL_CELLS)
-        flat[:, np.asarray(cells, dtype=np.int64)] = np.asarray(features, dtype=np.float32).T
+        flat[:, np.asarray(cells, dtype=np.int64)] = feat_arr.T
     return grid
 
 
@@ -566,8 +690,11 @@ class PairedRDClips(Dataset):
         self.rd_index = json.loads(index_path.read_text(encoding='utf-8'))
         if self.rd_index.get('version') != RD_CACHE_VERSION:
             raise ValueError(f'Unsupported RD cache version: {self.rd_index.get("version")!r}')
-        if tuple(self.rd_index.get('rd_feature_names', ())) != RD_FEATURE_NAMES:
-            raise ValueError('RD cache feature channel names differ from current RD_FEATURE_NAMES')
+        feature_names = tuple(self.rd_index.get('rd_feature_names', ()))
+        if feature_names not in SUPPORTED_RD_FEATURE_SETS:
+            raise ValueError(f'Unsupported RD cache feature channel names: {feature_names!r}')
+        self.rd_feature_names = feature_names
+        self.in_rd_channels = len(feature_names)
         verify_rd_grid(self.rd_index)
         if self.rd_index.get('partial') and not allow_partial:
             raise ValueError('Complete RD cache required unless allow_partial=True')
@@ -665,7 +792,7 @@ class PairedRDClips(Dataset):
             raise ValueError(f'Could not align clip frame_index to RD sequence {seq}')
 
         f_count = len(positions)
-        rd_init = np.zeros((f_count, len(RD_FEATURE_NAMES), RD_RANGE_BINS, RD_DOPPLER_BINS), dtype=np.float32)
+        rd_init = np.zeros((f_count, self.in_rd_channels, RD_RANGE_BINS, RD_DOPPLER_BINS), dtype=np.float32)
         rd_gt = np.zeros((f_count, RD_RANGE_BINS, RD_DOPPLER_BINS), dtype=np.float32)
         gt_cell_counts = np.zeros(f_count, dtype=np.int64)
         raw_point_counts = np.zeros(f_count, dtype=np.int64)
