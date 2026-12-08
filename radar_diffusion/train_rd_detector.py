@@ -93,11 +93,23 @@ def _arguments(argv=None) -> argparse.Namespace:
                         help='Steps between full validation passes used to select best_full checkpoints')
     parser.add_argument('--save-every', type=int, default=1000)
     parser.add_argument('--log-every', type=int, default=50)
+    parser.add_argument('--full-eval-epochs', type=float, default=0.,
+                        help='Run the full validation every N epochs instead of every --full-eval-every steps')
+    parser.add_argument('--stop-after-plateau', type=int, default=0,
+                        help='Stop after this many consecutive full validations without improvement (0 disables)')
+    parser.add_argument('--plateau-metric', choices=('loss', 'ap', 'f1'), default='f1',
+                        help='Full-validation metric that defines improvement for --stop-after-plateau')
+    parser.add_argument('--plateau-min-delta', type=float, default=0.,
+                        help='Minimum full-validation improvement that counts as progress')
     args = parser.parse_args(argv)
     if (min(args.epochs or args.steps or 0, args.eval_every, args.full_eval_every, args.save_every,
             args.log_every, args.dist_timeout_minutes) < 1
             or args.epochs == 0 or args.steps == 0):
         parser.error('Training duration, intervals, and distributed timeout must be positive')
+    if args.stop_after_plateau < 0 or args.full_eval_epochs < 0:
+        parser.error('--stop-after-plateau and --full-eval-epochs must not be negative')
+    if args.plateau_min_delta < 0:
+        parser.error('--plateau-min-delta must not be negative')
     return args
 
 
@@ -236,6 +248,9 @@ def train(args: argparse.Namespace, distributed: dict | None) -> int:
     optimizer = torch.optim.AdamW(model.parameters(), lr=data['lr'], weight_decay=1e-4)
     target = args.steps if args.steps is not None else args.epochs * sampler.batches_per_epoch
     lr_scheduler = CodecLRScheduler(data, target)
+    full_eval_every = args.full_eval_every
+    if args.full_eval_epochs > 0:
+        full_eval_every = max(1, round(args.full_eval_epochs * sampler.batches_per_epoch))
 
     step, optimizer_steps = 0, 0
     best_loss, best_ap, best_f1 = None, None, None
@@ -256,6 +271,10 @@ def train(args: argparse.Namespace, distributed: dict | None) -> int:
         lr_scheduler.load_state_dict(previous.get('lr_scheduler_state_dict'))
         del previous
 
+    plateau_best = full_validation_best.get(args.plateau_metric)
+    plateau_stale = 0
+    stop_requested = False
+
     if target <= step:
         raise ValueError('Requested training duration must exceed resumed step')
 
@@ -272,7 +291,7 @@ def train(args: argparse.Namespace, distributed: dict | None) -> int:
             training_clips=len(dataset),
             validation_clips=len(val_indices),
             full_validation_clips=len(val_dataset),
-            full_eval_interval=args.full_eval_every,
+            full_eval_interval=full_eval_every,
             preloaded_bytes_per_rank=dataset.preloaded_bytes,
             lr_schedule_steps=target,
             lr_validation_interval=args.eval_every,
@@ -288,7 +307,7 @@ def train(args: argparse.Namespace, distributed: dict | None) -> int:
         total=target, initial=step, desc='RD detector train', unit='step',
         dynamic_ncols=True, mininterval=1.0, disable=None if rank == 0 else True,
     ) as progress:
-        while step < target:
+        while step < target and not stop_requested:
             for raw_batch in loader:
                 model.train()
                 batch = to_device(raw_batch, device)
@@ -334,8 +353,8 @@ def train(args: argparse.Namespace, distributed: dict | None) -> int:
                 progress.update(1)
 
                 do_eval = step % args.eval_every == 0 or step == target
-                do_full_eval = step >= args.full_eval_every and (
-                    step % args.full_eval_every == 0 or step == target
+                do_full_eval = step >= full_eval_every and (
+                    step % full_eval_every == 0 or step == target
                 )
                 do_save = do_eval or do_full_eval or step % args.save_every == 0
                 save_names = ['last.pt']
@@ -398,6 +417,18 @@ def train(args: argparse.Namespace, distributed: dict | None) -> int:
                         ):
                             full_validation_best[metric] = score
                             full_save_names.append(f'best_full_{metric}.pt')
+                    plateau_score = scores[args.plateau_metric]
+                    if plateau_score is not None and (
+                        plateau_best is None
+                        or (plateau_score < plateau_best - args.plateau_min_delta if args.plateau_metric == 'loss'
+                            else plateau_score > plateau_best + args.plateau_min_delta)
+                    ):
+                        plateau_best = plateau_score
+                        plateau_stale = 0
+                    else:
+                        plateau_stale += 1
+                    if args.stop_after_plateau and plateau_stale >= args.stop_after_plateau:
+                        stop_requested = True
 
                 if do_eval and distributed and data['lr_plateau']:
                     state = [lr_scheduler.state_dict() if rank == 0 else None]
@@ -442,6 +473,18 @@ def train(args: argparse.Namespace, distributed: dict | None) -> int:
 
                 if step == target:
                     break
+                if do_full_eval and args.stop_after_plateau:
+                    if distributed:
+                        flag = [stop_requested if rank == 0 else None]
+                        dist.broadcast_object_list(flag, src=0)
+                        stop_requested = bool(flag[0])
+                    if stop_requested:
+                        if rank == 0:
+                            progress.write(
+                                f'Plateau stop at step {step}: full-validation {args.plateau_metric} did not '
+                                f'improve for {plateau_stale} consecutive large validations'
+                            )
+                        break
     return 0
 
 

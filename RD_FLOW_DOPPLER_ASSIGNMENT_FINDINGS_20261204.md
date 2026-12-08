@@ -1,6 +1,6 @@
 # Flow 后处理 RD 多普勒赋值：验证结果与归因
 
-整理日期 2026-12-04。对应设计见 [Flow 点云回投与 RD 多普勒赋值](RD_FLOW_DOPPLER_ASSIGNMENT_20261201.md)。本次只改速度，不改生成 XYZ 与点数，位置类指标不变；整体口径遵循 [真实雷达分布的评测标准](EVALUATION_STANDARD.md)。
+整理日期 2026-12-04。对应设计见 [Flow 点云回投与 RD 多普勒赋值](RD_FLOW_DOPPLER_ASSIGNMENT_20261201.md)。本次只改速度，不改生成 XYZ 与点数，位置类指标不变；整体口径遵循 [真实雷达分布的评测标准](EVALUATION_STANDARD.md)。后续进展见 [Flow 点云最近邻 RD logits 赋速](RD_FLOW_DOPPLER_ASSIGNMENT_FINDINGS_20261208.md)。
 
 ## 结论摘要
 

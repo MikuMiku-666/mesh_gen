@@ -269,6 +269,14 @@ def _arguments(argv):
     parser.add_argument('--milestone-validation-every', type=int, default=0,
                         help='save and evaluate a separate checkpoint at this stage-step interval')
     parser.add_argument('--milestone-validation-fraction', type=float, default=.5)
+    parser.add_argument('--milestone-validation-epochs', type=float, default=0.,
+                        help='Run the large validation every N epochs instead of every N steps')
+    parser.add_argument('--stop-after-plateau', type=int, default=0,
+                        help='Stop after this many consecutive large validations without improvement (0 disables)')
+    parser.add_argument('--plateau-metric', choices=('chamfer_m', 'f1_10cm'), default='chamfer_m',
+                        help='Large-validation metric that defines improvement for --stop-after-plateau')
+    parser.add_argument('--plateau-min-delta', type=float, default=0.,
+                        help='Minimum large-validation improvement that counts as progress')
     for key, default in dict(batch_size=32, width=256, heads=8, depth=4, joint_steps=2, val_steps=8,
                              validation_clips=32, eval_every=1000, save_every=1000, log_every=50,
                              seed=1234, validation_seed=20261116).items():
@@ -291,6 +299,7 @@ def _arguments(argv):
     if (min(args.steps, args.batch_size, args.width, args.heads, args.depth, args.joint_steps,
             args.val_steps, args.validation_clips, args.eval_every, args.save_every, args.log_every) < 1
             or args.milestone_validation_every < 0 or not 0 < args.milestone_validation_fraction <= 1
+            or args.milestone_validation_epochs < 0 or args.stop_after_plateau < 0 or args.plateau_min_delta < 0
             or args.width % args.heads or not all(math.isfinite(x) for x in (args.lr, args.min_lr, args.decoder_lr))
             or not 0 < args.min_lr <= args.lr or not 0 <= args.decoder_lr <= args.lr
             or joint != bool(args.decoder_lr)):
@@ -368,11 +377,16 @@ def main(argv=None):
                         generator=torch.Generator().manual_seed(args.seed))
     val_loader = DataLoader(validation, batch_size=args.batch_size, collate_fn=collate_clips,
                             generator=torch.Generator().manual_seed(args.validation_seed))
-    if args.milestone_validation_every:
+    milestone_every = args.milestone_validation_every
+    if args.milestone_validation_epochs > 0:
+        milestone_every = max(1, round(args.milestone_validation_epochs * sampler.batches_per_epoch))
+    plateau_best, plateau_stale = None, 0
+    if milestone_every:
         fraction = args.milestone_validation_fraction
         limit = 0 if fraction == 1 else math.ceil(len(val) * fraction)
         milestone_ids = cohort_indices(val, limit, args.validation_seed)
-        milestone_loader = DataLoader(Subset(val, milestone_ids), batch_size=min(args.batch_size, 8),
+        milestone_loader = DataLoader(torch.utils.data.Subset(val, milestone_ids),
+                                      batch_size=min(args.batch_size, 8),
                                       collate_fn=collate_clips,
                                       generator=torch.Generator().manual_seed(args.validation_seed))
     groups = [{'params': list(flow.parameters()), 'lr': args.lr}]
@@ -442,7 +456,7 @@ def main(argv=None):
                 counters['phase_step'] += 1
                 step = counters['phase_step']
                 done = step == args.steps
-                milestone = args.milestone_validation_every and (done or step % args.milestone_validation_every == 0)
+                milestone = milestone_every and (done or step % milestone_every == 0)
                 if step == 1 or step % args.log_every == 0 or done:
                     stats = {key: float(value.detach()) for key, value in values.items()}
                     with (args.output / 'train.jsonl').open('a', encoding='utf-8') as stream:
@@ -478,6 +492,21 @@ def main(argv=None):
                                                      fraction=fraction, checkpoint=str(archive),
                                                      velocity_reference='canonical', **report))
                     progress.set_description_str(f'XYZV {args.stage}')
+                    score = report.get('overall', {}).get(args.plateau_metric, {}).get('mean')
+                    if score is not None and (
+                        plateau_best is None
+                        or (score < plateau_best - args.plateau_min_delta if args.plateau_metric == 'chamfer_m'
+                            else score > plateau_best + args.plateau_min_delta)
+                    ):
+                        plateau_best, plateau_stale = score, 0
+                    else:
+                        plateau_stale += 1
+                    if args.stop_after_plateau and plateau_stale >= args.stop_after_plateau:
+                        progress.write(
+                            f'Plateau stop at step {step}: large-validation {args.plateau_metric} did not '
+                            f'improve for {plateau_stale} consecutive large validations'
+                        )
+                        return 0
                 if done:
                     return 0
 

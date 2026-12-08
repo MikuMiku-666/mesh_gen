@@ -352,3 +352,23 @@ def test_coarse_loss_uses_all_gt_returns_independently_of_folding():
         permutation = torch.tensor([7, 3, 0, 6, 4, 1, 5, 2])
         reordered = model(dict(batch, points=points[:, :, permutation]))
         torch.testing.assert_close(reordered['losses']['coarse_chamfer'], result['losses']['coarse_chamfer'])
+
+
+def test_train_vqvae2_large_validation_plateau_stop(fixture, tmp_path):
+    geometry, physics, cache = fixture
+    prepare_training_cache(geometry, physics, cache)
+    output = tmp_path / 'plateau'
+    common = ['--cache', str(cache), '--output', str(output), '--device', 'cpu',
+              '--eval-every', '1', '--save-every', '1',
+              '--batch-size', '2', '--validation-clips', '1', '--clip-frames', '3',
+              '--context-frames', '6', '--count-levels', '2', '4', '8', '--coarse-points', '4',
+              '--width', '12', '--heads', '3', '--point-width', '12', '--point-groups', '3',
+              '--point-depths', '1', '1', '1', '--top-slots', '2', '--bottom-slots', '4',
+              '--latent-dim', '8', '--top-codes', '8', '--bottom-codes', '16',
+              '--lr-schedule', 'constant', '--warmup-steps', '0', '--min-lr', '0']
+    assert train([*common, '--steps', '6', '--milestone-validation-every', '1',
+                  '--stop-after-plateau', '1', '--plateau-min-delta', '1e9']) == 0
+    assert load_checkpoint_file(output / 'last.pt')['step'] == 2
+    milestones = (output / 'validation_milestones.jsonl').read_text(encoding='utf-8').strip().splitlines()
+    assert len(milestones) == 2
+    assert (output / 'validation_milestones' / '000002.pt').is_file()

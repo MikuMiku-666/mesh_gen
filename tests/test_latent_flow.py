@@ -203,5 +203,33 @@ def test_stage_two_rejects_vq_codec(fixture, tmp_path):
               '--output', str(tmp_path / 'run'), '--device', 'cpu', '--steps', '1'])
 
 
+def test_latent_flow_plateau_stop_uses_large_validation(fixture, tmp_path):
+    geo, physics, cache = fixture
+    index = prepare_training_cache(geo, physics, cache)
+    rf = tmp_path / 'rf'
+    _simulate_export(cache, index, rf)
+    config = RadarVQVAEConfig(
+        feature_dim=index['feature_dim'], window=index['window'], xyz_scale=index['normalization']['xyz_scale'],
+        clip_frames=2, context_frames=0, count_levels=(1, 2, 4), tier_boundaries=(.5, 1.5),
+        width=12, heads=3, point_width=12, point_groups=3, point_depths=(1, 1, 1),
+        top_slots=2, bottom_slots=4, coarse_points=4, latent_dim=8,
+        latent_mode='continuous_vector', vector_dim=16, doppler_weight=.02)
+    codec_path = tmp_path / 'codec.pt'
+    torch.save(dict(protocol=PROTOCOL, model_state_dict=RadarVQVAE2(config).state_dict(),
+                    identity=dict(model=asdict(config),
+                                  cache_fingerprint=cache_manifest(cache, index)['fingerprint'])),
+               codec_path)
+    output = tmp_path / 'plateau'
+    assert main(['--codec', str(codec_path), '--cache', str(cache), '--rf-root', str(rf),
+                 '--output', str(output), '--device', 'cpu', '--width', '12', '--heads', '3', '--depth', '1',
+                 '--batch-size', '2', '--validation-clips', '2', '--val-steps', '1', '--steps', '4',
+                 '--milestone-validation-every', '1', '--stop-after-plateau', '1',
+                 '--plateau-min-delta', '1e9']) == 0
+    assert load_checkpoint_file(output / 'last.pt')['step'] == 2
+    milestones = (output / 'validation_milestones.jsonl').read_text(encoding='utf-8').strip().splitlines()
+    assert len(milestones) == 2
+
+
+
 if __name__ == '__main__':
     raise SystemExit(pytest.main([__file__]))

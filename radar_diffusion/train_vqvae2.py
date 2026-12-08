@@ -3,6 +3,8 @@
 import argparse
 from dataclasses import asdict
 import json
+import math
+import os
 from math import isfinite
 from pathlib import Path
 
@@ -86,11 +88,33 @@ def _arguments(argv):
     parser.add_argument('--save-every', type=int, default=1000)
     parser.add_argument('--log-every', type=int, default=50,
                         help='Update the progress metrics and train.jsonl every N steps')
+    parser.add_argument('--milestone-validation-every', type=int, default=0,
+                        help='Run a large validation every N steps and archive its checkpoint (0 disables)')
+    parser.add_argument('--milestone-validation-epochs', type=float, default=0.,
+                        help='Run the large validation every N epochs instead of every N steps')
+    parser.add_argument('--milestone-validation-fraction', type=float, default=1.,
+                        help='Fraction of the validation split used by the large validation')
+    parser.add_argument('--stop-after-plateau', type=int, default=0,
+                        help='Stop after this many consecutive large validations without improvement (0 disables)')
+    parser.add_argument('--plateau-metric', choices=('reconstruction', 'f1'), default='reconstruction',
+                        help='Large-validation metric that defines improvement for --stop-after-plateau')
+    parser.add_argument('--plateau-min-delta', type=float, default=0.,
+                        help='Minimum large-validation improvement that counts as progress')
     args = parser.parse_args(argv)
     if min(args.epochs or args.steps or 0, args.eval_every, args.save_every, args.log_every,
            args.dist_timeout_minutes) < 1 or args.epochs == 0 or args.steps == 0:
         parser.error('training duration, intervals and distributed timeout must be positive')
+    if (args.stop_after_plateau < 0 or args.milestone_validation_every < 0
+            or args.milestone_validation_epochs < 0 or args.plateau_min_delta < 0
+            or not 0 < args.milestone_validation_fraction <= 1):
+        parser.error('plateau and milestone options must be non-negative with a fraction in (0, 1]')
     return args
+
+
+def _milestone_score(report, metric):
+    if metric == 'reconstruction':
+        return report['losses']['reconstruction']
+    return report['spatial']['reconstruction_vs_canonical']['sequence_macro'].get('f1_10cm', {}).get('mean')
 
 
 def _configuration(args, index, previous):
@@ -175,6 +199,9 @@ def train(args, distributed):
     optimizer = torch.optim.AdamW(codec.parameters(), lr=data['lr'])
     target = args.steps if args.steps is not None else args.epochs * sampler.batches_per_epoch
     lr_scheduler = CodecLRScheduler(data, target)
+    milestone_every = args.milestone_validation_every
+    if args.milestone_validation_epochs > 0:
+        milestone_every = max(1, round(args.milestone_validation_epochs * sampler.batches_per_epoch))
     step, optimizer_steps = 0, 0
     best_reconstruction, best_f1 = None, None
     if previous:
@@ -195,10 +222,17 @@ def train(args, distributed):
     lr_scheduler.apply(optimizer, optimizer_steps)
 
     validation, indices = None, None
+    milestone_indices = None
     if rank == 0:
         validation = codec_dataset(args.cache, 'val', config, stride=config.clip_frames,
                                    budget_aug=None, **dataset_options)
         indices = cohort_indices(validation, data['validation_clips'], data['validation_seed'])
+        if milestone_every:
+            fraction = args.milestone_validation_fraction
+            limit = 0 if fraction == 1 else math.ceil(len(validation) * fraction)
+            milestone_indices = cohort_indices(validation, limit, data['validation_seed'])
+            if not milestone_indices:
+                raise ValueError('no clips available for the large validation')
     if distributed:
         count = [len(indices) if rank == 0 else None]
         dist.broadcast_object_list(count, src=0)
@@ -228,7 +262,8 @@ def train(args, distributed):
 
     with tqdm(total=target, initial=step, desc=f'{label} train', unit='step',
               dynamic_ncols=True, mininterval=1., disable=None if rank == 0 else True) as progress:
-        while step < target:
+        plateau_best, plateau_stale, stop_requested = None, 0, False
+        while step < target and not stop_requested:
             for raw_batch in loader:
                 batch = to_device(raw_batch, device)
                 present = int(raw_batch['mask'].any(-1).sum())
@@ -273,7 +308,8 @@ def train(args, distributed):
                         progress.set_postfix(postfix, refresh=False)
                 progress.update(1)
                 evaluate = step % args.eval_every == 0 or step == target
-                save = evaluate or step % args.save_every == 0
+                milestone = bool(milestone_every) and (step == target or step % milestone_every == 0)
+                save = evaluate or milestone or step % args.save_every == 0
                 names = ['last.pt']
                 if evaluate and rank == 0:
                     progress.set_description_str(f'{label} validate')
@@ -319,8 +355,48 @@ def train(args, distributed):
                             _atomic_torch_save(payload, args.output / name)
                     if distributed:
                         dist.barrier()
+                if milestone and rank == 0:
+                    archive = args.output / 'validation_milestones' / f'{step:06d}.pt'
+                    archive.parent.mkdir(exist_ok=True)
+                    if not archive.exists():
+                        os.link(args.output / 'last.pt', archive)
+                    progress.set_description_str(f'{label} large validation')
+                    with torch.random.fork_rng(devices=[]):
+                        report = evaluate_reconstruction(codec, validation, milestone_indices, device,
+                                                         data['batch_size'])
+                    progress.set_description_str(f'{label} train', refresh=False)
+                    codec.train()
+                    report.update(step=step, split='val', cohort_indices=milestone_indices,
+                                  cohort_seed=data['validation_seed'],
+                                  fraction=args.milestone_validation_fraction, checkpoint=str(archive))
+                    with (args.output / 'validation_milestones.jsonl').open('a', encoding='utf-8') as stream:
+                        _write_json_line(stream, report)
+                    score = _milestone_score(report, args.plateau_metric)
+                    if score is not None and (
+                        plateau_best is None
+                        or (score < plateau_best - args.plateau_min_delta
+                            if args.plateau_metric == 'reconstruction'
+                            else score > plateau_best + args.plateau_min_delta)
+                    ):
+                        plateau_best, plateau_stale = score, 0
+                    else:
+                        plateau_stale += 1
                 if step == target:
                     break
+                if milestone and args.stop_after_plateau:
+                    if rank == 0:
+                        stop_requested = plateau_stale >= args.stop_after_plateau
+                        if stop_requested:
+                            progress.write(
+                                f'Plateau stop at step {step}: large-validation {args.plateau_metric} did not '
+                                f'improve for {plateau_stale} consecutive large validations'
+                            )
+                    if distributed:
+                        flag = [stop_requested if rank == 0 else None]
+                        dist.broadcast_object_list(flag, src=0)
+                        stop_requested = bool(flag[0])
+                    if stop_requested:
+                        break
     return 0
 
 

@@ -349,3 +349,30 @@ def test_holdout_per_sequence_origins_and_nested_one_radar_paths(tmp_path: Path)
     assert rd_index['sequences'][val_seq]['radar_origin_m'] == pytest.approx([0.0, 0.0, 2.275])
     assert (rd_cache / 'sequences' / f'{train_nested}.npz').is_file()
 
+
+
+def test_rd_detector_plateau_stop_uses_full_validation(fixture, tmp_path: Path):
+    geo, physics, cache = fixture
+    index = prepare_training_cache(geo, physics, cache)
+    data_root = tmp_path / 'source'
+    smpl_model = tmp_path / 'SMPL_NEUTRAL.pkl'
+    origins = _write_test_origins(index, tmp_path / 'origins.csv')
+    rd_cache = tmp_path / 'rd_cache'
+    assert prepare_rd_main([
+        '--cache', str(cache), '--data-root', str(data_root), '--smpl-model', str(smpl_model),
+        '--origins', str(origins), '--split', 'train', 'val', '--supersample', '1',
+        '--workers', '1', '--raster-backend', 'numpy', '--output', str(rd_cache),
+    ]) == 0
+    run_dir = tmp_path / 'plateau'
+    assert train_rd_main([
+        '--cache', str(cache), '--rd-cache', str(rd_cache), '--output', str(run_dir), '--device', 'cpu',
+        '--allow-partial-rd', '--clip-frames', '2', '--context-frames', '0', '--cond-width', '24',
+        '--cond-heads', '3', '--base-channels', '16', '--channel-mults', '1', '1', '2', '2',
+        '--norm-groups', '8', '--bottleneck-heads', '4', '--batch-size', '2', '--validation-clips', '2',
+        '--lr-schedule', 'constant', '--warmup-steps', '0', '--eval-every', '1', '--full-eval-every', '1',
+        '--save-every', '1', '--log-every', '1', '--steps', '6',
+        '--stop-after-plateau', '1', '--plateau-min-delta', '1e9',
+    ]) == 0
+    assert load_checkpoint_file(run_dir / 'last.pt')['step'] == 2
+    full = (run_dir / 'validation_full.jsonl').read_text(encoding='utf-8').strip().splitlines()
+    assert len(full) == 2
