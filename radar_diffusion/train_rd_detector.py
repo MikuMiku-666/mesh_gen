@@ -76,10 +76,14 @@ def _arguments(argv=None) -> argparse.Namespace:
 
     for name in (
         'clip_frames', 'context_frames', 'cond_width', 'cond_heads',
-        'base_channels', 'norm_groups', 'bottleneck_heads',
+        'base_channels', 'norm_groups', 'bottleneck_heads', 'doppler_row_attn_heads',
     ):
         parser.add_argument('--' + name.replace('_', '-'), type=int)
     parser.add_argument('--channel-mults', type=int, nargs=4)
+    parser.add_argument('--doppler-circular', action=argparse.BooleanOptionalAction, default=None,
+                        help='Wrap Doppler convolutions circularly and use periodic cos/sin Doppler coordinates')
+    parser.add_argument('--doppler-row-attn', action=argparse.BooleanOptionalAction, default=None,
+                        help='Enable 64x64 and 32x32 row-wise 1D circular Doppler self-attention')
     for name in ('prior_prob', 'focal_gamma', 'dice_weight', 'count_weight', 'min_pos_norm',
                  'nominal_radar_z_m'):
         parser.add_argument('--' + name.replace('_', '-'), type=float)
