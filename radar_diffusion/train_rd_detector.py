@@ -84,8 +84,11 @@ def _arguments(argv=None) -> argparse.Namespace:
                         help='Wrap Doppler convolutions circularly and use periodic cos/sin Doppler coordinates')
     parser.add_argument('--doppler-row-attn', action=argparse.BooleanOptionalAction, default=None,
                         help='Enable 64x64 and 32x32 row-wise 1D circular Doppler self-attention')
-    for name in ('prior_prob', 'focal_gamma', 'dice_weight', 'count_weight', 'min_pos_norm',
-                 'nominal_radar_z_m'):
+    for name in (
+        'prior_prob', 'focal_gamma', 'dice_weight', 'count_weight', 'min_pos_norm',
+        'bce_norm_constant', 'fast_row_count_weight', 'fast_row_speed_mps', 'fast_row_norm',
+        'nominal_radar_z_m',
+    ):
         parser.add_argument('--' + name.replace('_', '-'), type=float)
 
     parser.add_argument('--eval-every', type=int, default=1000)

@@ -649,9 +649,9 @@ PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True python3 -u tools/analyze_rd_spe
   --output runs/rd_speed_analysis_20261207/speed_calibration_val_full.json
 ```
 
-## 11. 循环多普勒柱面建模与行内 1D 自注意力设计讨论（2026-12-08，待实现）
+## 11. 循环多普勒柱面建模、行内 1D 自注意力与损失校准（2026-12-08）
 
-本节仅记录基于诊断 A（§9.7）与诊断 B（§10）的机理讨论和待实现方案，**尚未修改 `rd_detector.py`、`train_rd_detector.py` 或任何训练配置，尚未启动新训练**。
+本节记录基于诊断 A（§9.7）与诊断 B（§10）的机理讨论与实现方案；其中圆柱面结构、行内 1D 循环自注意力与两项 Loss 校准开关均已作为 opt-in 选项实现并通过单测（默认关闭、100% 兼容历史权重）。消融 1（纯结构）已在服务器 `cuda:1` 启动，消融 2（结构 + Loss 校准）待消融 1 完成后同步代码并启动。
 
 ### 11.1 三类行状态的直观定义与物理含义
 
@@ -690,17 +690,22 @@ PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True python3 -u tools/analyze_rd_spe
      - **轻量档**：全网柱面卷积 + 仅 `32×32`（`enc2/dec2`）行内 1D 循环注意力（单块注意力矩阵约 48 MB，单行 4 格 ≈ 23.9 cm）；
      - **标准档（本次首轮实现选定）**：全网柱面卷积 + `64×64` & `32×32`（`enc1, enc2, dec2, dec1` 共 4 处）行内 1D 循环注意力（`64×64` 单块约 384 MB，单行 2 格 ≈ 12.0 cm）；
      - **极简替代**：全网柱面卷积 + 行级池化广播 + 1D 循环大核卷积（`< 20 MB`，无自注意力）。
-4. **配套 Loss 校准开关（留待后续消融，本轮标准档先保持原损失做纯结构对照）**：
-   - 高速区去 Dice：支持 `dice_max_speed_mps`（如设为 `1.0` 时仅在 `|v| < 1 m/s` 计 Soft-Dice，高速区保持纯 BCE）或 `--dice-weight 0`；
-   - 分速度桶 / 行级高速 Count 约束：`speed_count_weight` / `fast_row_count_weight`；
-   - **校准提示**：一旦更改 Dice 或 Count 损失，概率校准曲线会随之改变，必须重新运行 §10（`analyze_rd_speed_calibration.py`）的概率分桶校准与解码策略对比，不可直接沿用旧权重阈值。
+4. **配套 Loss 校准修复（已作为 opt-in 开关实现，留待纯结构首轮训练完成后启动消融 2）**：
+   - 经对 [rd_detector.py](radar_diffusion/rd_detector.py) `compute_losses` 做精确梯度推导，原设想的 3 项中仅保留最关键的两项：
+     - **固定常数 BCE 归一化（`bce_norm_constant > 0`，推荐 `128.0` 对齐训练集均值 `128.64`）**：原版 `bce_norm` 逐帧除以 `max(gt_count, 32)`。由于双极宽带爆发帧的 `gt_count`（200–350）远高于平静帧（80–130），在同 SMPL 条件下产生随机爆发时，理论最优解为 $p^*(x) = \mathbb{E}[y/G \mid x] / \mathbb{E}[1/G \mid x] < \mathbb{E}[y \mid x]$（例如 50%/50% 爆发 $G=100$ vs $250$ 会把真实概率 `0.50` 系统性压至 `0.286`），比 `dice_weight=0.15` 的 2%–3% 偏移大一个数量级。在真实 `rd_first_hit_compact_holdout_20261129` 缓存上直接量化该无条件偏置：
+       - `train`（321,578 有效帧，`mean G = 128.64`）：纯 `1/max(G, 32)` 最优总期望仅 `1/mean(1/denom) = 91.38`（总量欠预测 **29.0%**），四速度桶最优 `exp/gt` 依次跌为 `0.882`（`0–0.2`）、`0.692`（`0.2–1`）、`0.472`（`1–2`）、**`0.319`**（`≥2 m/s`）；
+       - `val`（28,105 有效帧，`mean G = 143.37`）：纯 `1/max(G, 32)` 最优总期望仅 `97.50`（总量欠预测 **32.0%**；仅 `init_valid` 的 27,635 帧口径为 `98.2` vs `144.2`），四速度桶最优 `exp/gt` 依次为 `0.882`、`0.667`、`0.458`、**`0.312`**。
+       - 原版之所以在诊断 B 实测表现为“低速过预测 + 高速欠预测”（`1.007 / 0.941 / 0.890 / 0.746`），正是全局 `count_loss`（权重 `0.10`）被迫把总数从 `~98` 硬拉回 `~144`、通过低速慢锚周边扩边（`<1 m/s` `+34` 格/帧）部分掩盖该归一化偏置后的残差。改用不依赖单帧目标的固定常数归一化可从根源消除该降权偏差，并让 `bce_norm` 与 `count_loss` 不再互相拉扯。
+     - **行级高速 Count 损失（`fast_row_count_weight > 0`，默认 `fast_row_speed_mps=2.0`、`fast_row_norm=4.0`）**：对每条距离行 `r = 0..127` 沿 61 个高速列求和 `row_pred_fast[r]` 与 `row_gt_fast[r]` 做 `smooth_l1(log1p(row_pred_fast), log1p(row_gt_fast))` 并按固定常数 `fast_row_norm` 归一化，直接将高速总能量锚定在活跃斜距行并压制非高速背景行。
+     - **不单写 `dice_max_speed_mps` 与重复的全局分速度桶 count**：`dice_weight=0.15` 的平衡点偏移仅 ~2%–3%（且已有 `--dice-weight 0` 可直接做纯 BCE 对照）；固定常数 BCE + 行级高速 count 已覆盖帧级高速总数对齐。
+   - **校准提示**：一旦启用新的 Loss 校准开关，概率校准曲线会随之改变，训练后必须重新运行 §10（`analyze_rd_speed_calibration.py`）的概率分桶校准与解码策略对比，不可直接沿用旧权重阈值。
 
 ### 11.4 计划的验证与消融对照
 
-- **单元测试**：校验默认配置与历史权重加载完全等价；用合成网格在 Doppler 轴做跨越 `v_bin = 127 ↔ 0` 边界的循环移位检验柱面卷积与循环相对偏置的边界无缝性及前反向梯度；同时显式校验 `dc_notch` 居中且循环卷积不会让边界 `v_bin = 0 / 127` 能量污染零多普勒列（`v_bin = 64`）。
-- **服务器对照实验**（均新建独立输出目录从头训练，沿用同一 `armfix` 缓存与全量 27,288 帧 `val` + 诊断 B 口径，带 `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`，预设中途与最终全量验证节点，测试集保留）：
-  1. **消融 1（标准档纯结构，优先执行）**：`--doppler-circular --doppler-row-attn` + 原损失，对照 `armfix 7k / 10k / 31,650` 验证循环多普勒与行内 1D 注意力的纯结构增益；
-  2. **消融 2（结构 + 损失校准）**：在消融 1 基础上开启高速去 Dice + 分速度桶/行级高速 count 约束，并重跑诊断 B 核查校准曲线与 `broadband_bipolar` 行 `row_exp/gt` 变化。
+- **单元测试**：已新增 [test_rd_circular_doppler.py](tests/test_rd_circular_doppler.py) 与 [test_rd_loss_calibration.py](tests/test_rd_loss_calibration.py)，覆盖默认旧权重兼容、周期坐标与 `dc_notch` 零多普勒防污染、柱面卷积与行内注意力的精确循环移位等变性、`bce_norm_constant` 消除突发帧 43% 向下校准偏差的数值证明、以及 `fast_row_count` 对活跃行/背景行/慢速列的梯度方向与隔离验证。
+- **服务器对照实验**（均新建独立输出目录从头训练，沿用同一 `armfix` 缓存与全量 27,288 帧 `val` + 诊断 B 口径，带 `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`，预设每 5k 全量验证节点，测试集保留）：
+  1. **消融 1（标准档纯结构，已于 2026-12-08 在 `cuda:1` 启动）**：`runs/rd_detector_f6_c30_b16_armfix_circ_rowattn_20261208`，参数 `--doppler-circular --doppler-row-attn --doppler-row-attn-heads 4` + 原损失，实测 PPU `peak_alloc = 22.33 GiB`、`467.2 ms/step`；
+  2. **消融 2（标准档结构 + Loss 校准修复，待消融 1 完成后同步代码启动）**：新建目录 `runs/rd_detector_f6_c30_b16_armfix_circ_rowattn_cal_20261208`，在消融 1 全部参数基础上追加 `--bce-norm-constant 128 --fast-row-count-weight 0.15 --fast-row-speed-mps 2.0 --fast-row-norm 4.0`，完成后与 `armfix` 及消融 1 同帧同口径重跑诊断 B。
 
 ### 11.5 复核修正记录（2026-12-08）
 
@@ -710,7 +715,66 @@ PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True python3 -u tools/analyze_rd_spe
 - **高速列数修正**：`|v| ≥ 2.0 m/s` ⇔ `|v_bin − 64| ≥ 33.04`，负侧 `bin 0–30`（31 列）+ 正侧 `bin 98–127`（30 列）= **61 列**（原误写 62 列；`61 × 128 = 7,808` 格/帧不变）。
 - **设计提醒纳入**：补充了零多普勒列/`dc_notch` 防边界污染单测项、标准档 4 处注意力反向激活显存的 PPU 实测与 `expandable_segments:True` 要求，以及改损失后须重跑 §10 校准与解码对照的说明。
 
+### 11.6 `bce_norm` 逐帧 `1/gt_count` 归一化的校准偏置（2026-12-08 复核，待实现）
 
+复核 §11.3 第 4 项 Loss 校准开关时，对 `compute_losses` 逐行推导并用 `val` 实测后，结论有重要修正。**本节只记录结论，Loss 开关尚未实现**（`b95b0a8` / `bc2fe3a` 只实现了 §11.3 的结构项 1–3）。
 
+#### 11.6.1 结论摘要
+
+1. **`dice_weight=0.15` 的影响可忽略，不必实现 `dice_max_speed_mps`**：单格最优点偏移在 `q = 0.10` 时仅 `Δp ≈ −0.0018`（相对 1.8%）；`--dice-weight 0.0` 本来就在 CLI 里。
+2. **真正的主因是 `bce_norm` 的逐帧 `1/max(gt_count, min_pos_norm)` 归一化**：它使理论最优点从 `E[y|x]` 变成 `E[y/G|x] / E[1/G|x]`，高密爆发帧上的每个格子被系统性降权 2–3 倍。
+3. **行级高速 count loss 方向正确**（直接锚定活跃距离行的高速总能量），但必须按活跃行归一化；**分速度桶 count 与之重复，暂缓**。
+
+#### 11.6.2 偏置推导
+
+`compute_losses`（`radar_diffusion/rd_detector.py:520-524`）：
+
+```python
+gt_count = target_f.sum(dim=(-2, -1))
+denom = gt_count.clamp_min(c.min_pos_norm)
+bce_norm = (bce_map.sum(dim=(-2, -1)) / denom).mean()
+```
+
+单格损失为 `E[(1/G)·BCE(p, y)]`，对 `p` 求极小得
+
+$$p^*(x) = \frac{\mathbb{E}[y/G \mid x]}{\mathbb{E}[1/G \mid x]}$$
+
+只有当 `G` 在给定 `x` 下恒定（或与 `y` 条件独立）时才退化为 `E[y|x]`。代码注释“除以只依赖目标的常数可保持逐格恰当校准”正是在这个前提下成立；而 `G` 会随宽带爆发随机波动（爆发帧 `200–350` vs 平静帧 `80–130`），因此**正样本集中在高 `G` 帧的格子被系统性低估**——方向与诊断 B 中 `exp/gt` 随速度单调下滑一致。
+
+#### 11.6.3 `val` 实测量化
+
+口径：`denom = max(G, 32)`，`B` = 该速度桶的 GT 格数，桶阈值同 `DEFAULT_SPEED_EDGES = (0.2, 1.0, 2.0)`。偏置预测值 `E[B/denom] / (E[1/denom] · E[B])` 即“模型达到该损失校准最优点时”的 `exp/gt`。
+
+`val` 27,635 帧，`mean G = 144.2`，`mean(1/denom) = 0.010186`：
+
+| 速度桶 | 平均 GT 格数/帧 | 偏置预测 `exp/gt` | 诊断 B 实测 `exp/gt` |
+|---|---|---|---|
+| `0–0.2 m/s` | 43.30 | 0.883 | 1.007 |
+| `0.2–1 m/s` | 67.93 | 0.669 | 0.941 |
+| `1–2 m/s` | 23.22 | 0.460 | 0.890 |
+| `≥ 2 m/s` | 9.76 | **0.314** | 0.746 |
+
+实测明显好于纯偏置预测，**差额来自全局 `count_loss`（`log1p` 帧总数，`count_weight=0.10`）把帧总数拉回 144.6 的补偿**，补偿方式即 §11.2 记录的“低速慢锚周边扩边”（`< 1 m/s` 过预测 `+34` 格/帧、`1.29–1.34×`）。因此诊断 B 的“低速过预测 + 高速欠预测”是该偏置被 count 损失部分掩盖后的**残差**，不是两个独立现象。
+
+#### 11.6.4 可证伪预测
+
+纯 BCE 最优下的帧总期望格数为 `Σ p* = E[G/denom] / E[1/denom] ≈ 1/0.010186 ≈ 98.2`，而 GT 均值是 `144.2`——**仅这个归一化就会造成约 32% 的总量欠预测**，全靠 `count_loss` 硬拉回。验证方式：用 `--dice-weight 0 --count-weight 0` 跑一版，收敛后 `pred_cells_mean` 应停在 `~98` 而非 `~144`。作为对照，`armfix` 结构消融在 `step 1050` 时 `pred_cells_mean = 127.1` / `gt_cells_mean = 127.3`，说明 count 损失确实在主导总量。
+
+#### 11.6.5 Dice 量级复核
+
+取 `G = 145`、`P + G ≈ 291`、`I ≈ 68`（对应诊断 B 的 `Dice ≈ 0.53`），`bce_norm + 0.15·dice` 对 `q = 0.10` 的单格最优点偏移 `Δp ≈ −0.0018`（相对 1.8%）；`q = 0.05` 时同量级。方向存在但量级可忽略。
+
+#### 11.6.6 实施注意事项
+
+1. **换成固定常数分母会改变损失配比**：当前 BCE 每帧被 `1/G` 缩放（`G ≈ 144`），换成常数后 BCE 与 `dice`/`count` 的相对权重随之改变，等于同时改了 `0.15 / 0.10` 的配比。做消融时要么同时重调，要么明确记录为耦合变量。
+2. **选模口径要换**：`bce_norm` / `loss` 的数值尺度会变，`best_loss.pt` 与 `best_full_loss.pt` 跨变体不可比，必须用 AP / F1 选模（`evaluate_rd_detector` 已提供）。
+3. **幅度不是承诺**：`0.314` 是“模型达到最优点”的理论值，真实模型受 `count`/`dice` 补偿会偏离；修掉偏置后高速能回到多少须以重跑 §10 诊断为准。
+4. **行级高速 count 需按活跃行归一化**：128 条距离行中多数帧只有少数活跃高速行，直接对 128 行取均值会被空行稀释。
+
+#### 11.6.7 建议的下一步
+
+- 保留正在跑的纯结构消融（§11.4 消融 1）不动，先拿 5k / 10k 全量验证。
+- 下一轮消融只实现两项 opt-in Loss 开关：**固定常数 BCE 归一化**（根因）与**行级高速 count**（按活跃行归一化）；不实现 `dice_max_speed_mps` 与分速度桶 count。
+- 改完须重跑 §10 诊断 B 复核校准，并按 §11.5 的数值口径（`5.98 cm/格`、高速 `61` 列）解读。
 
 

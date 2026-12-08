@@ -31,6 +31,10 @@ class RadarRDDetectorConfig:
     dice_weight: float = 0.15
     count_weight: float = 0.10
     min_pos_norm: float = 32.0
+    bce_norm_constant: float = 0.0
+    fast_row_count_weight: float = 0.0
+    fast_row_speed_mps: float = 2.0
+    fast_row_norm: float = 4.0
     nominal_radar_z_m: float = 2.34
     doppler_circular: bool = False
     doppler_row_attn: bool = False
@@ -64,10 +68,23 @@ class RadarRDDetectorConfig:
             raise ValueError('context_frames must be 0 or cover all local windows in the clip')
         if not (isfinite(self.prior_prob) and 1e-5 < self.prior_prob < 0.5):
             raise ValueError('prior_prob must lie in (1e-5, 0.5)')
-        if any(not isfinite(x) or x < 0.0 for x in (self.focal_gamma, self.dice_weight, self.count_weight)):
-            raise ValueError('Loss weights and focal_gamma must be finite and nonnegative')
+        if any(not isfinite(x) or x < 0.0 for x in (
+            self.focal_gamma, self.dice_weight, self.count_weight,
+            self.bce_norm_constant, self.fast_row_count_weight,
+        )):
+            raise ValueError('Loss weights, focal_gamma, and bce_norm_constant must be finite and nonnegative')
         if not (isfinite(self.min_pos_norm) and self.min_pos_norm >= 1.0):
             raise ValueError('min_pos_norm must be finite and >= 1.0')
+        if not (isfinite(self.fast_row_speed_mps) and self.fast_row_speed_mps > 0.0):
+            raise ValueError('fast_row_speed_mps must be finite and > 0.0')
+        if not (isfinite(self.fast_row_norm) and self.fast_row_norm >= 1.0):
+            raise ValueError('fast_row_norm must be finite and >= 1.0')
+        if self.fast_row_count_weight > 0.0:
+            max_v = max(RD_ZERO_DOPPLER, RD_DOPPLER_BINS - 1 - RD_ZERO_DOPPLER) * VELOCITY_STEP
+            if self.fast_row_speed_mps > max_v:
+                raise ValueError(
+                    f'fast_row_speed_mps ({self.fast_row_speed_mps}) exceeds max grid speed ({max_v:.3f} m/s)'
+                )
         if not isfinite(self.nominal_radar_z_m):
             raise ValueError('nominal_radar_z_m must be finite')
 
@@ -359,6 +376,8 @@ class RadarRDDetector(nn.Module):
             v_grid = v_vals[None, :].expand(RD_RANGE_BINS, RD_DOPPLER_BINS)
             coord_stack = torch.stack((r_grid, v_grid, notch_grid), dim=0)
         self.register_buffer('coord_grid', coord_stack, persistent=False)
+        fast_mask = (v_bins.abs() * VELOCITY_STEP) >= config.fast_row_speed_mps
+        self.register_buffer('fast_doppler_mask', fast_mask, persistent=False)
 
         self.condition_encoder = _RDConditionEncoder(config)
         in_total = config.in_rd_channels + self.coord_grid.shape[0]
@@ -517,11 +536,14 @@ class RadarRDDetector(nn.Module):
         else:
             bce_map = bce_raw
 
-        # Normalize each frame by a target-only constant max(gt_count, min_pos_norm)
-        # so cell-wise proper calibration is preserved while keeping O(1) gradients.
+        # Normalize each frame by either a fixed dataset-level constant (strictly proper
+        # under stochastic frame-density bursts) or legacy per-frame max(gt_count, min_pos_norm).
         gt_count = target_f.sum(dim=(-2, -1))
-        denom = gt_count.clamp_min(c.min_pos_norm)
-        bce_norm = (bce_map.sum(dim=(-2, -1)) / denom).mean()
+        if c.bce_norm_constant > 0.0:
+            bce_norm = (bce_map.sum(dim=(-2, -1)) / c.bce_norm_constant).mean()
+        else:
+            denom = gt_count.clamp_min(c.min_pos_norm)
+            bce_norm = (bce_map.sum(dim=(-2, -1)) / denom).mean()
         cell_bce = bce_raw.mean()
 
         pred_count = probs.sum(dim=(-2, -1))
@@ -536,7 +558,7 @@ class RadarRDDetector(nn.Module):
             dice_loss = logits_f.sum() * 0.0
 
         total = bce_norm + c.dice_weight * dice_loss + c.count_weight * count_loss
-        return dict(
+        losses = dict(
             loss=total,
             bce_norm=bce_norm,
             cell_bce=cell_bce,
@@ -545,6 +567,15 @@ class RadarRDDetector(nn.Module):
             pred_cells_mean=pred_count.detach().mean(),
             gt_cells_mean=gt_count.detach().mean(),
         )
+        if c.fast_row_count_weight > 0.0:
+            fast_cols = self.fast_doppler_mask
+            row_pred_fast = probs[..., fast_cols].sum(dim=-1)
+            row_gt_fast = target_f[..., fast_cols].sum(dim=-1)
+            row_err = F.smooth_l1_loss(row_pred_fast.log1p(), row_gt_fast.log1p(), reduction='none')
+            fast_row_count = (row_err.sum(dim=-1) / c.fast_row_norm).mean()
+            losses['fast_row_count'] = fast_row_count
+            losses['loss'] = total + c.fast_row_count_weight * fast_row_count
+        return losses
 
     @torch.no_grad()
     def predict_rd(
