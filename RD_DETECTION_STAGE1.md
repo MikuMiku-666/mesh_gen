@@ -465,11 +465,11 @@ SMPL 侧：缓存 `timestamps` 的相邻帧间隔中位数为 **65.9 ms**（p10 
 - 镜像预测使用拟合身体的中心差分速度、顶点 stride 4、地面 `z = 0`；持续性以上一 accepted center 的 ±1 格计。
 - 远点阈值 `0.30 m`、`|v| ≥ 2 m/s` 为本次取值；未做敏感性分析。
 
-### 9.7 远点 RD 伴生与测角旁瓣归因诊断（诊断 A，待服务器运行）
+### 9.7 远点 RD 伴生与测角旁瓣归因诊断（诊断 A，2026-12-07 全量结果）
 
 §9.3 的水平偏移与动态相关特征，无法单独区分「**SMPL 手臂位置拟合错**」与「**雷达 16 阵元 DBF 测角旁瓣/角度偏折**（点在 RD 平面上与近体表高速主瓣紧邻，但测角投到了同斜距旁侧 0.3–1.0 m）」，也尚未在全量 232 条序列上量化跳绳等非人体道具与近场行向宽带 Doppler 展宽的占比。
 
-现新增只读归因模块 [rd_offbody_attribution.py](radar_diffusion/rd_offbody_attribution.py)（协议 `rd_offbody_rd_attribution_v1`）与并行分析工具 [analyze_rd_offbody_rd.py](tools/analyze_rd_offbody_rd.py)，对所有高速离体点（默认 `|v| ≥ 2.0 m/s`、`d_mesh > 0.30 m`，另支持 `--offbody-m 0.25` 对齐 `fast_offbody_clusters_v1`），按全部远点、空间成簇远点（12 cm 连通、≥5 点）与孤立远点分别统计：
+新增只读归因模块 [rd_offbody_attribution.py](radar_diffusion/rd_offbody_attribution.py)（协议 `rd_offbody_rd_attribution_v1`）与并行分析工具 [analyze_rd_offbody_rd.py](tools/analyze_rd_offbody_rd.py)，对所有高速离体点（`|v| ≥ 2.0 m/s`，主口径 `d_mesh > 0.30 m` 对齐 §9，另跑 `0.25 m` 对齐 `fast_offbody_clusters_v1`），按全部远点、空间成簇远点（12 cm 连通、≥5 点）与孤立远点分别统计：
 
 1. **同帧 RD 邻域伴生率**：相对 `near15_fast_same_sign`（`≤15 cm`）、`near25_fast_same_sign`（`≤25 cm`）、`near_arm_fast_same_sign` 与异号 `near15_fast_opp_sign`，在 `r0_v0 / r1_v1 / r1_v2 / r2_v2 / r1_v5 / r1_vany` 容差下的命中率；并用 SMPL 肩轴（左肩 16 → 右肩 17）将 `r2_v2` 命中拆分为**同侧/中轴**（测角旁瓣强候选）与**对侧**（左右对称肢体混叠候选），同时记录匹配近点的 3D 距离、雷达视线夹角和所属身体部位。
 2. **2D RD 8-邻域连通分量归属**：按正负高速分别在 `(r_bin, v_bin)` 上做 8-邻域连通，检查远点所在 RD 连通块是否包含 `≤15 cm` / `≤25 cm` 近体表点及近点占比。
@@ -477,7 +477,39 @@ SMPL 侧：缓存 `timestamps` 的相邻帧间隔中位数为 **65.9 ms**（p10 
 4. **同行（`r_bin ± 1`）宽带 Doppler 与双极性展宽**：同行是否存在近体表低速锚点（`|v| < 1 m/s`）、覆盖的不同高速 Doppler 格数，以及是否同时出现正负高速点。
 5. **互斥 5 分类汇总**：按优先级划分为 `rd_coincident_same_side`、`rd_coincident_opposite_side`、`rd_connected_broader`、`same_range_broadband_or_slow_anchor`、`rd_isolated_offbody`，并支持 `--arm-gate-split` 拆分 `clean` / `flagged` 与 `by_action` 汇总。
 
-同步代码至服务器后，先运行单元测试，再执行全量 `train val`（30 cm 口径）及可选 `val`（25 cm 口径）归因（均为只读，不修改数据集或缓存）：
+#### 服务器全量实测结果（2026-12-07）
+
+已在服务器完成回归测试（`tests/test_rd_offbody_attribution.py`、`tests/test_offbody_speed.py`、`tests/test_rd_region_speed.py` 共 20 项通过）及全量只读统计，产物位于服务器：
+
+- `runs/rd_speed_analysis_20261207/offbody_rd_attribution_30cm_train_val.json`（全量 `train` 211 序列 / 315,536 帧 / 401,943 远点；`val` 21 序列 / 27,641 帧 / 21,179 远点）
+- `runs/rd_speed_analysis_20261207/offbody_rd_attribution_25cm_val.json`（全量 `val` 25 cm 口径 / 32,163 远点）
+
+全量 `train`（40,908,293 点）与 `val`（3,985,254 点）的 `multi_point_rd_cell_fraction` 均为 **0.000000**（`max_points_per_rd_cell = 1`），核实了实测雷达后端为每检出 RD 格输出单点，因而 `r0_v0` 伴生恒为 0.0%。
+
+**全部高速离体点（`all_far`）的互斥 5 分类与关键几何/RD 指标：**
+
+| 分组 | 远点数 | 占高速点 | 成簇占比 | 同侧 RD (`r2_v2`) | 对侧 RD (`r2_v2`) | RD 连通延展 | 同斜距宽带/慢锚 | RD 独立离体 | RD 连通含 `near15`/`near25` | 切向比 `≥0.9` | 比拟合臂更近 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `train` 30cm pooled | 401,943 | 15.7% | 83.2% | 10.9% | 2.9% | 18.2% | **47.3%** | 20.7% | 30.0% / 47.1% | **62.8%** | 30.5% |
+| `train` 30cm `clean` | 207,261 | 11.1% | 79.4% | 11.1% | 2.6% | 17.4% | **53.5%** | 15.3% | 29.0% / 47.1% | **72.4%** | 12.8% |
+| `train` 30cm `flagged` | 194,682 | 28.2% | 87.1% | 10.7% | 3.2% | 19.0% | **40.7%** | 26.3% | 31.0% / 47.0% | 52.5% | **49.3%** |
+| `val` 30cm pooled | 21,179 | 7.8% | 76.4% | 10.1% | 4.8% | 17.2% | **47.1%** | 20.8% | 29.5% / 48.5% | 52.9% | 24.9% |
+| `val` 30cm `clean` | 12,789 | 6.7% | 74.3% | 9.3% | 4.7% | 17.9% | **49.7%** | 18.3% | 29.5% / 48.9% | 55.5% | 20.5% |
+| `val` 30cm `flagged` | 8,390 | 10.5% | 79.6% | 11.3% | 4.8% | 16.2% | **43.1%** | 24.5% | 29.6% / 47.9% | 49.0% | **31.7%** |
+| `val` 25cm pooled | 32,163 | 11.9% | 79.2% | 16.0% | 4.3% | 20.2% | **41.8%** | 17.6% | 37.9% / 59.4% | 45.7% | 30.4% |
+
+**关键实测发现：**
+
+1. **行向宽带/双极性满轴 Doppler 展宽是全量高速离体点的最显著共性指纹**。正负 `|v| ≥ 2 m/s` 合计只有 62 个 Doppler 格，而 `train` 30 cm 远点所在 `r_bin ± 1` 行覆盖 `≥10` 个不同高速 Doppler 格的占 **90.6%**（成簇 **94.8%**），`≥20` 格占 **76.1%**（成簇 **80.9%**），中位数达 **34.1 格**、P90 达 **58.5 格**；同行正负两极高速同时出现（`bipolar`）达 **73.5%**（`val` 60.4%）。单个同号高速 8-邻域 RD 连通块的速度跨度在成簇远点上中位数为 **18.6 格**（`val` 14.0 格）、P90 达 **31.0 格**（单侧总共 31 格，直接拉满）。这无法由单一刚体手臂的瞬时速度单独解释。
+2. **在 `arm_gate clean` 帧里，纯切向测角偏折与 RD 伴生/宽带占绝对主导，真正 RD 独立离体较少**。`train clean` 207,261 个远点中，`tang_ratio ≥ 0.9` 占 **72.4%**（中位 0.965），到拟合手臂斜距范围 `≤2` 格占 **69.9%**（中位 1.2 cm），`closer_than_arm_min` 仅 **12.8%**；仅 **15.3%** 为 `rd_isolated_offbody`（成簇仅 **12.9%**），而 **53.5%** 为同斜距宽带、**31.1%** 直接与 `near15` 高速点在 RD 伴生或连通（按 `near25` 连通达 **47.1%**）。
+3. **在 `arm_gate flagged` 帧与 `waving` 等动作中，“手臂漏抬升”与“极近场宽带展宽”级联出现**。`train flagged` 仅占 7.6% 帧却贡献了 **48.4%** 的 30 cm 远点，其中 **65.7%** 斜距 `< 1.0 m`（成簇中位 **0.814 m**），`closer_than_arm_min` 飙升至 **49.3%**（`train waving` 达 **51.5%**，`val waving` 39.4%），`rd_isolated_offbody` 升至 **26.3%**，同时同行 `fast_vbins` 中位高达 **36.7 格**、`bipolar = 79.2%`。对照已完成肩部修复的 `val jumpjack`（5,869 远点）：`closer_than_arm_min` 已降至 **8.2%**，但宽带行仍占 **49.8%**（`bipolar = 58.9%`），对侧 RD 伴生占 **9.0%**（对称双臂混叠）。
+4. **按动作分化显著**：
+   - **未建模道具**：`train jumping-rope` + `jumping-rope2` 合计 155,185 远点，独占全训练集 30 cm 远点的 **38.6%**（`rd_isolated_offbody` 30.8% / 21.0%，`c15` 仅 18.6%–21.9%）。
+   - **近场宽带 + 纯切向主导**：`train backwalk`（宽带 82.4%、`tang≥0.9` 93.1%）、`train situp`（58.3%、94.5%）、`train lie`（65.7%、78.4%）、`val sit`（83.5%、97.6%）、`val walking`（72.5%、100.0%）。
+   - **近体表 RD 伴生/连通突出**：`train boxing`（同侧+连通 53.0%、`tang≥0.9` 74.8%）、`train sidebend`（47.8%、64.7%）。
+   - **对 Stage 1 的修正启示**：高速离体点并非单一的 SMPL 手臂位置错位；即使姿态正确，`< 1 m` 极近场强散射体也会在 RD 平面沿整个 Doppler 轴引发宽带/双极性展宽，并在 3D 侧以等斜距切向弧带呈现。因此 Stage 1 不能只依赖刚体单点速度窗口改造，还需要能沿同一 `r_bin` 行向展宽高频/近场强回波能量的结构或先验，并与下游阈值/概率采样方式（诊断 B）联动评估。
+
+复现命令（只读，不修改数据集或缓存）：
 
 ```bash
 cd /mnt/data/lzy/workspace/mesh_gen
@@ -488,24 +520,23 @@ CUDA_VISIBLE_DEVICES="" PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=2 MKL_NUM_THRE
   tests/test_rd_offbody_attribution.py tests/test_offbody_speed.py tests/test_rd_region_speed.py
 
 # 2) 全量 train + val 归因（30 cm 口径，对齐 §9，按 arm_gate 拆分）
-python3 tools/analyze_rd_offbody_rd.py \
+nice -n 10 python3 -u tools/analyze_rd_offbody_rd.py \
   --cache data_cache/single_person_smpl_holdout_20261129_armfix_20261205/training \
   --data-root /mnt/data/lzy/dataset_compact \
   --smpl-model assets/smpl/SMPL_NEUTRAL.pkl \
   --origins splits/radar1_origins_holdout_20261129.json \
-  --split train val --offbody-m 0.30 --arm-gate-split --workers 32 \
+  --split train val --offbody-m 0.30 --arm-gate-split --workers 12 \
   --output runs/rd_speed_analysis_20261207/offbody_rd_attribution_30cm_train_val.json
 
-# 3) 可选：25 cm 口径，直接对齐 fast_offbody_clusters_v1
-python3 tools/analyze_rd_offbody_rd.py \
+# 3) 25 cm 口径 val，直接对齐 fast_offbody_clusters_v1
+nice -n 10 python3 -u tools/analyze_rd_offbody_rd.py \
   --cache data_cache/single_person_smpl_holdout_20261129_armfix_20261205/training \
   --data-root /mnt/data/lzy/dataset_compact \
   --smpl-model assets/smpl/SMPL_NEUTRAL.pkl \
   --origins splits/radar1_origins_holdout_20261129.json \
-  --split val --offbody-m 0.25 --arm-gate-split --workers 21 \
+  --split val --offbody-m 0.25 --arm-gate-split --workers 12 \
   --output runs/rd_speed_analysis_20261207/offbody_rd_attribution_25cm_val.json
 ```
 
-上述命令尚未在服务器运行，实测占比待服务器执行后补充。
 
 
