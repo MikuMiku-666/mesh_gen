@@ -20,8 +20,8 @@ def _budget_variant_selected(seed, sequence, start, source, target, fraction):
 class _MappedRadarFrameDataset(RadarFrameDataset):
     """Decode and validate once, then let the OS page in frame slices on demand."""
 
-    def __init__(self, cache_root, split, memory_sequences, include_velocity, mapped_root):
-        super().__init__(cache_root, split, 1, include_velocity)
+    def __init__(self, cache_root, split, memory_sequences, include_velocity, mapped_root, *, include_points=True):
+        super().__init__(cache_root, split, 1, include_velocity, include_points=include_points)
         self.mapped_root = mapped_root / split
         self.mapped_root.mkdir()
         self.arrays = {}
@@ -58,16 +58,21 @@ class RadarClipDataset(Dataset):
     def __init__(self, cache_root, split='train', *, frames=6, stride=1,
                  policy=None, seed=1234, voxel_m=.1, memory_sequences=8,
                  preload=False, include_velocity=False, context_frames=0, mapped_root=None,
-                 budget_aug=None):
+                 budget_aug=None, include_points=True):
         if type(frames) is not int or frames < 1 or type(stride) is not int or stride < 1:
             raise ValueError('frames and stride must be positive integers')
+        if not include_points and (include_velocity or budget_aug):
+            raise ValueError('include_points=False cannot be combined with include_velocity or budget_aug')
+        self.include_points = bool(include_points)
         if mapped_root is None:
-            self.base = RadarFrameDataset(cache_root, split, memory_sequences, include_velocity)
+            self.base = RadarFrameDataset(cache_root, split, memory_sequences, include_velocity,
+                                          include_points=self.include_points)
         else:
             if preload:
                 raise ValueError('mapped data and in-memory preload are mutually exclusive')
             self.base = _MappedRadarFrameDataset(cache_root, split, memory_sequences,
-                                                 include_velocity, mapped_root)
+                                                 include_velocity, mapped_root,
+                                                 include_points=self.include_points)
         self.index, self.root = self.base.index, self.base.root
         self.frames, self.policy = frames, policy or TierPolicy()
         if (type(context_frames) is not int or context_frames < 0
@@ -193,41 +198,44 @@ class RadarClipDataset(Dataset):
 
     def clip_at_budget(self, index, budget=None):
         """Resample the same raw clip at a configured budget for paired evaluation."""
-        budget = self.sample_budgets[index] if budget is None else budget
-        if budget not in self.policy.levels:
-            raise ValueError('budget must be a configured count level')
-        budget = int(budget)
+        if not self.include_points and budget is not None:
+            raise ValueError('Explicit budget resampling requires include_points=True')
         start = self.starts[index]
         items = [self.base[start+i] for i in range(self.frames)]
-        raw_counts = np.asarray([int(x['counts']) for x in items])
-        tier = self.default_tiers[index]
         keys = ('features', 'center', *MODEL_CONDITION_KEYS)
         clip = {k: torch.stack([x[k] for x in items]) for k in keys if k in items[0]}
         clip.update(sequence=items[0]['sequence'],
-                    frame_index=torch.tensor([x['frame_index'] for x in items]),
-                    tier=torch.tensor(tier), budget=torch.tensor(budget),
-                    tier_valid=torch.tensor(bool((raw_counts > 0).any())),
-                    raw_counts=torch.tensor(raw_counts), raw_points=[x['points'] for x in items])
-        points = torch.zeros(self.frames, budget, 3)
-        row_indices = torch.full((self.frames, budget), -1, dtype=torch.long)
-        counts = torch.tensor(np.where(raw_counts > 0, budget, 0))
-        clip['artificial_repeat_fraction'] = torch.zeros(self.frames)
-        clip['retained_observation_fraction'] = torch.zeros(self.frames)
-        if self.base.include_velocity:
-            clip['velocity'] = torch.zeros(self.frames, budget)
-        for i, item in enumerate(items):
-            world = item['points'].numpy() * self.index['normalization']['xyz_scale'] + item['center'].numpy()
-            rows = canonical_indices(world, budget,
-                frame_seed(self.seed, item['sequence'], item['frame_index']), self.voxel_m)
-            if len(rows):
-                points[i] = item['points'][rows]
-                row_indices[i] = torch.from_numpy(rows)
-                clip['artificial_repeat_fraction'][i] = 1 - len(np.unique(rows))/len(rows)
-                clip['retained_observation_fraction'][i] = len(np.unique(rows))/len(world)
-                if self.base.include_velocity:
-                    clip['velocity'][i] = item['velocity'][rows]
-        clip.update(points=points, counts=counts, source_rows=row_indices,
-                    mask=torch.arange(budget)[None] < counts[:, None])
+                    frame_index=torch.tensor([x['frame_index'] for x in items]))
+        if self.include_points:
+            budget = self.sample_budgets[index] if budget is None else budget
+            if budget not in self.policy.levels:
+                raise ValueError('budget must be a configured count level')
+            budget = int(budget)
+            raw_counts = np.asarray([int(x['counts']) for x in items])
+            tier = self.default_tiers[index]
+            clip.update(tier=torch.tensor(tier), budget=torch.tensor(budget),
+                        tier_valid=torch.tensor(bool((raw_counts > 0).any())),
+                        raw_counts=torch.tensor(raw_counts), raw_points=[x['points'] for x in items])
+            points = torch.zeros(self.frames, budget, 3)
+            row_indices = torch.full((self.frames, budget), -1, dtype=torch.long)
+            counts = torch.tensor(np.where(raw_counts > 0, budget, 0))
+            clip['artificial_repeat_fraction'] = torch.zeros(self.frames)
+            clip['retained_observation_fraction'] = torch.zeros(self.frames)
+            if self.base.include_velocity:
+                clip['velocity'] = torch.zeros(self.frames, budget)
+            for i, item in enumerate(items):
+                world = item['points'].numpy() * self.index['normalization']['xyz_scale'] + item['center'].numpy()
+                rows = canonical_indices(world, budget,
+                    frame_seed(self.seed, item['sequence'], item['frame_index']), self.voxel_m)
+                if len(rows):
+                    points[i] = item['points'][rows]
+                    row_indices[i] = torch.from_numpy(rows)
+                    clip['artificial_repeat_fraction'][i] = 1 - len(np.unique(rows))/len(rows)
+                    clip['retained_observation_fraction'][i] = len(np.unique(rows))/len(world)
+                    if self.base.include_velocity:
+                        clip['velocity'][i] = item['velocity'][rows]
+            clip.update(points=points, counts=counts, source_rows=row_indices,
+                        mask=torch.arange(budget)[None] < counts[:, None])
         # Preserve original timestamp precision, read from the same cached sequence.
         data = self.base._load(items[0]['sequence'])
         seq_id = bisect.bisect_right(self.base.cumulative, start)

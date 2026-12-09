@@ -170,7 +170,9 @@ def standardize_geometry(values, normalization):
 
 
 class RadarFrameDataset(Dataset):
-    def __init__(self, cache_root, split='train', memory_sequences=8, include_velocity=False):
+    def __init__(self, cache_root, split='train', memory_sequences=8, include_velocity=False, *, include_points=True):
+        if not include_points and include_velocity:
+            raise ValueError('include_points=False cannot be combined with include_velocity=True')
         self.root = Path(cache_root)
         self.index = json.loads((self.root/'index.json').read_text(encoding='utf-8'))
         if self.index.get('physics'):
@@ -196,6 +198,8 @@ class RadarFrameDataset(Dataset):
             self.cumulative.append(total)
         self.memory_sequences = max(1, memory_sequences)
         self.include_velocity = include_velocity
+        self.include_points = bool(include_points)
+        self._fully_preloaded = False
         self.loaded = OrderedDict()
 
     def __len__(self):
@@ -206,6 +210,7 @@ class RadarFrameDataset(Dataset):
         self.memory_sequences = max(1, len(self.names))
         for name in self.names:
             self._load(name)
+        self._fully_preloaded = True
         return sum(array.nbytes for data in self.loaded.values() for array in data.values())
 
     def _load(self, name):
@@ -232,7 +237,8 @@ class RadarFrameDataset(Dataset):
                 self.loaded[name].update(arrays)
             while len(self.loaded) > self.memory_sequences:
                 self.loaded.popitem(last=False)
-        self.loaded.move_to_end(name)
+        if not self._fully_preloaded:
+            self.loaded.move_to_end(name)
         return self.loaded[name]
 
     def __getitem__(self, item):
@@ -248,13 +254,14 @@ class RadarFrameDataset(Dataset):
         half = self.index['window']//2
         norm = self.index['normalization']
         features = standardize_features(data['features'][frame-half:frame+half+1], norm)
-        xyz = data['attributes'][data['offsets'][frame]:data['offsets'][frame+1], :3]
-        points = world_to_relative(xyz, data['translations'][frame], norm['xyz_scale'])
         item = dict(features=torch.from_numpy(features.copy()),
-                    points=torch.from_numpy(points.astype(np.float32)),
-                    counts=torch.tensor(len(points), dtype=torch.long),
                     center=torch.from_numpy(data['translations'][frame].copy()),
                     sequence=name, frame_index=int(data['frame_indices'][frame]))
+        if self.include_points:
+            xyz = data['attributes'][data['offsets'][frame]:data['offsets'][frame+1], :3]
+            points = world_to_relative(xyz, data['translations'][frame], norm['xyz_scale'])
+            item['points'] = torch.from_numpy(points.astype(np.float32))
+            item['counts'] = torch.tensor(len(points), dtype=torch.long)
         if self.include_velocity:
             attributes = data['attributes'][data['offsets'][frame]:data['offsets'][frame+1]]
             if attributes.shape[1] != 4 or not np.isfinite(attributes[:, 3]).all():

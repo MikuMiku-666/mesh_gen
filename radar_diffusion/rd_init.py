@@ -676,12 +676,15 @@ class PairedRDClips(Dataset):
         allow_partial: bool = False,
         include_anchors: bool = False,
         include_velocity_reference: bool = False,
+        include_rd_gt: bool = True,
     ):
         self.clips = clips
         self.rd_root = Path(rd_root)
         self.include_anchors = bool(include_anchors)
         self.include_velocity_reference = include_velocity_reference
+        self.include_rd_gt = bool(include_rd_gt)
         self.memory_sequences = max(1, int(memory_sequences))
+        self._fully_preloaded = False
         self.loaded: OrderedDict[str, dict[str, np.ndarray]] = OrderedDict()
 
         index_path = self.rd_root / 'index.json'
@@ -754,6 +757,7 @@ class PairedRDClips(Dataset):
             for name in self.identities:
                 seq_data = self._load_rd(name)
                 self.preloaded_bytes += sum(arr.nbytes for arr in seq_data.values())
+            self._fully_preloaded = True
 
     def _load_rd(self, name: str) -> dict[str, np.ndarray]:
         if name not in self.loaded:
@@ -769,7 +773,8 @@ class PairedRDClips(Dataset):
                 self.loaded[name] = {k: z[k] for k in keys}
             while len(self.loaded) > self.memory_sequences:
                 self.loaded.popitem(last=False)
-        self.loaded.move_to_end(name)
+        if not self._fully_preloaded:
+            self.loaded.move_to_end(name)
         return self.loaded[name]
 
     def __len__(self) -> int:
@@ -793,30 +798,32 @@ class PairedRDClips(Dataset):
 
         f_count = len(positions)
         rd_init = np.zeros((f_count, self.in_rd_channels, RD_RANGE_BINS, RD_DOPPLER_BINS), dtype=np.float32)
-        rd_gt = np.zeros((f_count, RD_RANGE_BINS, RD_DOPPLER_BINS), dtype=np.float32)
-        gt_cell_counts = np.zeros(f_count, dtype=np.int64)
-        raw_point_counts = np.zeros(f_count, dtype=np.int64)
 
         init_offsets = rd['init_offsets']
         init_cells = rd['init_cells']
         init_features = rd['init_features']
-        gt_offsets = rd['gt_offsets']
-        gt_cells = rd['gt_cells']
 
         for k, pos in enumerate(positions):
             i0, i1 = int(init_offsets[pos]), int(init_offsets[pos + 1])
             scatter_rd_init(init_cells[i0:i1], init_features[i0:i1], out=rd_init[k])
-            g0, g1 = int(gt_offsets[pos]), int(gt_offsets[pos + 1])
-            cells_k = gt_cells[g0:g1]
-            if len(cells_k):
-                rd_gt[k].reshape(RD_TOTAL_CELLS)[cells_k.astype(np.int64)] = 1.0
-            gt_cell_counts[k] = len(cells_k)
-            raw_point_counts[k] = int(rd['raw_valid_points'][pos])
 
         clip['rd_init'] = torch.from_numpy(rd_init)
-        clip['rd_gt'] = torch.from_numpy(rd_gt)
-        clip['rd_gt_cell_count'] = torch.from_numpy(gt_cell_counts)
-        clip['rd_raw_point_count'] = torch.from_numpy(raw_point_counts)
+        if self.include_rd_gt:
+            rd_gt = np.zeros((f_count, RD_RANGE_BINS, RD_DOPPLER_BINS), dtype=np.float32)
+            gt_cell_counts = np.zeros(f_count, dtype=np.int64)
+            raw_point_counts = np.zeros(f_count, dtype=np.int64)
+            gt_offsets = rd['gt_offsets']
+            gt_cells = rd['gt_cells']
+            for k, pos in enumerate(positions):
+                g0, g1 = int(gt_offsets[pos]), int(gt_offsets[pos + 1])
+                cells_k = gt_cells[g0:g1]
+                if len(cells_k):
+                    rd_gt[k].reshape(RD_TOTAL_CELLS)[cells_k.astype(np.int64)] = 1.0
+                gt_cell_counts[k] = len(cells_k)
+                raw_point_counts[k] = int(rd['raw_valid_points'][pos])
+            clip['rd_gt'] = torch.from_numpy(rd_gt)
+            clip['rd_gt_cell_count'] = torch.from_numpy(gt_cell_counts)
+            clip['rd_raw_point_count'] = torch.from_numpy(raw_point_counts)
         clip['radar_origin'] = torch.from_numpy(rd['radar_origin_m'].astype(np.float32).copy())
 
         if self.include_velocity_reference:

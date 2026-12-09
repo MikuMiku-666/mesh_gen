@@ -47,9 +47,9 @@ class RDAngleClips(PairedRDClips):
                  allow_partial=False, preload_targets=False):
         clips = RadarClipDataset(cache, split, frames=config.clip_frames, stride=stride,
                                  seed=seed, preload=preload, memory_sequences=16,
-                                 context_frames=config.context_frames)
+                                 context_frames=config.context_frames, include_points=False)
         super().__init__(clips, rd_cache, preload=preload, memory_sequences=16,
-                         allow_partial=allow_partial, include_anchors=True)
+                         allow_partial=allow_partial, include_anchors=True, include_rd_gt=False)
         self.target_cache = {}
         self.target_cache_bytes = 0
         if preload_targets:

@@ -787,3 +787,330 @@ def test_num_workers_flag_defaults_to_main_process_and_rejects_negatives():
     assert _arguments([*required, '--num-workers', '4']).num_workers == 4
     with pytest.raises(SystemExit):
         _arguments([*required, '--num-workers', '-1'])
+
+
+def test_rd_angle_clips_skips_unused_work_and_multiworker_train_matches_main_process(tmp_path: Path, monkeypatch):
+    import json
+    from torch.utils.data import DataLoader as TorchDataLoader
+    import radar_diffusion.data_v5 as data_v5_mod
+    import radar_diffusion.train_rd_angle as train_angle_mod
+    from radar_diffusion.data_v5 import RadarClipDataset
+    from radar_diffusion.physics_condition import prepare_training_cache
+    from radar_diffusion.prepare import prepare_cache
+    from radar_diffusion.prepare_v2 import augment_cache
+    from radar_diffusion.rd_angle_data import RDAngleClips
+    from radar_diffusion.rd_detector import RadarRDDetectorConfig
+    from radar_diffusion.rd_init import PairedRDClips
+    from radar_diffusion.train import load_checkpoint_file
+    from radar_diffusion.train_rd_detector import main as train_rd_main
+    from test_data import build_fake_dataset
+    from test_geometry import _synthetic_smpl_asset
+    from test_rd_detection import _write_test_origins
+    from tools.prepare_physics_cache import main as prepare_physics_main
+    from tools.prepare_rd_cache import main as prepare_rd_main
+
+    root, base, split_path = build_fake_dataset(tmp_path / 'work')
+    for seq_name in (
+        'normal_a_people1_fast_move_walk_001',
+        'normal_b_people1_fast_move_walk_001',
+        'normal_c_people1_fast_move_walk_001',
+    ):
+        r1, r2 = 20 * RANGE_STEP, 22 * RANGE_STEP
+        x1, y1, z1, v1 = 0.0, r1 * math.sin(math.radians(5)), 2.404 - r1 * math.cos(math.radians(5)), 0.0
+        x2, y2, z2, v2 = r2 * math.sin(math.radians(-4)), 0.0, 2.404 - r2 * math.cos(math.radians(-4)), VELOCITY_STEP
+        rows = ''.join(f'{i * 0.1},{x1:.6f},{x2:.6f},{y1:.6f},{y2:.6f},{z1:.6f},{z2:.6f},{v1:.6f},{v2:.6f},\n' for i in range(9))
+        (root / seq_name / 'pointcloud/pcdata_aligned.csv').write_text(rows, encoding='utf-8')
+
+    prepare_cache(root, split_path, base)
+    smpl_model = tmp_path / 'SMPL_NEUTRAL.pkl'
+    _synthetic_smpl_asset(smpl_model, columns=8)
+    geo = tmp_path / 'geometry'
+    augment_cache(base, root, smpl_model, geo, surface_points=6, surface_velocity=True)
+    physics = tmp_path / 'visibility'
+    assert prepare_physics_main([
+        '--base-cache', str(base), '--root', str(root), '--smpl-model', str(smpl_model),
+        '--geometry-cache', str(geo), '--output', str(physics),
+        '--surface-points', '6', '--supersample', '1',
+    ]) == 0
+    cache = tmp_path / 'training'
+    index = prepare_training_cache(geo, physics, cache)
+    origins = _write_test_origins(index, tmp_path / 'origins.csv')
+    rd_cache = tmp_path / 'rd_cache'
+    assert prepare_rd_main([
+        '--cache', str(cache), '--data-root', str(root),
+        '--smpl-model', str(smpl_model), '--origins', str(origins),
+        '--split', 'train', 'val', '--supersample', '1', '--workers', '1',
+        '--raster-backend', 'numpy', '--output', str(rd_cache),
+    ]) == 0
+
+    det_dir = tmp_path / 'detector'
+    assert train_rd_main([
+        '--cache', str(cache), '--rd-cache', str(rd_cache), '--output', str(det_dir),
+        '--device', 'cpu', '--allow-partial-rd', '--clip-frames', '2', '--context-frames', '0',
+        '--cond-width', '24', '--cond-heads', '3', '--base-channels', '16',
+        '--channel-mults', '1', '1', '2', '2', '--norm-groups', '8', '--bottleneck-heads', '4',
+        '--batch-size', '2', '--validation-clips', '2', '--lr-schedule', 'constant',
+        '--warmup-steps', '0', '--eval-every', '2', '--save-every', '2', '--steps', '2',
+    ]) == 0
+    det_ckpt = det_dir / 'last.pt'
+
+    # 1) RDAngleClips skips canonical point resampling & rd_gt scatter, avoids LRU mutation
+    #    after preload, and matches the full RadarClipDataset+PairedRDClips output exactly.
+    rd_cfg = RadarRDDetectorConfig(feature_dim=index['feature_dim'], window=index['window'],
+                                   clip_frames=2, context_frames=0)
+    ref_clips = RadarClipDataset(cache, 'train', frames=2, stride=1, seed=1234, preload=True,
+                                 context_frames=0, include_points=True)
+    ref_paired = PairedRDClips(ref_clips, rd_cache, preload=True, allow_partial=True,
+                               include_anchors=True, include_rd_gt=True)
+    ref_item = ref_paired[0]
+
+    def _forbid_canonical(*_a, **_kw):
+        raise AssertionError('RDAngleClips must not invoke canonical_indices')
+
+    with monkeypatch.context() as mp:
+        mp.setattr(data_v5_mod, 'canonical_indices', _forbid_canonical)
+        angle_ds = RDAngleClips(cache, rd_cache, 'train', rd_cfg, seed=1234, stride=1,
+                                preload=True, allow_partial=True, preload_targets=True)
+        assert angle_ds.clips.include_points is False
+        assert angle_ds.include_rd_gt is False
+        assert angle_ds._fully_preloaded is True
+        assert angle_ds.clips.base._fully_preloaded is True
+        base_order = list(angle_ds.clips.base.loaded.keys())
+        rd_order = list(angle_ds.loaded.keys())
+        fast_item = angle_ds[0]
+        assert list(angle_ds.clips.base.loaded.keys()) == base_order
+        assert list(angle_ds.loaded.keys()) == rd_order
+
+    for key in ('features', 'joint_features', 'surface_features', 'physics_region_features',
+                'physics_global_features', 'center', 'radar_origin', 'rd_init', 'frame_index'):
+        if key in ref_item:
+            torch.testing.assert_close(fast_item[key], ref_item[key])
+    assert fast_item['sequence'] == ref_item['sequence']
+    for k in ('rd_init_cells', 'rd_init_anchors'):
+        for a, b in zip(fast_item[k], ref_item[k]):
+            torch.testing.assert_close(a, b)
+
+    # 2) End-to-end training with --num-workers 2 matches --num-workers 0, keeps val/milestone
+    #    loaders on the main process (num_workers == 0), and supports resuming nw=0 -> nw=2.
+    common = [
+        '--cache', str(cache), '--rd-cache', str(rd_cache), '--detector', str(det_ckpt),
+        '--device', 'cpu', '--allow-partial-rd', '--mode', 'logits', '--preload-angle-targets',
+        '--width', '16', '--heads', '4', '--batch-size', '2', '--validation-clips', '2',
+        '--lr-schedule', 'constant', '--warmup-steps', '0', '--eval-every', '2',
+        '--milestone-validation-every', '3', '--milestone-validation-fraction', '1.0',
+        '--save-every', '2', '--log-every', '1', '--threshold', '0.01',
+    ]
+    run_nw0 = tmp_path / 'angle_nw0'
+    run_nw2 = tmp_path / 'angle_nw2'
+    run_resume = tmp_path / 'angle_resume_nw0_to_nw2'
+
+    assert train_angle_mod.main([*common, '--num-workers', '0', '--output', str(run_nw0), '--steps', '4']) == 0
+
+    created_workers: list[tuple[bool, int]] = []
+    def _spy_dataloader(*dl_args, **dl_kwargs):
+        dl = TorchDataLoader(*dl_args, **dl_kwargs)
+        created_workers.append(('batch_sampler' in dl_kwargs, dl.num_workers))
+        return dl
+
+    with monkeypatch.context() as mp:
+        mp.setattr(train_angle_mod, 'DataLoader', _spy_dataloader)
+        assert train_angle_mod.main([*common, '--num-workers', '2', '--output', str(run_nw2), '--steps', '4']) == 0
+
+    # Only the training DataLoader (with batch_sampler) uses workers; val/milestone stay at 0.
+    assert created_workers == [(False, 0), (False, 0), (True, 2)]
+
+    # Resume a nw=0 checkpoint seamlessly with --num-workers 2.
+    assert train_angle_mod.main([*common, '--num-workers', '0', '--output', str(run_resume), '--steps', '2']) == 0
+    assert train_angle_mod.main([
+        *common, '--num-workers', '2', '--output', str(run_resume),
+        '--resume', str(run_resume / 'last.pt'), '--steps', '4',
+    ]) == 0
+
+    logs_0 = [json.loads(line) for line in (run_nw0 / 'train.jsonl').read_text(encoding='utf-8').splitlines()]
+    logs_2 = [json.loads(line) for line in (run_nw2 / 'train.jsonl').read_text(encoding='utf-8').splitlines()]
+    logs_r = [json.loads(line) for line in (run_resume / 'train.jsonl').read_text(encoding='utf-8').splitlines()]
+    assert [r['step'] for r in logs_0] == [1, 2, 3, 4]
+    assert [r['step'] for r in logs_2] == [1, 2, 3, 4]
+    assert [r['step'] for r in logs_r] == [1, 2, 3, 4]
+    for r0, r2, rr in zip(logs_0, logs_2, logs_r):
+        assert r2['loss'] == pytest.approx(r0['loss'], abs=1e-5)
+        assert rr['loss'] == pytest.approx(r0['loss'], abs=1e-5)
+
+    state_0 = load_checkpoint_file(run_nw0 / 'last.pt')['model']
+    state_2 = load_checkpoint_file(run_nw2 / 'last.pt')['model']
+    state_r = load_checkpoint_file(run_resume / 'last.pt')['model']
+    for name in state_0:
+        torch.testing.assert_close(state_2[name], state_0[name], atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(state_r[name], state_0[name], atol=1e-5, rtol=1e-5)
+
+
+def _ddp_angle_worker(rank: int, init_file: str, base_argv: list[str], out_dir: str):
+    from datetime import timedelta
+    import torch.distributed as dist
+    from radar_diffusion.train_rd_angle import _arguments, train
+
+    torch.set_num_threads(1)
+    dist.init_process_group(
+        'gloo',
+        init_method=Path(init_file).resolve().as_uri(),
+        rank=rank,
+        world_size=2,
+        timeout=timedelta(seconds=90),
+    )
+    try:
+        runtime = dict(device=torch.device('cpu'), rank=rank, world_size=2, local_rank=rank, backend='gloo')
+        # Stage 1: train steps 0 -> 6 (GT-only 2 steps + ramp 2 steps + frozen pred + joint unfreeze at step 5).
+        args1 = _arguments([*base_argv, '--output', out_dir, '--steps', '6'])
+        assert train(args1, runtime) == 0
+        # Stage 2: resume on 2 ranks inside the active joint phase (step 6 -> 8).
+        args2 = _arguments([
+            *base_argv, '--output', out_dir, '--resume', str(Path(out_dir) / 'last.pt'), '--steps', '8',
+        ])
+        assert train(args2, runtime) == 0
+    finally:
+        if dist.is_initialized():
+            dist.destroy_process_group()
+
+
+def test_rd_angle_ddp_two_ranks_preserves_curriculum_joint_unfreeze_and_resume(tmp_path: Path):
+    import json
+    import time
+    import torch.distributed as dist
+    import torch.multiprocessing as mp
+    from radar_diffusion.physics_condition import digest, prepare_training_cache
+    from radar_diffusion.prepare import prepare_cache
+    from radar_diffusion.prepare_v2 import augment_cache
+    from radar_diffusion.train import load_checkpoint_file
+    from radar_diffusion.train_rd_angle import main as train_angle_main
+    from radar_diffusion.train_rd_detector import main as train_rd_main
+    from test_data import build_fake_dataset
+    from test_geometry import _synthetic_smpl_asset
+    from test_rd_detection import _write_test_origins
+    from tools.prepare_physics_cache import main as prepare_physics_main
+    from tools.prepare_rd_cache import main as prepare_rd_main
+
+    if not dist.is_available() or not dist.is_gloo_available():
+        pytest.skip('Requires torch.distributed Gloo backend')
+
+    root, base, split_path = build_fake_dataset(tmp_path / 'work')
+    for seq_name in (
+        'normal_a_people1_fast_move_walk_001',
+        'normal_b_people1_fast_move_walk_001',
+        'normal_c_people1_fast_move_walk_001',
+    ):
+        r1, r2 = 20 * RANGE_STEP, 22 * RANGE_STEP
+        x1, y1, z1, v1 = 0.0, r1 * math.sin(math.radians(5)), 2.404 - r1 * math.cos(math.radians(5)), 0.0
+        x2, y2, z2, v2 = r2 * math.sin(math.radians(-4)), 0.0, 2.404 - r2 * math.cos(math.radians(-4)), VELOCITY_STEP
+        rows = ''.join(f'{i * 0.1},{x1:.6f},{x2:.6f},{y1:.6f},{y2:.6f},{z1:.6f},{z2:.6f},{v1:.6f},{v2:.6f},\n' for i in range(9))
+        (root / seq_name / 'pointcloud/pcdata_aligned.csv').write_text(rows, encoding='utf-8')
+
+    prepare_cache(root, split_path, base)
+    smpl_model = tmp_path / 'SMPL_NEUTRAL.pkl'
+    _synthetic_smpl_asset(smpl_model, columns=8)
+    geo = tmp_path / 'geometry'
+    augment_cache(base, root, smpl_model, geo, surface_points=6, surface_velocity=True)
+    physics = tmp_path / 'visibility'
+    assert prepare_physics_main([
+        '--base-cache', str(base), '--root', str(root), '--smpl-model', str(smpl_model),
+        '--geometry-cache', str(geo), '--output', str(physics),
+        '--surface-points', '6', '--supersample', '1',
+    ]) == 0
+    cache = tmp_path / 'training'
+    index = prepare_training_cache(geo, physics, cache)
+    origins = _write_test_origins(index, tmp_path / 'origins.csv')
+    rd_cache = tmp_path / 'rd_cache'
+    assert prepare_rd_main([
+        '--cache', str(cache), '--data-root', str(root),
+        '--smpl-model', str(smpl_model), '--origins', str(origins),
+        '--split', 'train', 'val', '--supersample', '1', '--workers', '1',
+        '--raster-backend', 'numpy', '--output', str(rd_cache),
+    ]) == 0
+
+    det_dir = tmp_path / 'detector'
+    assert train_rd_main([
+        '--cache', str(cache), '--rd-cache', str(rd_cache), '--output', str(det_dir),
+        '--device', 'cpu', '--allow-partial-rd', '--clip-frames', '2', '--context-frames', '0',
+        '--cond-width', '24', '--cond-heads', '3', '--base-channels', '16',
+        '--channel-mults', '1', '1', '2', '2', '--norm-groups', '8', '--bottleneck-heads', '4',
+        '--batch-size', '2', '--validation-clips', '2', '--lr-schedule', 'constant',
+        '--warmup-steps', '0', '--eval-every', '2', '--save-every', '2', '--steps', '2',
+    ]) == 0
+    det_ckpt = det_dir / 'last.pt'
+    det_hash_before = digest(det_ckpt)
+    det_init_state = load_checkpoint_file(det_ckpt)['model_state_dict']
+
+    ddp_dir = tmp_path / 'angle_ddp'
+    base_argv = [
+        '--cache', str(cache), '--rd-cache', str(rd_cache), '--detector', str(det_ckpt),
+        '--device', 'cpu', '--allow-partial-rd', '--mode', 'logits', '--preload-angle-targets',
+        '--width', '16', '--heads', '4', '--batch-size', '1', '--validation-clips', '2',
+        '--lr-schedule', 'constant', '--warmup-steps', '0', '--eval-every', '2', '--save-every', '2',
+        '--log-every', '1', '--threshold', '0.01',
+        '--rd-gt-only-steps', '2', '--rd-pred-start', '0', '--rd-pred-end', '1.0', '--rd-pred-ramp-steps', '2',
+        '--joint-detector-lr', '1e-4', '--joint-detector-start-step', '5', '--joint-detector-warmup-steps', '1',
+        '--joint-detector-scope', 'last-block', '--joint-rd-weight', '1.0',
+        '--part-loss-version', 'occupancy', '--part-pool-topk', '2',
+        '--part-mass-weight', '1', '--part-count-weight', '.1', '--part-coverage-weight', '1',
+        '--unmatched-soft-weight', '0.1',
+        '--milestone-validation-every', '6', '--milestone-validation-fraction', '1.0',
+    ]
+
+    context = mp.spawn(
+        _ddp_angle_worker,
+        args=(str(tmp_path / 'gloo_angle_init'), base_argv, str(ddp_dir)),
+        nprocs=2,
+        join=False,
+    )
+    deadline = time.monotonic() + 120
+    try:
+        while not context.join(timeout=1):
+            if time.monotonic() >= deadline:
+                pytest.fail('Two-rank RD angle DDP test timed out')
+    finally:
+        for proc in context.processes:
+            if proc.is_alive():
+                proc.terminate()
+        for proc in context.processes:
+            proc.join(timeout=5)
+
+    assert digest(det_ckpt) == det_hash_before
+    logs = [json.loads(line) for line in (ddp_dir / 'train.jsonl').read_text(encoding='utf-8').splitlines()]
+    assert [row['step'] for row in logs] == list(range(1, 9))
+    assert [row['rd_pred_probability'] for row in logs] == pytest.approx([0., 0., 1/3, 2/3, 1., 1., 1., 1.])
+    assert [row['detector_active'] for row in logs] == [0.0] * 5 + [1.0] * 3
+    assert all(row['detector_lr'] == 0.0 for row in logs[:5])
+    assert all(row['detector_lr'] > 0.0 for row in logs[5:])
+
+    for step in (2, 4, 5, 6, 8):
+        milestone = load_checkpoint_file(ddp_dir / f'milestone_{step}.pt')
+        assert milestone['identity']['world_size'] == 2
+        assert len(milestone['rank_rng_states']) == 2
+        assert ('detector_model' in milestone) == (step > 5)
+        assert (ddp_dir / f'validation_{step}.json').is_file()
+
+    final_ckpt = load_checkpoint_file(ddp_dir / 'last.pt')
+    assert final_ckpt['step'] == 8
+    assert final_ckpt['identity']['world_size'] == 2
+    assert (ddp_dir / 'detector_finetuned_last.pt').is_file()
+    # last-block scope updates out_head while keeping enc0 frozen.
+    det_final = final_ckpt['detector_model']
+    assert not torch.equal(det_final['out_head.weight'], det_init_state['out_head.weight'])
+    assert torch.equal(det_final['enc0.0.conv1.weight'], det_init_state['enc0.0.conv1.weight'])
+
+    # Resuming a 2-rank checkpoint in single-process mode must be rejected by world_size identity.
+    with pytest.raises(ValueError, match='Resume requires identical'):
+        train_angle_main([
+            *base_argv, '--output', str(ddp_dir), '--resume', str(ddp_dir / 'last.pt'), '--steps', '9',
+        ])
+
+    # Warm-starting (--init-angle) a single-process run from a 2-rank checkpoint remains supported.
+    warm_dir = tmp_path / 'angle_warm_1gpu'
+    assert train_angle_main([
+        '--cache', str(cache), '--rd-cache', str(rd_cache), '--detector', str(det_ckpt),
+        '--device', 'cpu', '--allow-partial-rd', '--mode', 'logits',
+        '--width', '16', '--heads', '4', '--batch-size', '1', '--validation-clips', '2',
+        '--lr-schedule', 'constant', '--warmup-steps', '0',
+        '--threshold', '0.01', '--init-angle', str(ddp_dir / 'last.pt'),
+        '--output', str(warm_dir), '--steps', '1',
+    ]) == 0
+    assert load_checkpoint_file(warm_dir / 'last.pt')['step'] == 1
