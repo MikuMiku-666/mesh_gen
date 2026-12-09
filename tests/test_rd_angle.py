@@ -1114,3 +1114,17 @@ def test_rd_angle_ddp_two_ranks_preserves_curriculum_joint_unfreeze_and_resume(t
         '--output', str(warm_dir), '--steps', '1',
     ]) == 0
     assert load_checkpoint_file(warm_dir / 'last.pt')['step'] == 1
+
+
+def test_threshold_defaults_to_detector_checkpoint_value():
+    from radar_diffusion.train_rd_angle import _arguments, _resolve_threshold
+
+    required = ['--cache', 'c', '--rd-cache', 'r', '--detector', 'd', '--output', 'o', '--steps', '10']
+    assert _arguments(required).threshold is None
+    assert _arguments([*required, '--threshold', '0.35']).threshold == 0.35
+    with pytest.raises(SystemExit):
+        _arguments([*required, '--threshold', '1.5'])
+
+    assert _resolve_threshold(None, {'selected_threshold': 0.35}) == 0.35
+    assert _resolve_threshold(0.25, {'selected_threshold': 0.35}) == 0.25
+    assert _resolve_threshold(None, {}) == .25

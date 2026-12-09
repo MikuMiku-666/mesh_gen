@@ -91,13 +91,17 @@ def _arguments(argv):
     defaults = dict(batch_size=8, width=128, heads=4, seed=1234, validation_seed=20261116,
                     validation_clips=128, eval_every=1000, save_every=1000, log_every=50,
                     kl_warmup_steps=5000, warmup_steps=1000, lr=3e-4, min_lr=2e-5,
-                    beta=.02, free_bits=.15, threshold=.25, local_degrees=4.)
+                    beta=.02, free_bits=.15, local_degrees=4.)
     for name, default in defaults.items():
         p.add_argument('--' + name.replace('_', '-'), type=type(default), default=default)
+    p.add_argument('--threshold', type=float, default=None,
+                   help='Detector probability threshold for RD queries '
+                        '(default: the detector checkpoint selected_threshold)')
     a = p.parse_args(argv)
     if (min(a.steps, a.batch_size, a.validation_clips, a.eval_every, a.save_every, a.log_every, a.val_samples) < 1
             or min(a.kl_warmup_steps, a.warmup_steps, a.joint_detector_warmup_steps) < 0
-            or a.joint_detector_start_step < -1 or not 0 < a.threshold < 1
+            or a.joint_detector_start_step < -1
+            or (a.threshold is not None and not 0 < a.threshold < 1)
             or not all(isfinite(v) for v in (a.lr, a.min_lr, a.beta, a.free_bits, a.val_angle_temperature))
             or not 0 <= a.min_lr <= a.lr or a.lr <= 0 or min(a.beta, a.free_bits) < 0
             or a.val_angle_temperature <= 0):
@@ -229,6 +233,13 @@ def _part_query_pool(batch, rd, cells, xyz, target_mask, threshold, topk, *, exa
     return pool, xyz, target_mask, context, existence, residual
 
 
+def _resolve_threshold(explicit, detector_meta):
+    """Prefer the command line, otherwise the detector's own calibrated operating point."""
+    if explicit is not None:
+        return float(explicit)
+    return float(detector_meta.get('selected_threshold', .25))
+
+
 def _worker_init_fn(_worker_id: int) -> None:
     """Cap per-worker CPU thread pools so DataLoader workers do not oversubscribe cores."""
     torch.set_num_threads(1)
@@ -318,6 +329,14 @@ def train(args: argparse.Namespace, distributed: dict | None = None) -> int:
         if k in detector_meta_raw
     }
     del detector_meta_raw
+    explicit_threshold = args.threshold
+    args.threshold = _resolve_threshold(explicit_threshold, detector_meta)
+    if rank == 0:
+        origin = ('command line' if explicit_threshold is not None
+                  else 'detector checkpoint' if 'selected_threshold' in detector_meta else 'fallback default')
+        print(f'Detector threshold {args.threshold} from {origin}', flush=True)
+    if not 0 < args.threshold < 1:
+        raise ValueError('Detector threshold must lie in (0, 1)')
     detector, rd_config, rd_identity = load_detector(args.detector, device)
     cache_id = cache_manifest(args.cache, index)['fingerprint']
     if cache_id != rd_identity['cache_fingerprint']:
