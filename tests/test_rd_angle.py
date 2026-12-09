@@ -777,3 +777,13 @@ def test_logits_and_cvae_forward_backward_are_padding_invariant_and_match_refere
     assert res_cvae['losses']['loss'].isfinite()
     res_cvae['losses']['loss'].backward()
     assert all(p.grad.isfinite().all() for p in model_cvae.parameters() if p.grad is not None)
+
+
+def test_num_workers_flag_defaults_to_main_process_and_rejects_negatives():
+    from radar_diffusion.train_rd_angle import _arguments
+
+    required = ['--cache', 'c', '--rd-cache', 'r', '--detector', 'd', '--output', 'o', '--steps', '10']
+    assert _arguments(required).num_workers == 0
+    assert _arguments([*required, '--num-workers', '4']).num_workers == 4
+    with pytest.raises(SystemExit):
+        _arguments([*required, '--num-workers', '-1'])

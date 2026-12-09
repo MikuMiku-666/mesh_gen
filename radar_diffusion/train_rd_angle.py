@@ -42,6 +42,8 @@ def _arguments(argv):
     p.add_argument('--preload-data', action=argparse.BooleanOptionalAction, default=True)
     p.add_argument('--preload-angle-targets', action='store_true',
                    help='Cache aligned per-frame measured XYZV and RD IDs in CPU memory')
+    p.add_argument('--num-workers', type=int, default=0,
+                   help='DataLoader workers that assemble batches while the GPU computes (0 keeps main-process collation)')
     p.add_argument('--allow-partial-rd', action='store_true')
     p.add_argument('--lr-schedule', choices=('cosine', 'constant'), default='cosine')
     p.add_argument('--rd-pred-start', type=float, default=0., help='Initial probability of a detector-query clip')
@@ -138,6 +140,8 @@ def _arguments(argv):
         p.error('--resume-with-new-part-loss requires occupancy body-part supervision')
     if not a.preload_data and a.steps > 100:
         p.error('Long shuffled runs require --preload-data')
+    if a.num_workers < 0:
+        p.error('--num-workers must not be negative')
     return a
 
 
@@ -277,14 +281,18 @@ def main(argv=None):
             detector_params.extend(module.parameters())
         optimizer.add_param_group(dict(params=detector_params, lr=0.0))
     sampler = FullEpochBatchSampler(len(dataset), args.batch_size, args.seed)
-    loader = DataLoader(dataset, batch_sampler=sampler, collate_fn=collate_angles,
+    workers = args.num_workers
+    loader = DataLoader(dataset, batch_sampler=sampler, collate_fn=collate_angles, num_workers=workers,
+                        persistent_workers=workers > 0,
                         generator=torch.Generator().manual_seed(args.seed))
     val_loader = DataLoader(Subset(val, indices), batch_size=args.batch_size, collate_fn=collate_angles,
+                            num_workers=workers, persistent_workers=workers > 0,
                             generator=torch.Generator().manual_seed(args.validation_seed))
     milestone_loader = None
     if args.milestone_validation_every:
         milestone_ids = cohort_indices(val, ceil(len(val) * args.milestone_validation_fraction), args.validation_seed)
         milestone_loader = DataLoader(Subset(val, milestone_ids), batch_size=args.batch_size, collate_fn=collate_angles,
+                                      num_workers=workers, persistent_workers=workers > 0,
                                       generator=torch.Generator().manual_seed(args.validation_seed))
     lr_data = LR_DEFAULTS | dict(lr=args.lr, min_lr=args.min_lr, lr_schedule=args.lr_schedule,
                                  warmup_steps=args.warmup_steps)
