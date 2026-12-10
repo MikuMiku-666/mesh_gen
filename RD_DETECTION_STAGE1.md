@@ -1008,3 +1008,35 @@ $$p^*(x) = \frac{\mathbb{E}[y/G \mid x]}{\mathbb{E}[1/G \mid x]}$$
 - 把 val 扩成多受试者（从 `train` 的 10 个受试者里挪 2–3 个，**不动 test**），让选模集与 test 的受试者分布更接近；代价是训练数据减少。若不愿动训练集，则只把 val 当"粗筛"（排除明显退化节点，如消融 2 的 31,650），不做精细排序。
 - 选模只看 val、报告只报 test。
 - **选模口径事先定死**（AP 还是固定阈值的高速 F1）。本轮两个口径在 val 上排序就不一致（AP 最优是消融 3 的 15k，固定阈值高速 F1 最优是消融 2 的 10k），事后挑口径等于在 val 上再过拟合一次。
+
+### 13.7 `RD_init` / `RD_pred` / `RD_GT` 三联对照图（2026-12-09）
+
+用消融 3 的最优权重画出每帧三联图：**`RD_init`（`direct_occupancy` 通道）| `RD_pred` 概率（阈值 0.35）| `RD_GT` 稠密掩码**，横轴多普勒（m/s）、纵轴斜距（m）。
+
+- 模型：`runs/rd_detector_f6_c30_b16_armfix_circ_rowattn_cal_vsplit35_20261208/best_full_f1.pt`（step 15,000），阈值用**它自己的 `selected_threshold = 0.35`**。
+- 缓存：10 通道 `data_cache/rd_first_hit_compact_holdout_20261129_vsplit35_wrap`。
+- 抽样：全量 val 21 条序列、73 个 clip、438 帧；行状态分布 `none 310 / narrowband 81 / broadband_bipolar 42 / broadband_unipolar 5`（按帧计；按高速 GT 格数加权才是诊断 B 的 70.3% 双极占比）。
+- 选帧规则：每个行状态取高速 GT 最多的一帧，且强制来自不同序列。
+
+| 序列 | 帧 | 行状态 | 高速 GT | GT 格 | 预测格 |
+|---|---|---|---|---|---|
+| `normal_lzh_people1_fast_move_gym_001` | 1031 | 双极宽带 | 201 | 498 | 312 |
+| `normal_lzh_people1_fast_move_waving_001` | 452 | 双极宽带 | 195 | 523 | 302 |
+| `normal_lzh_people1_fast_move_mixed_walking_bend_situp_004` | 1299 | 双极宽带 | 144 | 433 | 189 |
+| `normal_lzh_people1_fast_move_jumpjack_001` | 986 | 窄带 | 27 | 277 | 235 |
+| `fall_lzh_people1_fast_move_backfall_001` | 13 | 无高速 | 0 | 26 | 48 |
+| `fall_lzh_people1_fast_move_frontfall_001` | 85 | 无高速 | 0 | 90 | 78 |
+
+**图上直接可见的三点**：
+
+1. **双极宽带行是最难的一类**。GT 在固定斜距上出现横贯 `±3.87 m/s` 的整条亮带（如 gym f1031 的 `~1.1 m`、mixed f1299 的 `~2.1 m`），而 `RD_pred` 只在 `v ≈ 0` 附近给出一团概率、向两侧高速端迅速衰减——这正是 §11.2 / §13 里 `row_exp/gt` 偏低的那类行。
+2. **`RD_init` 已经含有那条横带**（同一斜距上 `direct_occupancy` 横跨 `-3.5 ~ +3.5 m/s`），说明先验看到了、检测器没有把它转成预测概率——**瓶颈在检测器而不是输入先验**。
+3. **两个固定伪影**：`RD_pred` 在 `v ≈ 0` 有一条细竖线（`dc_notch` 特征的表现）；地面反射行（`~0.6–1.1 m` 的水平线）在 `RD_init` 与 `RD_GT` 中都出现。
+
+**复现口径**（脚本与图片都在 `runs/`，被 `.gitignore` 忽略，未纳入版本库；若需长期保留应移到 `tools/`）：
+
+```bash
+PYTHONPATH=. python3 runs/plot_rd_init_pred_gt.py   --cache data_cache/single_person_smpl_holdout_20261129_armfix_20261205/training   --rd-cache data_cache/rd_first_hit_compact_holdout_20261129_vsplit35_wrap   --detector runs/rd_detector_f6_c30_b16_armfix_circ_rowattn_cal_vsplit35_20261208/best_full_f1.pt   --output runs/rd_init_pred_gt_preview_20261209 --sequences 21 --device cpu
+```
+
+产物 `runs/rd_init_pred_gt_preview_20261209/rd_init_pred_gt.png` 与 `frames.json`（记录所选帧的序列/帧号/行状态/计数）。
