@@ -233,6 +233,8 @@ def main(argv=None):
     parser.add_argument('--angle-temperature', type=float, default=1.0,
                         help='Sampling temperature for --sample-angles on the logits model')
     parser.add_argument('--batch-size', type=int, default=8)
+    parser.add_argument('--threshold', type=float, default=None,
+                        help='Detector probability threshold override (default: checkpoint threshold)')
     parser.add_argument('--oracle-only', action='store_true')
     parser.add_argument('--report-body-parts', action='store_true', help='Report end-to-end counts and coverage per SMPL part')
     add_offbody_arguments(parser)
@@ -245,6 +247,8 @@ def main(argv=None):
         parser.error('--angle-temperature must be finite and positive')
     if args.angle_temperature != 1.0 and not args.sample_angles:
         parser.error('--angle-temperature requires --sample-angles')
+    if args.threshold is not None and (not math.isfinite(args.threshold) or not 0 < args.threshold < 1):
+        parser.error('--threshold must lie in (0, 1)')
     if args.oracle_only and args.report_body_parts:
         parser.error('--report-body-parts requires end-to-end evaluation')
     if args.oracle_only and args.offbody_smpl_model is not None:
@@ -277,12 +281,14 @@ def main(argv=None):
     model = RadarRDAngleModel(RDAngleConfig(**identity['model'])).to(device).eval()
     model.load_state_dict(saved['model'])
     offbody = optional_offbody_report(args, dataset.clips.base)
-    report = evaluate(model, detector, loader, device, identity['threshold'], identity['validation_seed'],
+    threshold = float(identity['threshold']) if args.threshold is None else float(args.threshold)
+    report = evaluate(model, detector, loader, device, threshold, identity['validation_seed'],
                       samples=args.samples, end_to_end=not args.oracle_only,
                       sample_angles=args.sample_angles, angle_temperature=args.angle_temperature,
                       report_body_parts=args.report_body_parts or (not args.oracle_only and 'body_parts' in identity),
                       offbody_report=offbody)
-    report.update(split=args.split, step=saved['step'], clips=len(cohort), threshold=identity['threshold'],
+    report.update(split=args.split, step=saved['step'], clips=len(cohort), threshold=threshold,
+                  checkpoint_threshold=float(identity['threshold']),
                   detector_finetuned='detector_model' in saved)
     _json_write(args.output, report)
     print(json.dumps(report['oracle'], indent=2), flush=True)

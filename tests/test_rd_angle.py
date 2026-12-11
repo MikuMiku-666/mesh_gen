@@ -406,6 +406,16 @@ def test_logits_angle_temperature_bounds_and_cli_validation():
          '--angle-temperature', '0'],
         ['--cache', 'c', '--rd-cache', 'r', '--detector', 'd', '--checkpoint', 'k', '--output', 'o',
          '--angle-temperature', '0.7'],
+        ['--cache', 'c', '--rd-cache', 'r', '--detector', 'd', '--checkpoint', 'k', '--output', 'o',
+         '--threshold', '0'],
+        ['--cache', 'c', '--rd-cache', 'r', '--detector', 'd', '--checkpoint', 'k', '--output', 'o',
+         '--threshold', '1'],
+        ['--cache', 'c', '--rd-cache', 'r', '--detector', 'd', '--checkpoint', 'k', '--output', 'o',
+         '--threshold', '-0.1'],
+        ['--cache', 'c', '--rd-cache', 'r', '--detector', 'd', '--checkpoint', 'k', '--output', 'o',
+         '--threshold', 'nan'],
+        ['--cache', 'c', '--rd-cache', 'r', '--detector', 'd', '--checkpoint', 'k', '--output', 'o',
+         '--threshold', 'inf'],
     ):
         with pytest.raises(SystemExit):
             eval_angle_main(bad_cli)
@@ -594,7 +604,21 @@ def test_logits_curriculum_delayed_joint_train_and_eval_end_to_end(tmp_path: Pat
     ]) == 0
     rep = json.loads(ang_eval.read_text(encoding='utf-8'))
     assert rep['detector_finetuned'] is True
+    assert rep['threshold'] == pytest.approx(0.01)
+    assert rep['checkpoint_threshold'] == pytest.approx(0.01)
     assert 'rd_exact_f1' in rep['predicted']
+
+    ang_eval_ov = tmp_path / 'ang_eval_override.json'
+    assert eval_angle_main([
+        '--cache', str(cache), '--rd-cache', str(rd_cache), '--detector', str(det_ckpt),
+        '--checkpoint', str(curr_dir / 'last.pt'), '--split', 'val', '--validation-fraction', '1.0',
+        '--batch-size', '2', '--device', 'cpu', '--sample-angles', '--angle-temperature', '0.5',
+        '--samples', '1', '--threshold', '0.99', '--output', str(ang_eval_ov),
+    ]) == 0
+    rep_ov = json.loads(ang_eval_ov.read_text(encoding='utf-8'))
+    assert rep_ov['threshold'] == pytest.approx(0.99)
+    assert rep_ov['checkpoint_threshold'] == pytest.approx(0.01)
+    assert rep_ov['predicted']['total_points'] <= rep['predicted']['total_points']
 
     migrated_dir = tmp_path / 'migrated'
     source_state = load_checkpoint_file(curr_dir / 'last.pt')
